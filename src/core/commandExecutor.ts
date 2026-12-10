@@ -1,0 +1,1515 @@
+import type { VrmBenchEngine } from '../engine/VrmBenchEngine';
+import {
+  COMMAND_CONTRACT_VERSION,
+  errorResult,
+  isCommandName,
+  okResult,
+  parseCommandInput,
+  type CommandInputMap,
+  type CommandName,
+  type CommandResult,
+} from './commands';
+import {
+  clearStoredAnimations,
+  clearStoredModels,
+  clearStoredPresets,
+  computeBytesHash,
+  computeJsonHash,
+  deleteStoredAnimation,
+  deleteStoredModel,
+  deleteStoredPreset,
+  findStoredAnimationByHash,
+  findStoredModelByHash,
+  getLastSessionSelection,
+  getStoredModelRecord,
+  listStoredAnimations,
+  listStoredModelsMeta,
+  listStoredPresets,
+  putStoredAnimation,
+  putStoredModel,
+  putStoredPreset,
+  renameStoredAnimation,
+  renameStoredModel,
+  renameStoredPreset,
+  setLastSessionAnimationId,
+  setLastSessionModelId,
+  toModelLibraryItems,
+  updateStoredAnimationRetargetConfig,
+  updateStoredModelDetails,
+} from './libraryStorage';
+import { RetargetPipelineError } from './retarget/types';
+import {
+  extractFileNameFromUrl,
+  fetchSampleWithProgress,
+  getCachedSample,
+  putCachedSample,
+} from './sampleCache';
+import { useBenchStore } from './store';
+import type {
+  AvatarTransform,
+  ParameterPresetRecord,
+  ReferenceMediaState,
+  ReferenceMediaSummary,
+  SceneState,
+  ScreenshotResult,
+} from './types';
+
+function toReferenceSummary(media: ReferenceMediaState | null): ReferenceMediaSummary | null {
+  if (!media) return null;
+  return {
+    kind: media.kind,
+    name: media.name,
+    durationSec: media.durationSec,
+    naturalWidth: media.naturalWidth,
+    naturalHeight: media.naturalHeight,
+    visible: media.visible,
+    mode: media.mode,
+    opacity: media.opacity,
+    pipCorner: media.pipCorner,
+    pipScale: media.pipScale,
+    pipHeightRatio: media.pipHeightRatio,
+    pipX: media.pipX,
+    pipY: media.pipY,
+    pipOpacity: media.pipOpacity,
+    zoom: media.zoom,
+    panX: media.panX,
+    panY: media.panY,
+    mirror: media.mirror,
+    syncEnabled: media.syncEnabled,
+    offsetSec: media.offsetSec,
+    muted: media.muted,
+    currentTimeSec: media.currentTimeSec,
+  };
+}
+
+function base64ToArrayBuffer(base64: string): ArrayBuffer {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...sub);
+  }
+  return btoa(binary);
+}
+
+function makeRecordId(prefix: 'model' | 'clip' | 'preset'): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function yieldPaintFrame(): Promise<void> {
+  if (typeof requestAnimationFrame === 'undefined') return Promise.resolve();
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+export class BenchCommandExecutor {
+  private readonly getEngine: () => VrmBenchEngine | null;
+  private hydrated = false;
+
+  constructor(getEngine: () => VrmBenchEngine | null) {
+    this.getEngine = getEngine;
+  }
+
+  public buildSceneState(engine: VrmBenchEngine): SceneState {
+    const store = useBenchStore.getState();
+    const model = engine.getLoadedModelInfo();
+    return {
+      contractVersion: COMMAND_CONTRACT_VERSION,
+      model,
+      activeModelId: model?.id ?? null,
+      models: store.models,
+      library: store.libraryStats,
+      avatar: engine.getAvatarTransform(),
+      camera: engine.getCameraState(),
+      time: engine.getTimeState(),
+      animation: engine.getAnimationState(),
+      look: engine.getLookState(),
+      presets: store.presets,
+      reference: toReferenceSummary(store.referenceMedia),
+      viewport: engine.getViewportSize(),
+      theme: store.theme,
+      loadStatus: store.loadStatus,
+    };
+  }
+
+  private async refreshModelLibraryFromDb(engine: VrmBenchEngine): Promise<void> {
+    try {
+      const activeId = engine.getLoadedModelInfo()?.id ?? null;
+      const meta = await listStoredModelsMeta();
+      useBenchStore.getState().setModelLibrary(toModelLibraryItems(meta, activeId), activeId);
+    } catch {
+      // Keep current store state if IndexedDB is unavailable
+    }
+  }
+
+  private async refreshPresetsFromDb(): Promise<ParameterPresetRecord[]> {
+    try {
+      const presets = await listStoredPresets();
+      useBenchStore.getState().setPresets(presets);
+      return presets;
+    } catch {
+      return useBenchStore.getState().presets;
+    }
+  }
+
+  /**
+   * Hydrate persisted offline models, animations & presets from IndexedDB on startup,
+   * and automatically restore the last active model and animation selection.
+   */
+  public async hydrateFromLibrary(): Promise<void> {
+    if (this.hydrated) return;
+    this.hydrated = true;
+
+    const engine = this.getEngine();
+    if (!engine) return;
+
+    useBenchStore.getState().setLook(engine.getLookState());
+
+    try {
+      const [storedModels, storedAnims, storedPresets] = await Promise.all([
+        listStoredModelsMeta(),
+        listStoredAnimations(),
+        listStoredPresets(),
+      ]);
+
+      const store = useBenchStore.getState();
+      const currentActiveId = engine.getLoadedModelInfo()?.id ?? null;
+      store.setModelLibrary(toModelLibraryItems(storedModels, currentActiveId), currentActiveId);
+      store.setPresets(storedPresets);
+
+      for (const anim of storedAnims) {
+        try {
+          await engine.loadAnimation({
+            id: anim.id,
+            fileName: anim.fileName,
+            displayName: anim.name,
+            buffer: anim.buffer ? anim.buffer.slice(0) : undefined,
+            json: anim.jsonTimeline,
+            retargetConfig: anim.retargetConfig,
+            autoPlay: false,
+            skipActivate: true,
+          });
+        } catch {
+          // Skip unreadable persisted animation without blocking startup
+        }
+      }
+
+      const lastSession = getLastSessionSelection();
+      if (
+        lastSession.lastActiveAnimationId &&
+        engine.hasAnimationClip(lastSession.lastActiveAnimationId)
+      ) {
+        engine.selectPendingAnimation(lastSession.lastActiveAnimationId, true);
+      } else if (lastSession.lastActiveAnimationId) {
+        setLastSessionAnimationId(null);
+      }
+
+      if (lastSession.lastActiveModelId) {
+        const exists = storedModels.some((m) => m.id === lastSession.lastActiveModelId);
+        if (exists) {
+          await this.activateStoredModel(engine, lastSession.lastActiveModelId, true, 'model.select');
+        } else {
+          setLastSessionModelId(null);
+        }
+      }
+    } catch {
+      // IndexedDB unavailable in restricted browsing context; app still works in-session
+    }
+  }
+
+  private async activateStoredModel(
+    engine: VrmBenchEngine,
+    modelId: string,
+    instantFrame: boolean,
+    command: 'model.load' | 'model.select',
+  ): Promise<CommandResult<SceneState>> {
+    const store = useBenchStore.getState();
+    const listItem = store.models.find((m) => m.id === modelId);
+    store.setLoadStatus({
+      phase: 'parsing',
+      label: `Opening ${listItem?.name ?? 'model'}`,
+      progress: null,
+      targetModelId: modelId,
+      sourceAction: 'model',
+    });
+    await yieldPaintFrame();
+
+    const record = await getStoredModelRecord(modelId);
+    if (!record) {
+      store.setLoadStatus({ phase: 'idle' });
+      return errorResult(command, 'NO_MODEL_LOADED', `Model "${modelId}" was not found in the library.`, {
+        hint: 'Call model_library with action="list" to see available model IDs.',
+      });
+    }
+
+    store.setLoadStatus({
+      phase: 'parsing',
+      label: `Opening ${record.name}`,
+      progress: null,
+      targetModelId: modelId,
+      sourceAction: 'model',
+    });
+    try {
+      const info = await engine.loadVrmFromBuffer(
+        record.buffer.slice(0),
+        record.fileName,
+        record.source,
+        instantFrame,
+        { id: record.id, displayName: record.name },
+      );
+      if (
+        !record.meta ||
+        record.springBoneCount === undefined ||
+        record.materialCount === undefined ||
+        record.drawCalls === undefined ||
+        record.textureMemoryBytes === undefined
+      ) {
+        await updateStoredModelDetails(info.id, {
+          springBoneCount: info.springBoneCount,
+          materialCount: info.materialCount,
+          drawCalls: info.drawCalls,
+          textureMemoryBytes: info.textureMemoryBytes,
+          meta: info.meta,
+        });
+        await this.refreshModelLibraryFromDb(engine);
+      }
+      store.setModel(info);
+      store.setLookNotice(null);
+      setLastSessionModelId(info.id);
+      const animState = engine.getAnimationState();
+      store.setAnimationError(animState.compatibilityMessage);
+      store.setTransformMode('view');
+      engine.setTransformMode('view');
+      store.setLoadStatus({ phase: 'idle' });
+      return okResult(command, this.buildSceneState(engine));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : `Failed to load "${record.name}".`;
+      store.setLoadStatus({
+        phase: 'error',
+        error: message,
+        canFallbackToPicker: true,
+      });
+      return errorResult(command, 'LOAD_FAILED', message);
+    }
+  }
+
+  public async loadBufferInternal(
+    engine: VrmBenchEngine,
+    buffer: ArrayBuffer,
+    fileName: string,
+    source: 'file' | 'sample' | 'cache' | 'url',
+    instantFrame: boolean,
+  ): Promise<CommandResult<SceneState>> {
+    const store = useBenchStore.getState();
+    store.setLibraryNotice(null);
+
+    // Content-hash duplicate detection so re-uploading the same model switches to it instead of duplicating
+    const hash = await computeBytesHash(buffer);
+    let existing = null;
+    try {
+      existing = await findStoredModelByHash(hash);
+    } catch {
+      existing = null;
+    }
+
+    if (existing) {
+      await this.refreshModelLibraryFromDb(engine);
+      if (engine.getLoadedModelInfo()?.id === existing.id) {
+        store.setLibraryNotice('Already open.');
+        store.setLoadStatus({ phase: 'idle' });
+        return okResult('model.load', this.buildSceneState(engine));
+      }
+      const res = await this.activateStoredModel(engine, existing.id, instantFrame, 'model.load');
+      if (res.ok) {
+        store.setLibraryNotice(`Switched to "${existing.name}".`);
+      }
+      return res;
+    }
+
+    const modelId = makeRecordId('model');
+    const storageCopy = buffer.slice(0);
+    const sourceAction = source === 'sample' || source === 'cache' ? 'sample' : source === 'url' ? 'url' : 'file';
+    store.setLoadStatus({
+      phase: 'parsing',
+      label: `Opening ${fileName}`,
+      progress: null,
+      targetModelId: null,
+      sourceAction,
+    });
+    await yieldPaintFrame();
+    try {
+      const info = await engine.loadVrmFromBuffer(buffer, fileName, source, instantFrame, {
+        id: modelId,
+      });
+
+      try {
+        await putStoredModel({
+          id: modelId,
+          hash,
+          name: info.title,
+          fileName: info.fileName,
+          sizeBytes: info.sizeBytes,
+          vrmVersion: info.vrmVersion,
+          height: info.height,
+          triangleCount: info.triangleCount,
+          meshCount: info.meshCount,
+          boneCount: info.boneCount,
+          springBoneCount: info.springBoneCount,
+          materialCount: info.materialCount,
+          drawCalls: info.drawCalls,
+          textureMemoryBytes: info.textureMemoryBytes,
+          meta: info.meta,
+          source,
+          addedAt: Date.now(),
+          buffer: storageCopy,
+        });
+        await this.refreshModelLibraryFromDb(engine);
+      } catch {
+        // Fallback: keep model visible in library list for current session even if IDB quota failed
+        const currentList = useBenchStore.getState().models;
+        if (!currentList.some((m) => m.id === modelId)) {
+          useBenchStore.getState().setModelLibrary(
+            [
+              {
+                id: modelId,
+                name: info.title,
+                fileName: info.fileName,
+                sizeBytes: info.sizeBytes,
+                vrmVersion: info.vrmVersion,
+                height: info.height,
+                triangleCount: info.triangleCount,
+                meshCount: info.meshCount,
+                boneCount: info.boneCount,
+                springBoneCount: info.springBoneCount,
+                materialCount: info.materialCount,
+                drawCalls: info.drawCalls,
+                textureMemoryBytes: info.textureMemoryBytes,
+                meta: info.meta,
+                source,
+                addedAt: Date.now(),
+                active: true,
+              },
+              ...currentList.map((m) => ({ ...m, active: false })),
+            ],
+            modelId,
+          );
+        }
+      }
+
+      store.setModel(info);
+      store.setLookNotice(null);
+      setLastSessionModelId(info.id);
+      const animState = engine.getAnimationState();
+      store.setAnimationError(animState.compatibilityMessage);
+      store.setTransformMode('view');
+      engine.setTransformMode('view');
+      store.setLoadStatus({ phase: 'idle' });
+      return okResult('model.load', this.buildSceneState(engine));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to parse VRM model.';
+      store.setLoadStatus({
+        phase: 'error',
+        error: message,
+        canFallbackToPicker: true,
+      });
+      return errorResult('model.load', 'LOAD_FAILED', message, {
+        hint: 'Ensure the file is a valid VRM 0.x or VRM 1.0 binary (.vrm).',
+      });
+    }
+  }
+
+  public async loadLocalFile(file: File): Promise<CommandResult<SceneState>> {
+    const engine = this.getEngine();
+    if (!engine) {
+      return errorResult('model.load', 'ENGINE_UNAVAILABLE', '3D viewport engine is not ready.');
+    }
+    const store = useBenchStore.getState();
+    store.setLoadStatus({
+      phase: 'parsing',
+      label: `Opening ${file.name}`,
+      progress: null,
+      targetModelId: null,
+      sourceAction: 'file',
+    });
+    await yieldPaintFrame();
+    try {
+      const buffer = await file.arrayBuffer();
+      return await this.loadBufferInternal(engine, buffer, file.name, 'file', false);
+    } catch (err) {
+      const message = `Could not read "${file.name}".`;
+      useBenchStore.getState().setLoadStatus({
+        phase: 'error',
+        error: message,
+        canFallbackToPicker: true,
+      });
+      return errorResult('model.load', 'FILE_ERROR', message, {
+        cause: err instanceof Error ? err.message : undefined,
+      });
+    }
+  }
+
+  private async loadAnimationInternal(
+    engine: VrmBenchEngine,
+    options: {
+      fileName: string;
+      buffer?: ArrayBuffer;
+      json?: unknown;
+      autoPlay: boolean;
+    },
+  ): Promise<CommandResult<SceneState>> {
+    const store = useBenchStore.getState();
+    store.setAnimationError(null);
+    store.setLibraryNotice(null);
+
+    try {
+      const hash =
+        options.json !== undefined
+          ? await computeJsonHash(options.json)
+          : await computeBytesHash(options.buffer!);
+
+      let existing = null;
+      try {
+        existing = await findStoredAnimationByHash(hash);
+      } catch {
+        existing = null;
+      }
+
+      if (existing && engine.hasAnimationClip(existing.id)) {
+        if (options.autoPlay && engine.getLoadedModelInfo()) {
+          const state = engine.playAnimation(existing.id, false);
+          setLastSessionAnimationId(state.activeClipId);
+          store.setAnimationError(state.compatibilityMessage);
+        }
+        store.setLibraryNotice('Already added.');
+        return okResult('animation.load', this.buildSceneState(engine));
+      }
+
+      const clipId = existing?.id ?? makeRecordId('clip');
+      const storageBuffer = options.buffer ? options.buffer.slice(0) : undefined;
+
+      const { clip, state, parsed } = await engine.loadAnimation({
+        id: clipId,
+        fileName: options.fileName,
+        displayName: existing?.name,
+        buffer: options.buffer,
+        json: options.json,
+        retargetConfig: existing?.retargetConfig,
+        autoPlay: options.autoPlay,
+      });
+
+      try {
+        await putStoredAnimation({
+          id: clip.id,
+          hash,
+          name: clip.name,
+          fileName: clip.fileName,
+          format: clip.format,
+          sizeBytes: clip.sizeBytes,
+          duration: clip.duration,
+          boneCount: clip.boneCount,
+          expressionCount: clip.expressionCount,
+          defaultLoop: parsed.defaultLoop,
+          addedAt: existing?.addedAt ?? Date.now(),
+          ...(storageBuffer ? { buffer: storageBuffer } : {}),
+          ...(parsed.jsonTimeline ? { jsonTimeline: parsed.jsonTimeline } : {}),
+          ...(parsed.retargetConfig ? { retargetConfig: parsed.retargetConfig } : {}),
+        });
+      } catch {
+        // Non-fatal if IndexedDB quota is unavailable
+      }
+
+      setLastSessionAnimationId(state.activeClipId);
+      store.setAnimationError(state.compatibilityMessage);
+      return okResult('animation.load', this.buildSceneState(engine));
+    } catch (err) {
+      if (err instanceof RetargetPipelineError) {
+        store.setAnimationError(err.message);
+        return errorResult('animation.load', err.code, err.message, {
+          hint: err.hint,
+        });
+      }
+      const message = err instanceof Error ? err.message : `Could not load "${options.fileName}".`;
+      store.setAnimationError(message);
+      return errorResult('animation.load', 'LOAD_FAILED', message, {
+        hint: 'Supported animation formats are .vrma, binary .fbx, .glb/.gltf, and .json timelines.',
+      });
+    }
+  }
+
+  public async loadLocalAnimationFile(file: File): Promise<CommandResult<SceneState>> {
+    const engine = this.getEngine();
+    if (!engine) {
+      return errorResult('animation.load', 'ENGINE_UNAVAILABLE', '3D viewport engine is not ready.');
+    }
+    try {
+      const buffer = await file.arrayBuffer();
+      return await this.loadAnimationInternal(engine, {
+        fileName: file.name,
+        buffer,
+        autoPlay: true,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : `Could not load "${file.name}".`;
+      useBenchStore.getState().setAnimationError(message);
+      return errorResult('animation.load', 'LOAD_FAILED', message, {
+        hint: 'Supported animation formats are .vrma, .glb/.gltf with humanoid tracks, and .json timelines.',
+      });
+    }
+  }
+
+  public async execute(
+    commandName: string,
+    rawInput: unknown = {},
+    options?: { source?: 'human' | 'ai' },
+  ): Promise<CommandResult<unknown>> {
+    if (!isCommandName(commandName)) {
+      return errorResult(commandName, 'UNKNOWN_COMMAND', `Unknown command "${commandName}".`);
+    }
+
+    const parsed = parseCommandInput(commandName, rawInput);
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        contractVersion: COMMAND_CONTRACT_VERSION,
+        command: commandName,
+        error: parsed.error,
+      };
+    }
+
+    const engine = this.getEngine();
+    if (!engine) {
+      return errorResult(
+        commandName,
+        'ENGINE_UNAVAILABLE',
+        '3D viewport engine is not initialized (WebGL may be unavailable).',
+      );
+    }
+
+    const isAi = options?.source === 'ai';
+
+    try {
+      switch (commandName) {
+        case 'scene.getState': {
+          return okResult('scene.getState', this.buildSceneState(engine));
+        }
+
+        case 'scene.getPose': {
+          const input = parsed.data as CommandInputMap['scene.getPose'];
+          const telemetry = engine.getPoseTelemetry({
+            timeSec: input.timeSec,
+            timesSec: input.timesSec,
+            includeAllBones: input.includeAllBones,
+            includeRotations: input.includeRotations,
+          });
+          return okResult('scene.getPose', telemetry);
+        }
+
+        case 'scene.reset': {
+          const input = parsed.data as CommandInputMap['scene.reset'];
+          engine.resetAvatarTransform();
+          engine.frameAvatar(isAi ? true : input.instant);
+          return okResult('scene.reset', this.buildSceneState(engine));
+        }
+
+        case 'model.unload': {
+          // Unload clears ONLY the active model from the viewport; keeps it in the library & keeps all animations
+          const input = parsed.data as CommandInputMap['model.unload'];
+          engine.unloadModel(input.resetView, isAi);
+          const store = useBenchStore.getState();
+          store.setModel(null);
+          setLastSessionModelId(null);
+          setLastSessionAnimationId(null);
+          store.setAnimationError(null);
+          store.setLibraryNotice(null);
+          store.setTransformMode('view');
+          store.setLoadStatus({ phase: 'idle' });
+          return okResult('model.unload', this.buildSceneState(engine));
+        }
+
+        case 'model.list': {
+          await this.refreshModelLibraryFromDb(engine);
+          return okResult('model.list', this.buildSceneState(engine));
+        }
+
+        case 'model.select': {
+          const input = parsed.data as CommandInputMap['model.select'];
+          useBenchStore.getState().setLibraryNotice(null);
+          return await this.activateStoredModel(
+            engine,
+            input.modelId,
+            isAi ? true : input.instant,
+            'model.select',
+          );
+        }
+
+        case 'model.remove': {
+          const input = parsed.data as CommandInputMap['model.remove'];
+          const store = useBenchStore.getState();
+          store.setLibraryNotice(null);
+
+          if (input.all) {
+            await clearStoredModels();
+            if (engine.getLoadedModelInfo()) {
+              engine.unloadModel(true, isAi);
+            }
+            store.setModel(null);
+            setLastSessionModelId(null);
+            setLastSessionAnimationId(null);
+            store.setAnimationError(null);
+            await this.refreshModelLibraryFromDb(engine);
+            return okResult('model.remove', this.buildSceneState(engine));
+          }
+
+          const targetId = input.modelId ?? engine.getLoadedModelInfo()?.id;
+          if (!targetId) {
+            return errorResult(
+              'model.remove',
+              'NO_MODEL_LOADED',
+              'Specify modelId or have an active model to remove.',
+            );
+          }
+
+          await deleteStoredModel(targetId);
+          if (engine.getLoadedModelInfo()?.id === targetId) {
+            engine.unloadModel(true, isAi);
+            store.setModel(null);
+            setLastSessionModelId(null);
+            setLastSessionAnimationId(null);
+            store.setAnimationError(null);
+          }
+          await this.refreshModelLibraryFromDb(engine);
+          return okResult('model.remove', this.buildSceneState(engine));
+        }
+
+        case 'model.rename': {
+          const input = parsed.data as CommandInputMap['model.rename'];
+          const updated = await renameStoredModel(input.modelId, input.name);
+          if (!updated) {
+            return errorResult(
+              'model.rename',
+              'NO_MODEL_LOADED',
+              `Model "${input.modelId}" was not found in the library.`,
+            );
+          }
+          if (engine.getLoadedModelInfo()?.id === input.modelId) {
+            engine.renameActiveModel(updated.id, updated.name);
+            const info = engine.getLoadedModelInfo();
+            if (info) {
+              useBenchStore.getState().setModel(info);
+            }
+          }
+          await this.refreshModelLibraryFromDb(engine);
+          return okResult('model.rename', this.buildSceneState(engine));
+        }
+
+        case 'model.getInfo': {
+          const input = parsed.data as CommandInputMap['model.getInfo'];
+          const active = engine.getLoadedModelInfo();
+          if (!input.modelId || (active && active.id === input.modelId)) {
+            if (!active) {
+              return errorResult(
+                'model.getInfo',
+                'NO_MODEL_LOADED',
+                'No VRM model is currently open.',
+                { hint: 'Load a VRM model first or pass a saved modelId.' },
+              );
+            }
+            return okResult('model.getInfo', {
+              modelId: active.id,
+              name: active.title,
+              fileName: active.fileName,
+              vrmVersion: active.vrmVersion,
+              sizeBytes: active.sizeBytes,
+              height: active.height,
+              triangleCount: active.triangleCount,
+              meshCount: active.meshCount,
+              boneCount: active.boneCount,
+              springBoneCount: active.springBoneCount,
+              materialCount: active.materialCount,
+              drawCalls: active.drawCalls,
+              textureMemoryBytes: active.textureMemoryBytes,
+              meta: active.meta ?? { specVersion: active.vrmVersion },
+            });
+          }
+
+          await this.refreshModelLibraryFromDb(engine);
+          const item = useBenchStore.getState().models.find((m) => m.id === input.modelId);
+          if (!item) {
+            return errorResult(
+              'model.getInfo',
+              'NO_MODEL_LOADED',
+              `Model "${input.modelId}" was not found in the library.`,
+            );
+          }
+          return okResult('model.getInfo', {
+            modelId: item.id,
+            name: item.name,
+            fileName: item.fileName,
+            vrmVersion: item.vrmVersion,
+            sizeBytes: item.sizeBytes,
+            height: item.height,
+            triangleCount: item.triangleCount,
+            meshCount: item.meshCount,
+            boneCount: item.boneCount,
+            springBoneCount: item.springBoneCount,
+            materialCount: item.materialCount,
+            drawCalls: item.drawCalls,
+            textureMemoryBytes: item.textureMemoryBytes,
+            meta: item.meta ?? { specVersion: item.vrmVersion },
+          });
+        }
+
+        case 'library.clear': {
+          const input = parsed.data as CommandInputMap['library.clear'];
+          const store = useBenchStore.getState();
+          store.setLibraryNotice(null);
+
+          if (input.target === 'models' || input.target === 'all') {
+            await clearStoredModels();
+            if (engine.getLoadedModelInfo()) {
+              engine.unloadModel(true, isAi);
+            }
+            store.setModel(null);
+            setLastSessionModelId(null);
+            await this.refreshModelLibraryFromDb(engine);
+          }
+
+          if (input.target === 'animations' || input.target === 'all') {
+            await clearStoredAnimations();
+            engine.unloadAnimation(undefined, true);
+            setLastSessionAnimationId(null);
+            store.setAnimationError(null);
+          }
+
+          if (input.target === 'presets' || input.target === 'all') {
+            await clearStoredPresets();
+            store.setPresets([]);
+            store.setLookNotice(null);
+          }
+
+          return okResult('library.clear', this.buildSceneState(engine));
+        }
+
+        case 'model.load': {
+          const input = parsed.data as CommandInputMap['model.load'];
+          const store = useBenchStore.getState();
+
+          if (input.source === 'buffer') {
+            try {
+              const buffer = base64ToArrayBuffer(input.base64);
+              return await this.loadBufferInternal(engine, buffer, input.fileName, 'file', isAi);
+            } catch (err) {
+              return errorResult('model.load', 'FILE_ERROR', 'Failed to decode VRM file payload.', {
+                cause: err instanceof Error ? err.message : undefined,
+              });
+            }
+          }
+
+          if (input.source === 'sample') {
+            const url = input.url?.trim() || store.sampleUrl;
+            const fileName = extractFileNameFromUrl(url);
+
+            const cached = await getCachedSample(url);
+            if (cached) {
+              store.setSampleCached(true);
+              return await this.loadBufferInternal(
+                engine,
+                cached.buffer.slice(0),
+                cached.fileName,
+                'cache',
+                isAi,
+              );
+            }
+
+            store.setLoadStatus({
+              phase: 'downloading',
+              label: `Downloading ${fileName}`,
+              progress: 0,
+              targetModelId: null,
+              sourceAction: 'sample',
+            });
+
+            try {
+              const buffer = await fetchSampleWithProgress(url, (progress) => {
+                useBenchStore.getState().setLoadStatus({
+                  phase: 'downloading',
+                  label: `Downloading ${fileName}`,
+                  progress,
+                  targetModelId: null,
+                  sourceAction: 'sample',
+                });
+              });
+
+              try {
+                await putCachedSample(url, fileName, buffer.slice(0));
+                useBenchStore.getState().setSampleCached(true);
+              } catch {
+                // Non-fatal if IndexedDB quota is unavailable
+              }
+
+              return await this.loadBufferInternal(engine, buffer, fileName, 'sample', isAi);
+            } catch (err) {
+              const message =
+                err instanceof Error
+                  ? err.message
+                  : 'Could not download the sample model. You can open a local .vrm file instead.';
+              useBenchStore.getState().setLoadStatus({
+                phase: 'error',
+                error: message,
+                canFallbackToPicker: true,
+              });
+              return errorResult('model.load', 'LOAD_FAILED', message, {
+                hint: 'Check network access or load a local .vrm file path instead.',
+              });
+            }
+          }
+
+          // source === 'url'
+          const fileName = input.fileName?.trim() || extractFileNameFromUrl(input.url);
+          store.setLoadStatus({
+            phase: 'downloading',
+            label: `Downloading ${fileName}`,
+            progress: 0,
+            targetModelId: null,
+            sourceAction: 'url',
+          });
+          try {
+            const buffer = await fetchSampleWithProgress(input.url, (progress) => {
+              useBenchStore.getState().setLoadStatus({
+                phase: 'downloading',
+                label: `Downloading ${fileName}`,
+                progress,
+                targetModelId: null,
+                sourceAction: 'url',
+              });
+            });
+            return await this.loadBufferInternal(engine, buffer, fileName, 'url', isAi);
+          } catch (err) {
+            const message =
+              err instanceof Error ? err.message : `Could not download model from ${input.url}.`;
+            useBenchStore.getState().setLoadStatus({
+              phase: 'error',
+              error: message,
+              canFallbackToPicker: true,
+            });
+            return errorResult('model.load', 'LOAD_FAILED', message, {
+              hint: 'Ensure the URL is reachable and permits CORS, or load from a local file path.',
+            });
+          }
+        }
+
+        case 'camera.set': {
+          const input = parsed.data as CommandInputMap['camera.set'];
+          engine.setCamera({
+            position: input.position,
+            target: input.target,
+            fov: input.fov,
+            instant: input.instant,
+          });
+          return okResult('camera.set', this.buildSceneState(engine));
+        }
+
+        case 'camera.orbit': {
+          const input = parsed.data as CommandInputMap['camera.orbit'];
+          engine.orbitCamera(input.deltaAzimuthDeg, input.deltaPolarDeg);
+          return okResult('camera.orbit', this.buildSceneState(engine));
+        }
+
+        case 'camera.zoom': {
+          const input = parsed.data as CommandInputMap['camera.zoom'];
+          engine.zoomCamera({
+            factor: input.factor,
+            deltaDistance: input.deltaDistance,
+          });
+          return okResult('camera.zoom', this.buildSceneState(engine));
+        }
+
+        case 'camera.pan': {
+          const input = parsed.data as CommandInputMap['camera.pan'];
+          engine.panCamera(input.deltaX, input.deltaY);
+          return okResult('camera.pan', this.buildSceneState(engine));
+        }
+
+        case 'camera.preset': {
+          const input = parsed.data as CommandInputMap['camera.preset'];
+          engine.setCameraPreset(input.preset, isAi ? true : input.instant);
+          return okResult('camera.preset', this.buildSceneState(engine));
+        }
+
+        case 'camera.frame': {
+          const input = parsed.data as CommandInputMap['camera.frame'];
+          engine.frameAvatar(isAi ? true : input.instant);
+          return okResult('camera.frame', this.buildSceneState(engine));
+        }
+
+        case 'avatar.reset': {
+          engine.resetAvatarTransform();
+          return okResult('avatar.reset', this.buildSceneState(engine));
+        }
+
+        case 'avatar.transform': {
+          const input = parsed.data as CommandInputMap['avatar.transform'];
+          if (input.reset) {
+            engine.resetAvatarTransform();
+            return okResult('avatar.transform', this.buildSceneState(engine));
+          }
+
+          const current = engine.getAvatarTransform();
+          const next: AvatarTransform = input.relative
+            ? {
+                position: {
+                  x: current.position.x + (input.position?.x ?? 0),
+                  y: current.position.y + (input.position?.y ?? 0),
+                  z: current.position.z + (input.position?.z ?? 0),
+                },
+                rotationDeg: {
+                  x: current.rotationDeg.x + (input.rotationDeg?.x ?? 0),
+                  y: current.rotationDeg.y + (input.rotationDeg?.y ?? 0),
+                  z: current.rotationDeg.z + (input.rotationDeg?.z ?? 0),
+                },
+                scale: input.scale !== undefined ? current.scale * input.scale : current.scale,
+              }
+            : {
+                position: {
+                  x: input.position?.x ?? current.position.x,
+                  y: input.position?.y ?? current.position.y,
+                  z: input.position?.z ?? current.position.z,
+                },
+                rotationDeg: {
+                  x: input.rotationDeg?.x ?? current.rotationDeg.x,
+                  y: input.rotationDeg?.y ?? current.rotationDeg.y,
+                  z: input.rotationDeg?.z ?? current.rotationDeg.z,
+                },
+                scale: input.scale ?? current.scale,
+              };
+
+          engine.setAvatarTransform(next);
+          return okResult('avatar.transform', this.buildSceneState(engine));
+        }
+
+        case 'time.pause': {
+          engine.pauseSimulation();
+          return okResult('time.pause', this.buildSceneState(engine));
+        }
+
+        case 'time.resume': {
+          engine.resumeSimulation();
+          return okResult('time.resume', this.buildSceneState(engine));
+        }
+
+        case 'time.step': {
+          const input = parsed.data as CommandInputMap['time.step'];
+          engine.stepFrames(input.frames, input.dt);
+          return okResult('time.step', this.buildSceneState(engine));
+        }
+
+        case 'animation.list': {
+          return okResult('animation.list', this.buildSceneState(engine));
+        }
+
+        case 'animation.rename': {
+          const input = parsed.data as CommandInputMap['animation.rename'];
+          engine.renameAnimation(input.clipId, input.name);
+          try {
+            await renameStoredAnimation(input.clipId, input.name);
+          } catch {
+            // Non-fatal if IndexedDB unavailable
+          }
+          return okResult('animation.rename', this.buildSceneState(engine));
+        }
+
+        case 'animation.load': {
+          const input = parsed.data as CommandInputMap['animation.load'];
+          if (input.source === 'json') {
+            return await this.loadAnimationInternal(engine, {
+              fileName: `${input.timeline.name}.json`,
+              json: input.timeline,
+              autoPlay: input.autoPlay,
+            });
+          }
+
+          if (input.source === 'buffer') {
+            const buffer = base64ToArrayBuffer(input.base64);
+            return await this.loadAnimationInternal(engine, {
+              fileName: input.fileName,
+              buffer,
+              autoPlay: input.autoPlay,
+            });
+          }
+
+          // source === 'url'
+          try {
+            const fileName = input.fileName?.trim() || extractFileNameFromUrl(input.url);
+            const buffer = await fetchSampleWithProgress(input.url);
+            return await this.loadAnimationInternal(engine, {
+              fileName,
+              buffer,
+              autoPlay: input.autoPlay,
+            });
+          } catch (err) {
+            const message = err instanceof Error ? err.message : 'Failed to download animation.';
+            useBenchStore.getState().setAnimationError(message);
+            return errorResult('animation.load', 'LOAD_FAILED', message);
+          }
+        }
+
+        case 'animation.unload': {
+          const input = parsed.data as CommandInputMap['animation.unload'];
+          const store = useBenchStore.getState();
+          store.setAnimationError(null);
+          store.setLibraryNotice(null);
+
+          const before = engine.getAnimationState();
+          const removeAll = input.all || (!input.clipId && before.clips.length <= 1);
+          const targetId = input.clipId ?? before.activeClipId;
+
+          const after = engine.unloadAnimation(input.clipId, input.all);
+
+          try {
+            if (removeAll) {
+              await clearStoredAnimations();
+            } else if (targetId) {
+              await deleteStoredAnimation(targetId);
+            }
+          } catch {
+            // Non-fatal if IndexedDB unavailable
+          }
+
+          setLastSessionAnimationId(after.activeClipId);
+          return okResult('animation.unload', this.buildSceneState(engine));
+        }
+
+        case 'animation.play': {
+          const input = parsed.data as CommandInputMap['animation.play'];
+          const store = useBenchStore.getState();
+          store.setAnimationError(null);
+          const state = engine.playAnimation(input.clipId, input.restart);
+          setLastSessionAnimationId(state.activeClipId);
+          store.setAnimationError(state.compatibilityMessage);
+          return okResult('animation.play', this.buildSceneState(engine));
+        }
+
+        case 'animation.pause': {
+          engine.pauseAnimation();
+          return okResult('animation.pause', this.buildSceneState(engine));
+        }
+
+        case 'animation.stop': {
+          const input = parsed.data as CommandInputMap['animation.stop'];
+          useBenchStore.getState().setAnimationError(null);
+          const state = engine.stopAnimation(input.clearLayers);
+          setLastSessionAnimationId(state.activeClipId);
+          return okResult('animation.stop', this.buildSceneState(engine));
+        }
+
+        case 'animation.scrub': {
+          const input = parsed.data as CommandInputMap['animation.scrub'];
+          const state = engine.scrubAnimation(input.timeSec, input.clipId);
+          setLastSessionAnimationId(state.activeClipId);
+          useBenchStore.getState().setAnimationError(state.compatibilityMessage);
+          return okResult('animation.scrub', this.buildSceneState(engine));
+        }
+
+        case 'animation.step': {
+          const input = parsed.data as CommandInputMap['animation.step'];
+          const state = engine.stepAnimation(input.frames, input.dt);
+          useBenchStore.getState().setAnimationError(state.compatibilityMessage);
+          return okResult('animation.step', this.buildSceneState(engine));
+        }
+
+        case 'animation.configure': {
+          const input = parsed.data as CommandInputMap['animation.configure'];
+          engine.configureAnimation({ speed: input.speed, loop: input.loop });
+          return okResult('animation.configure', this.buildSceneState(engine));
+        }
+
+        case 'animation.crossfade': {
+          const input = parsed.data as CommandInputMap['animation.crossfade'];
+          const state = engine.crossfadeAnimation(input.clipId, input.durationSec);
+          setLastSessionAnimationId(state.activeClipId);
+          useBenchStore.getState().setAnimationError(state.compatibilityMessage);
+          return okResult('animation.crossfade', this.buildSceneState(engine));
+        }
+
+        case 'animation.layer': {
+          const input = parsed.data as CommandInputMap['animation.layer'];
+          const state = engine.setAnimationLayer(input.clipId, {
+            enabled: input.enabled,
+            weight: input.weight,
+            additive: input.additive,
+          });
+          useBenchStore.getState().setAnimationError(state.compatibilityMessage);
+          return okResult('animation.layer', this.buildSceneState(engine));
+        }
+
+        case 'animation.analyze': {
+          const input = parsed.data as CommandInputMap['animation.analyze'];
+          const report = engine.analyzeAnimation(input.clipId, input.evaluateRaw);
+          return okResult('animation.analyze', report);
+        }
+
+        case 'animation.retargetGet': {
+          const input = parsed.data as CommandInputMap['animation.retargetGet'];
+          const summary = engine.getAnimationRetargetInfo(input.clipId);
+          return okResult('animation.retargetGet', summary);
+        }
+
+        case 'animation.retargetSet': {
+          const input = parsed.data as CommandInputMap['animation.retargetSet'];
+          if (input.autoPolish) {
+            const { summary, diagnostics } = engine.autoPolishAnimation(input.clipId);
+            try {
+              await updateStoredAnimationRetargetConfig(summary.clipId, summary.config);
+            } catch {
+              // Non-fatal if IndexedDB unavailable
+            }
+            useBenchStore.getState().setAnimationError(null);
+            return okResult('animation.retargetSet', {
+              retarget: summary,
+              diagnostics,
+              state: this.buildSceneState(engine),
+            });
+          }
+
+          const { summary } = engine.updateAnimationRetargetConfig(
+            input.clipId,
+            (input.config as Partial<import('./retarget/types').RetargetConfig>) ?? null,
+            input.reset,
+          );
+          try {
+            await updateStoredAnimationRetargetConfig(summary.clipId, summary.config);
+          } catch {
+            // Non-fatal if IndexedDB unavailable
+          }
+          useBenchStore.getState().setAnimationError(null);
+          return okResult('animation.retargetSet', {
+            retarget: summary,
+            state: this.buildSceneState(engine),
+          });
+        }
+
+        case 'animation.exportVrma': {
+          const input = parsed.data as CommandInputMap['animation.exportVrma'];
+          const exported = engine.exportAnimationVrma(input.clipId, {
+            includeLayers: input.includeLayers,
+            includeLookExpressions: input.includeLookExpressions,
+            optimize: input.optimize,
+            loopBlendSec: input.loopBlendSec,
+            decimateRotationDeg: input.decimateRotationDeg,
+            decimatePositionMm: input.decimatePositionMm,
+            decimateExpression: input.decimateExpression,
+          });
+          return okResult('animation.exportVrma', {
+            clipId: exported.clipId,
+            name: exported.name,
+            fileName: exported.fileName,
+            byteLength: exported.byteLength,
+            stats: exported.stats,
+            base64: uint8ArrayToBase64(exported.bytes),
+          });
+        }
+
+        case 'parameters.list': {
+          const input = parsed.data as CommandInputMap['parameters.list'];
+          const look = engine.getLookState(input.section);
+          return okResult('parameters.list', look);
+        }
+
+        case 'parameters.set': {
+          const input = parsed.data as CommandInputMap['parameters.set'];
+          const res = engine.setLookParameters(input.values);
+          if (!res.ok) {
+            return errorResult('parameters.set', res.error.code, res.error.message, {
+              hint: res.error.hint,
+            });
+          }
+          useBenchStore.getState().setLookNotice(null);
+          return okResult('parameters.set', {
+            updated: res.updated,
+            look: res.state,
+            state: this.buildSceneState(engine),
+          });
+        }
+
+        case 'parameters.reset': {
+          const input = parsed.data as CommandInputMap['parameters.reset'];
+          const res = engine.resetLookParameters({
+            section: input.section,
+            ids: input.ids,
+          });
+          if (!res.ok) {
+            return errorResult('parameters.reset', res.error.code, res.error.message, {
+              hint: res.error.hint,
+            });
+          }
+          useBenchStore.getState().setLookNotice(null);
+          return okResult('parameters.reset', {
+            resetIds: res.resetIds,
+            look: res.state,
+            state: this.buildSceneState(engine),
+          });
+        }
+
+        case 'preset.list': {
+          const presets = await this.refreshPresetsFromDb();
+          return okResult('preset.list', { presets });
+        }
+
+        case 'preset.save': {
+          const input = parsed.data as CommandInputMap['preset.save'];
+          const changedValues = engine.captureLookValues(true);
+          const values =
+            input.onlyChanged && Object.keys(changedValues).length > 0
+              ? changedValues
+              : engine.captureLookValues(false);
+
+          const now = Date.now();
+          const existing = input.presetId
+            ? useBenchStore.getState().presets.find((p) => p.id === input.presetId)
+            : undefined;
+          const record: ParameterPresetRecord = {
+            id: existing?.id ?? input.presetId ?? makeRecordId('preset'),
+            name: input.name,
+            values,
+            createdAt: existing?.createdAt ?? now,
+            updatedAt: now,
+          };
+
+          try {
+            await putStoredPreset(record);
+            await this.refreshPresetsFromDb();
+          } catch {
+            const current = useBenchStore.getState().presets;
+            const next = [...current.filter((p) => p.id !== record.id), record];
+            useBenchStore.getState().setPresets(next);
+          }
+
+          useBenchStore.getState().setLookNotice(`Saved preset "${record.name}".`);
+          return okResult('preset.save', {
+            preset: record,
+            presets: useBenchStore.getState().presets,
+          });
+        }
+
+        case 'preset.apply': {
+          const input = parsed.data as CommandInputMap['preset.apply'];
+          let targetName = '';
+          let targetId: string | undefined;
+          let targetValues: Record<string, number | boolean> = {};
+
+          if (input.preset) {
+            targetName = input.preset.name;
+            targetValues = input.preset.values;
+          } else if (input.presetId) {
+            const presets = await this.refreshPresetsFromDb();
+            const found = presets.find((p) => p.id === input.presetId);
+            if (!found) {
+              return errorResult(
+                'preset.apply',
+                'PRESET_NOT_FOUND',
+                `Preset "${input.presetId}" was not found.`,
+                { hint: 'Call look_presets with action="list" to see saved preset IDs.' },
+              );
+            }
+            targetId = found.id;
+            targetName = found.name;
+            targetValues = found.values;
+          }
+
+          const { applied, skipped, state: look } = engine.applyLookPreset(targetValues);
+          if (skipped.length > 0) {
+            const preview = skipped.slice(0, 3).join(', ');
+            const suffix = skipped.length > 3 ? ` +${skipped.length - 3} more` : '';
+            useBenchStore
+              .getState()
+              .setLookNotice(
+                `Applied "${targetName}" (${applied.length} set, ${skipped.length} skipped: ${preview}${suffix}).`,
+              );
+          } else {
+            useBenchStore.getState().setLookNotice(`Applied "${targetName}".`);
+          }
+
+          return okResult('preset.apply', {
+            presetId: targetId,
+            presetName: targetName,
+            applied,
+            skipped,
+            look,
+            state: this.buildSceneState(engine),
+          });
+        }
+
+        case 'preset.rename': {
+          const input = parsed.data as CommandInputMap['preset.rename'];
+          const updated = await renameStoredPreset(input.presetId, input.name);
+          if (!updated) {
+            return errorResult(
+              'preset.rename',
+              'PRESET_NOT_FOUND',
+              `Preset "${input.presetId}" was not found.`,
+            );
+          }
+          await this.refreshPresetsFromDb();
+          return okResult('preset.rename', {
+            preset: updated,
+            presets: useBenchStore.getState().presets,
+          });
+        }
+
+        case 'preset.delete': {
+          const input = parsed.data as CommandInputMap['preset.delete'];
+          const presetsBefore = await this.refreshPresetsFromDb();
+          if (!presetsBefore.some((p) => p.id === input.presetId)) {
+            return errorResult(
+              'preset.delete',
+              'PRESET_NOT_FOUND',
+              `Preset "${input.presetId}" was not found.`,
+            );
+          }
+          await deleteStoredPreset(input.presetId);
+          await this.refreshPresetsFromDb();
+          return okResult('preset.delete', {
+            deletedId: input.presetId,
+            presets: useBenchStore.getState().presets,
+          });
+        }
+
+        case 'preset.import': {
+          const input = parsed.data as CommandInputMap['preset.import'];
+          const now = Date.now();
+          const record: ParameterPresetRecord = {
+            id: makeRecordId('preset'),
+            name: input.preset.name,
+            values: { ...input.preset.values },
+            createdAt: now,
+            updatedAt: now,
+          };
+          try {
+            await putStoredPreset(record);
+            await this.refreshPresetsFromDb();
+          } catch {
+            const current = useBenchStore.getState().presets;
+            useBenchStore.getState().setPresets([...current, record]);
+          }
+          useBenchStore.getState().setLookNotice(`Imported preset "${record.name}".`);
+          return okResult('preset.import', {
+            preset: record,
+            presets: useBenchStore.getState().presets,
+          });
+        }
+
+        case 'reference.load': {
+          const input = parsed.data as CommandInputMap['reference.load'];
+          const media: ReferenceMediaState = {
+            kind: input.kind,
+            name: input.name,
+            sourceUrl: input.url,
+            isObjectUrl: input.isObjectUrl,
+            durationSec: null,
+            naturalWidth: null,
+            naturalHeight: null,
+            visible: input.visible,
+            mode: input.mode,
+            opacity: input.opacity,
+            pipCorner: input.pipCorner,
+            pipScale: input.pipScale,
+            pipHeightRatio: input.pipHeightRatio,
+            pipX: input.pipX,
+            pipY: input.pipY,
+            pipOpacity: input.pipOpacity,
+            zoom: input.zoom,
+            panX: input.panX,
+            panY: input.panY,
+            mirror: input.mirror,
+            syncEnabled: input.syncEnabled,
+            offsetSec: input.offsetSec,
+            muted: input.muted,
+            currentTimeSec: 0,
+          };
+          useBenchStore.getState().setReferenceMedia(media);
+          await yieldPaintFrame();
+          return okResult('reference.load', {
+            reference: toReferenceSummary(useBenchStore.getState().referenceMedia),
+            state: this.buildSceneState(engine),
+          });
+        }
+
+        case 'reference.configure': {
+          const input = parsed.data as CommandInputMap['reference.configure'];
+          const current = useBenchStore.getState().referenceMedia;
+          if (!current) {
+            return errorResult(
+              'reference.configure',
+              'FILE_ERROR',
+              'No reference video or image is currently loaded.',
+              { hint: 'Load a reference video or pose image first.' },
+            );
+          }
+          useBenchStore.getState().patchReferenceMedia(input);
+          await yieldPaintFrame();
+          return okResult('reference.configure', {
+            reference: toReferenceSummary(useBenchStore.getState().referenceMedia),
+            state: this.buildSceneState(engine),
+          });
+        }
+
+        case 'reference.clear': {
+          useBenchStore.getState().clearReferenceMedia();
+          await yieldPaintFrame();
+          return okResult('reference.clear', {
+            reference: null,
+            state: this.buildSceneState(engine),
+          });
+        }
+
+        case 'reference.getState': {
+          return okResult('reference.getState', {
+            reference: toReferenceSummary(useBenchStore.getState().referenceMedia),
+          });
+        }
+
+        case 'viewport.screenshot': {
+          const input = parsed.data as CommandInputMap['viewport.screenshot'];
+          const shot = engine.captureScreenshot({
+            maxWidth: input.maxWidth,
+            format: input.format,
+            quality: input.quality,
+            includeReference: input.includeReference,
+          });
+          return okResult('viewport.screenshot', shot);
+        }
+      }
+    } catch (err) {
+      if (err instanceof RetargetPipelineError) {
+        return errorResult(commandName, err.code, err.message, {
+          hint: err.hint,
+        });
+      }
+      const msg = err instanceof Error ? err.message : 'Unexpected command execution error.';
+      if (msg === 'NO_MODEL_LOADED') {
+        return errorResult(commandName, 'NO_MODEL_LOADED', 'No VRM model is currently loaded.', {
+          hint: 'Load or select a VRM model first.',
+        });
+      }
+      if (msg === 'NO_ANIMATION_LOADED') {
+        return errorResult(
+          commandName,
+          'NO_ANIMATION_LOADED',
+          'No matching animation clip is loaded. Load an animation first.',
+        );
+      }
+      return errorResult(commandName, 'INTERNAL_ERROR', msg);
+    }
+  }
+}
+
+export type CommandNameUnion = CommandName;

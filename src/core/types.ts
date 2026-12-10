@@ -1,0 +1,491 @@
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface ViewportSize {
+  width: number;
+  height: number;
+  dpr: number;
+}
+
+export type ThemeMode = 'light' | 'dark';
+
+export type CameraPreset = 'front' | 'side' | 'face';
+
+export type TransformMode = 'view' | 'translate' | 'rotate' | 'scale';
+
+export type DprPreset = 'auto' | 1 | 1.5 | 2;
+
+export type SheetTab = 'model' | 'look' | 'animation' | 'settings';
+
+export type LookParameterSection =
+  | 'expressions'
+  | 'springBones'
+  | 'lookAt'
+  | 'materials'
+  | 'lighting';
+
+export interface LookParameterDescriptor {
+  id: string;
+  section: LookParameterSection;
+  group?: string;
+  groupLabel?: string;
+  label: string;
+  type: 'number' | 'boolean';
+  value: number | boolean;
+  defaultValue: number | boolean;
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  changed: boolean;
+}
+
+export interface SpringBoneMotionSample {
+  jointCount: number;
+  tipChecksum: number;
+  avgDisplacement: number;
+}
+
+export interface LookState {
+  sections: LookParameterSection[];
+  parameters: LookParameterDescriptor[];
+  changedCount: number;
+  changedIds: string[];
+  springBoneMotion?: SpringBoneMotionSample;
+}
+
+export interface ParameterPresetRecord {
+  id: string;
+  name: string;
+  values: Record<string, number | boolean>;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PresetApplySummary {
+  presetId?: string;
+  presetName: string;
+  applied: string[];
+  skipped: string[];
+}
+
+export interface VrmFileMetadata {
+  specVersion: '0.x' | '1.0';
+  name?: string;
+  version?: string;
+  authors?: string[];
+  copyright?: string;
+  contact?: string;
+  references?: string[];
+  licenseName?: string;
+  licenseUrl?: string;
+  otherLicenseUrl?: string;
+  otherPermissionUrl?: string;
+  thirdPartyLicenses?: string;
+  avatarPermission?: string;
+  commercialUsage?: string;
+  violentUsage?: string;
+  sexualUsage?: string;
+  politicalOrReligiousUsage?: string;
+  antisocialOrHateUsage?: string;
+  creditNotation?: string;
+  redistribution?: string;
+  modification?: string;
+}
+
+export interface AvatarTransform {
+  position: Vec3;
+  rotationDeg: Vec3;
+  scale: number;
+}
+
+export interface LoadedModelInfo {
+  id: string;
+  fileName: string;
+  title: string;
+  vrmVersion: '0.x' | '1.0';
+  source: 'file' | 'sample' | 'cache' | 'url';
+  sizeBytes: number;
+  triangleCount: number;
+  meshCount: number;
+  boneCount: number;
+  springBoneCount: number;
+  materialCount: number;
+  drawCalls: number;
+  textureMemoryBytes: number;
+  height: number;
+  meta?: VrmFileMetadata;
+}
+
+export interface ModelLibraryItem {
+  id: string;
+  name: string;
+  fileName: string;
+  sizeBytes: number;
+  vrmVersion: '0.x' | '1.0';
+  source: 'file' | 'sample' | 'cache' | 'url';
+  triangleCount: number;
+  meshCount: number;
+  boneCount: number;
+  springBoneCount?: number;
+  materialCount?: number;
+  drawCalls?: number;
+  textureMemoryBytes?: number;
+  height: number;
+  addedAt: number;
+  active: boolean;
+  meta?: VrmFileMetadata;
+}
+
+export interface LibraryStats {
+  modelCount: number;
+  modelBytes: number;
+  animationCount: number;
+  animationBytes: number;
+  totalBytes: number;
+}
+
+export type AnimationFormat = 'vrma' | 'glb' | 'json' | 'fbx';
+
+export interface LoadedAnimationClipInfo {
+  id: string;
+  name: string;
+  fileName: string;
+  format: AnimationFormat;
+  sizeBytes: number;
+  duration: number;
+  trackCount: number;
+  boneCount: number;
+  expressionCount: number;
+  warnings: string[];
+  compatible?: boolean;
+  retargetable?: boolean;
+  polished?: boolean;
+  rigProfile?: string;
+  retargetConfig?: import('./retarget/types').RetargetConfig;
+  mappingSummary?: {
+    matchedCount: number;
+    unmappedCount: number;
+    missingCore: string[];
+    missingOptionalCount: number;
+  };
+}
+
+export interface ActiveAnimationLayer {
+  clipId: string;
+  name: string;
+  weight: number;
+  additive: boolean;
+  timeSec: number;
+}
+
+export interface AnimationState {
+  activeClipId: string | null;
+  activeClipName: string | null;
+  isRestPose: boolean;
+  playing: boolean;
+  timeSec: number;
+  duration: number;
+  speed: number;
+  loop: boolean;
+  clips: LoadedAnimationClipInfo[];
+  layers: ActiveAnimationLayer[];
+  compatibilityMessage: string | null;
+}
+
+export interface BackdropMetrics {
+  /** Mean WCAG relative luminance (0..1) behind the sampled region. */
+  meanLuma: number;
+  /** Low-percentile relative luminance (darkest region behind sheet). */
+  lowLuma: number;
+  /** High-percentile relative luminance (brightest region behind sheet). */
+  highLuma: number;
+  /** Visual complexity / edge + variance score (0..1). */
+  busyness: number;
+}
+
+export interface CameraState {
+  position: Vec3;
+  target: Vec3;
+  fov: number;
+  distance: number;
+  aspect: number;
+  near: number;
+  far: number;
+}
+
+export interface TimeState {
+  paused: boolean;
+  fixedDt: number;
+  frameCount: number;
+  simTimeSec: number;
+  springBoneCount: number;
+}
+
+export interface PerformanceStats {
+  fps: number;
+  frameMs: number;
+  dpr: number;
+  isSoftwareGl: boolean;
+}
+
+export interface LoadStatus {
+  phase: 'idle' | 'downloading' | 'parsing' | 'error';
+  label?: string;
+  progress?: number | null;
+  error?: string;
+  canFallbackToPicker?: boolean;
+  targetModelId?: string | null;
+  sourceAction?: 'file' | 'sample' | 'model' | 'url';
+}
+
+export interface PoseBoneTelemetry {
+  position: Vec3;
+  rotationDeg?: Vec3;
+}
+
+export interface FaceLandmarksTelemetry {
+  headBone: Vec3;
+  eyesCenter: Vec3;
+  mouth: Vec3;
+  chin: Vec3;
+  faceForward: Vec3;
+  faceUp: Vec3;
+  faceRight: Vec3;
+  source: 'eyes-derived' | 'jaw-derived' | 'head-estimated';
+}
+
+export interface HandToTargetMetric {
+  palmDistanceM: number;
+  fingertipsDistanceM: number;
+  palmOffsetInFaceFrame: { right: number; up: number; forward: number };
+  fingertipsOffsetInFaceFrame: { right: number; up: number; forward: number };
+  palmFacingMouthDot: number;
+  palmFacingMouthAngleDeg: number;
+  palmFacingCameraDot: number;
+  palmDotFaceForward: number;
+}
+
+export interface HandToBodyMetric {
+  torsoClearanceM: number | null;
+  hipClearanceM: number | null;
+  nearestBone: string | null;
+  nearestDistanceM: number | null;
+}
+
+export interface HandPoseTelemetry {
+  wrist: Vec3;
+  palmCenter: Vec3;
+  fingertips: Vec3;
+  palmNormal: Vec3;
+  fingerDirection: Vec3;
+  thumbDirection: Vec3;
+  toMouth: HandToTargetMetric | null;
+  toBody?: HandToBodyMetric | null;
+}
+
+export interface FootClearanceTelemetry {
+  leftFootY: number | null;
+  rightFootY: number | null;
+  leftToesY: number | null;
+  rightToesY: number | null;
+  minJointY: number | null;
+  minSoleClearanceM: number | null;
+  leftSoleClearanceM: number | null;
+  rightSoleClearanceM: number | null;
+}
+
+export interface PoseTelemetry {
+  modelId: string;
+  modelName: string;
+  vrmVersion: '0.x' | '1.0';
+  activeClipId: string | null;
+  activeClipName: string | null;
+  timeSec: number;
+  duration: number;
+  face: FaceLandmarksTelemetry | null;
+  hands: {
+    left: HandPoseTelemetry | null;
+    right: HandPoseTelemetry | null;
+  };
+  feet: FootClearanceTelemetry;
+  bones: Record<string, PoseBoneTelemetry>;
+  activeExpressions: Record<string, number>;
+}
+
+export interface BatchPoseTelemetry {
+  samples: PoseTelemetry[];
+}
+
+export interface VrmaExportStats {
+  duration: number;
+  boneCount: number;
+  expressionCount: number;
+  mergedLayerCount: number;
+  mergedLayerNames: string[];
+  includedLookExpressions: number;
+  rawKeyframes: number;
+  optimizedKeyframes: number;
+  reductionPercent: number;
+  decimated: boolean;
+  loopBlendedSec: number;
+  trimmed: boolean;
+}
+
+export type ReferenceMediaKind = 'video' | 'image';
+export type ReferenceMediaMode = 'pip' | 'split' | 'ghost';
+export type ReferencePipCorner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+
+export interface ReferenceMediaState {
+  kind: ReferenceMediaKind;
+  name: string;
+  sourceUrl: string;
+  isObjectUrl: boolean;
+  durationSec: number | null;
+  naturalWidth: number | null;
+  naturalHeight: number | null;
+  visible: boolean;
+  mode: ReferenceMediaMode;
+  opacity: number;
+  pipCorner: ReferencePipCorner;
+  pipScale: number;
+  pipHeightRatio: number | null;
+  pipX: number | null;
+  pipY: number | null;
+  pipOpacity: number;
+  zoom: number;
+  panX: number;
+  panY: number;
+  mirror: boolean;
+  syncEnabled: boolean;
+  offsetSec: number;
+  muted: boolean;
+  currentTimeSec: number;
+}
+
+export type ReferenceMediaPatch = Partial<
+  Pick<
+    ReferenceMediaState,
+    | 'visible'
+    | 'mode'
+    | 'opacity'
+    | 'pipCorner'
+    | 'pipScale'
+    | 'pipHeightRatio'
+    | 'pipX'
+    | 'pipY'
+    | 'pipOpacity'
+    | 'zoom'
+    | 'panX'
+    | 'panY'
+    | 'mirror'
+    | 'syncEnabled'
+    | 'offsetSec'
+    | 'muted'
+    | 'durationSec'
+    | 'naturalWidth'
+    | 'naturalHeight'
+    | 'currentTimeSec'
+  >
+>;
+
+export interface ReferenceMediaSummary {
+  kind: ReferenceMediaKind;
+  name: string;
+  durationSec: number | null;
+  naturalWidth: number | null;
+  naturalHeight: number | null;
+  visible: boolean;
+  mode: ReferenceMediaMode;
+  opacity: number;
+  pipCorner: ReferencePipCorner;
+  pipScale: number;
+  pipHeightRatio: number | null;
+  pipX: number | null;
+  pipY: number | null;
+  pipOpacity: number;
+  zoom: number;
+  panX: number;
+  panY: number;
+  mirror: boolean;
+  syncEnabled: boolean;
+  offsetSec: number;
+  muted: boolean;
+  currentTimeSec: number;
+}
+
+export interface SceneState {
+  contractVersion: string;
+  activeModelId: string | null;
+  model: LoadedModelInfo | null;
+  models: ModelLibraryItem[];
+  library: LibraryStats;
+  avatar: AvatarTransform;
+  camera: CameraState;
+  time: TimeState;
+  animation: AnimationState;
+  look: LookState;
+  presets: ParameterPresetRecord[];
+  reference: ReferenceMediaSummary | null;
+  viewport: ViewportSize;
+  theme: ThemeMode;
+  loadStatus: LoadStatus;
+}
+
+export interface ScreenshotResult {
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  base64: string;
+  width: number;
+  height: number;
+  byteLength: number;
+}
+
+export type BridgeConnectionStatus =
+  | 'unavailable'
+  | 'connecting'
+  | 'pairing_required'
+  | 'paired'
+  | 'ai_connected';
+
+export const DEFAULT_AVATAR_TRANSFORM: AvatarTransform = {
+  position: { x: 0, y: 0, z: 0 },
+  rotationDeg: { x: 0, y: 0, z: 0 },
+  scale: 1,
+};
+
+export const EMPTY_LIBRARY_STATS: LibraryStats = {
+  modelCount: 0,
+  modelBytes: 0,
+  animationCount: 0,
+  animationBytes: 0,
+  totalBytes: 0,
+};
+
+export const EMPTY_ANIMATION_STATE: AnimationState = {
+  activeClipId: null,
+  activeClipName: null,
+  isRestPose: true,
+  playing: false,
+  timeSec: 0,
+  duration: 0,
+  speed: 1,
+  loop: true,
+  clips: [],
+  layers: [],
+  compatibilityMessage: null,
+};
+
+export const EMPTY_LOOK_STATE: LookState = {
+  sections: [],
+  parameters: [],
+  changedCount: 0,
+  changedIds: [],
+};
+
+export const APP_META = {
+  name: 'VRM Playground',
+  shortName: 'VRM Bench',
+} as const;

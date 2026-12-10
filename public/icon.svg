@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="96" fill="#F7F8F6" />
+  <rect x="24" y="24" width="464" height="464" rx="76" stroke="#D4D7D1" stroke-width="12" />
+  <!-- Precision orthographic bench frame -->
+  <path d="M128 156H384V356H128V156Z" stroke="#1C1F1E" stroke-width="14" stroke-linejoin="round" />
+  <!-- Calibration crosshairs -->
+  <path d="M256 120V392" stroke="#D4D7D1" stroke-width="10" stroke-linecap="round" />
+  <path d="M92 256H420" stroke="#D4D7D1" stroke-width="10" stroke-linecap="round" />
+  <!-- VRM humanoid origin reticle -->
+  <path d="M188 196L256 320L324 196" stroke="#1C6E69" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="256" cy="196" r="14" fill="#1C6E69" />
+</svg>

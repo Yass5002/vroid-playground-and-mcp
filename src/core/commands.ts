@@ -1,0 +1,826 @@
+import { z } from 'zod';
+import { JsonTimelineSchema } from './jsonTimeline';
+import { HAND_PRESET_IDS, LIMB_ROLL_BONE_KEYS, VRM_HUMAN_BONE_NAMES } from './retarget/types';
+
+export const COMMAND_CONTRACT_VERSION = '1.0.0' as const;
+
+export const FiniteNumberSchema = z.number().finite();
+
+export const Vec3Schema = z.object({
+  x: z.number().finite().min(-1000).max(1000),
+  y: z.number().finite().min(-1000).max(1000),
+  z: z.number().finite().min(-1000).max(1000),
+});
+
+export const PartialVec3Schema = z.object({
+  x: z.number().finite().min(-1000).max(1000).optional(),
+  y: z.number().finite().min(-1000).max(1000).optional(),
+  z: z.number().finite().min(-1000).max(1000).optional(),
+});
+
+export const CameraPresetSchema = z.enum(['front', 'side', 'face']);
+
+export const SceneGetStateInputSchema = z.object({}).optional().default({});
+
+export const SceneGetPoseInputSchema = z
+  .object({
+    timeSec: z.number().finite().min(0).max(3600).optional(),
+    timesSec: z.array(z.number().finite().min(0).max(3600)).min(1).max(32).optional(),
+    includeAllBones: z.boolean().optional().default(false),
+    includeRotations: z.boolean().optional().default(false),
+  })
+  .optional()
+  .default({ includeAllBones: false, includeRotations: false });
+
+export const SceneResetInputSchema = z
+  .object({
+    instant: z.boolean().optional().default(true),
+  })
+  .optional()
+  .default({ instant: true });
+
+export const ModelLoadInputSchema = z.discriminatedUnion('source', [
+  z.object({
+    source: z.literal('sample'),
+    url: z.string().url().optional(),
+  }),
+  z.object({
+    source: z.literal('url'),
+    url: z
+      .string()
+      .url()
+      .refine((v) => v.startsWith('http://') || v.startsWith('https://'), {
+        message: 'URL must start with http:// or https://',
+      }),
+    fileName: z.string().min(1).max(255).optional(),
+  }),
+  z.object({
+    source: z.literal('buffer'),
+    fileName: z.string().min(1).max(255),
+    base64: z.string().min(16),
+  }),
+]);
+
+export const ModelUnloadInputSchema = z
+  .object({
+    resetView: z.boolean().optional().default(true),
+  })
+  .optional()
+  .default({ resetView: true });
+
+export const ModelListInputSchema = z.object({}).optional().default({});
+
+export const ModelSelectInputSchema = z.object({
+  modelId: z.string().min(1),
+  instant: z.boolean().optional().default(true),
+});
+
+export const ModelRemoveInputSchema = z
+  .object({
+    modelId: z.string().min(1).optional(),
+    all: z.boolean().optional().default(false),
+  })
+  .optional()
+  .default({ all: false });
+
+export const ModelRenameInputSchema = z.object({
+  modelId: z.string().min(1),
+  name: z.string().trim().min(1).max(160),
+});
+
+export const ModelGetInfoInputSchema = z
+  .object({
+    modelId: z.string().min(1).optional(),
+  })
+  .optional()
+  .default({});
+
+export const LibraryClearInputSchema = z
+  .object({
+    target: z.enum(['models', 'animations', 'presets', 'all']).optional().default('all'),
+  })
+  .optional()
+  .default({ target: 'all' });
+
+export const CameraSetInputSchema = z
+  .object({
+    position: Vec3Schema.optional(),
+    target: Vec3Schema.optional(),
+    fov: z.number().finite().min(10).max(120).optional(),
+    instant: z.boolean().optional().default(true),
+  })
+  .refine(
+    (data) =>
+      data.position !== undefined || data.target !== undefined || data.fov !== undefined,
+    {
+      message: 'Provide at least one of position, target, or fov.',
+    },
+  );
+
+export const CameraOrbitInputSchema = z.object({
+  deltaAzimuthDeg: z.number().finite().min(-360).max(360).optional().default(0),
+  deltaPolarDeg: z.number().finite().min(-179).max(179).optional().default(0),
+});
+
+export const CameraZoomInputSchema = z
+  .object({
+    factor: z.number().finite().min(0.1).max(10).optional(),
+    deltaDistance: z.number().finite().min(-50).max(50).optional(),
+  })
+  .refine((data) => data.factor !== undefined || data.deltaDistance !== undefined, {
+    message: 'Provide either factor (e.g. 0.8 to zoom in, 1.25 to zoom out) or deltaDistance.',
+  });
+
+export const CameraPanInputSchema = z.object({
+  deltaX: z.number().finite().min(-50).max(50).optional().default(0),
+  deltaY: z.number().finite().min(-50).max(50).optional().default(0),
+});
+
+export const CameraPresetInputSchema = z.object({
+  preset: CameraPresetSchema,
+  instant: z.boolean().optional().default(true),
+});
+
+export const CameraFrameInputSchema = z
+  .object({
+    instant: z.boolean().optional().default(true),
+  })
+  .optional()
+  .default({ instant: true });
+
+export const AvatarTransformInputSchema = z.object({
+  position: PartialVec3Schema.optional(),
+  rotationDeg: PartialVec3Schema.optional(),
+  scale: z.number().finite().min(0.1).max(5).optional(),
+  relative: z.boolean().optional().default(false),
+  reset: z.boolean().optional().default(false),
+});
+
+export const AvatarResetInputSchema = z.object({}).optional().default({});
+
+export const TimePauseInputSchema = z.object({}).optional().default({});
+
+export const TimeResumeInputSchema = z.object({}).optional().default({});
+
+export const TimeStepInputSchema = z.object({
+  frames: z.number().int().min(1).max(600).default(1),
+  dt: z.number().finite().min(0.001).max(0.1).optional(),
+});
+
+// Phase 3: Animation commands
+export const AnimationLoadInputSchema = z.discriminatedUnion('source', [
+  z.object({
+    source: z.literal('json'),
+    timeline: JsonTimelineSchema,
+    autoPlay: z.boolean().optional().default(true),
+  }),
+  z.object({
+    source: z.literal('url'),
+    url: z
+      .string()
+      .url()
+      .refine((v) => v.startsWith('http://') || v.startsWith('https://'), {
+        message: 'URL must start with http:// or https://',
+      }),
+    fileName: z.string().min(1).max(255).optional(),
+    autoPlay: z.boolean().optional().default(true),
+  }),
+  z.object({
+    source: z.literal('buffer'),
+    fileName: z.string().min(1).max(255),
+    base64: z.string().min(4),
+    autoPlay: z.boolean().optional().default(true),
+  }),
+]);
+
+export const AnimationListInputSchema = z.object({}).optional().default({});
+
+export const AnimationRenameInputSchema = z.object({
+  clipId: z.string().min(1),
+  name: z.string().trim().min(1).max(160),
+});
+
+export const AnimationUnloadInputSchema = z
+  .object({
+    clipId: z.string().min(1).optional(),
+    all: z.boolean().optional().default(false),
+  })
+  .optional()
+  .default({ all: false });
+
+export const AnimationPlayInputSchema = z
+  .object({
+    clipId: z.string().min(1).optional(),
+    restart: z.boolean().optional().default(false),
+  })
+  .optional()
+  .default({ restart: false });
+
+export const AnimationPauseInputSchema = z.object({}).optional().default({});
+
+export const AnimationStopInputSchema = z
+  .object({
+    clearLayers: z.boolean().optional().default(true),
+  })
+  .optional()
+  .default({ clearLayers: true });
+
+export const AnimationScrubInputSchema = z.object({
+  timeSec: z.number().finite().min(0).max(3600),
+  clipId: z.string().min(1).optional(),
+});
+
+export const AnimationStepInputSchema = z.object({
+  frames: z.number().int().min(-600).max(600).refine((n) => n !== 0, {
+    message: 'frames must be a non-zero integer.',
+  }),
+  dt: z.number().finite().min(0.001).max(0.1).optional(),
+});
+
+export const AnimationConfigureInputSchema = z
+  .object({
+    speed: z.number().finite().min(0.1).max(4).optional(),
+    loop: z.boolean().optional(),
+  })
+  .refine((d) => d.speed !== undefined || d.loop !== undefined, {
+    message: 'Provide speed and/or loop.',
+  });
+
+export const AnimationCrossfadeInputSchema = z.object({
+  clipId: z.string().min(1),
+  durationSec: z.number().finite().min(0.05).max(5).optional().default(0.35),
+});
+
+export const AnimationLayerInputSchema = z
+  .object({
+    clipId: z.string().min(1).optional(),
+    enabled: z.boolean(),
+    weight: z.number().finite().min(0).max(1).optional().default(1),
+    additive: z.boolean().optional().default(false),
+  })
+  .refine((d) => d.enabled === false || Boolean(d.clipId), {
+    message: 'clipId is required when enabling a layer.',
+  });
+
+// Foreign animation retargeting & VRMA export
+export const VrmHumanBoneNameSchema = z.enum(VRM_HUMAN_BONE_NAMES);
+
+export const LimbRollOffsetsSchema = z.object(
+  Object.fromEntries(
+    LIMB_ROLL_BONE_KEYS.map((key) => [
+      key,
+      z.number().finite().min(-180).max(180).optional(),
+    ]),
+  ) as Record<(typeof LIMB_ROLL_BONE_KEYS)[number], z.ZodOptional<z.ZodNumber>>,
+);
+
+export const PoseTweakSchema = z.object({
+  id: z.string().trim().min(1).max(80).optional(),
+  bone: VrmHumanBoneNameSchema,
+  startSec: z.number().finite().min(0).max(3600),
+  endSec: z.number().finite().min(0).max(3600),
+  fadeInSec: z.number().finite().min(0).max(60).optional().default(0.25),
+  fadeOutSec: z.number().finite().min(0).max(60).optional().default(0.25),
+  rotationDeg: z.tuple([
+    z.number().finite().min(-180).max(180),
+    z.number().finite().min(-180).max(180),
+    z.number().finite().min(-180).max(180),
+  ]),
+  space: z.enum(['local', 'parent']).optional().default('local'),
+  ease: z.enum(['smoothstep', 'linear', 'easeInOut']).optional().default('smoothstep'),
+  enabled: z.boolean().optional().default(true),
+  label: z.string().trim().max(60).optional(),
+});
+
+export const ClipCleanupPatchSchema = z.object({
+  trimStartSec: z.number().finite().min(0).max(3600).optional(),
+  trimEndSec: z.union([z.number().finite().min(0.05).max(3600), z.null()]).optional(),
+  loopBlendSec: z.number().finite().min(0).max(10).optional(),
+  decimateEnabled: z.boolean().optional(),
+  decimateRotationDeg: z.number().finite().min(0.01).max(5).optional(),
+  decimatePositionMm: z.number().finite().min(0.05).max(25).optional(),
+});
+
+export const GroundingPatchSchema = z.object({
+  mode: z.enum(['off', 'clamp', 'ground']).optional(),
+  removeDrift: z.boolean().optional(),
+  footOffsetMm: z.number().finite().min(-150).max(150).optional(),
+  antiSkate: z.number().finite().min(0).max(1).optional(),
+});
+
+export const DenoisePatchSchema = z.object({
+  enabled: z.boolean().optional(),
+  spikeThresholdDeg: z.number().finite().min(4).max(90).optional(),
+  smoothStrength: z.number().finite().min(0).max(1).optional(),
+  hipsSmoothStrength: z.number().finite().min(0).max(1).optional(),
+});
+
+export const HandPresetSchema = z.enum(HAND_PRESET_IDS);
+export const ActiveHandPresetSchema = z.enum([
+  'relaxed',
+  'open',
+  'fist',
+  'point',
+  'peace',
+  'pinch',
+  'heart',
+]);
+
+export const HandPoseWindowSchema = z.object({
+  id: z.string().trim().min(1).max(80).optional(),
+  hand: z.enum(['left', 'right', 'both']).optional().default('both'),
+  preset: ActiveHandPresetSchema,
+  strength: z.number().finite().min(0).max(1).optional().default(1),
+  startSec: z.number().finite().min(0).max(3600),
+  endSec: z.number().finite().min(0).max(3600),
+  fadeInSec: z.number().finite().min(0).max(60).optional().default(0.2),
+  fadeOutSec: z.number().finite().min(0).max(60).optional().default(0.2),
+  ease: z.enum(['smoothstep', 'linear', 'easeInOut']).optional().default('smoothstep'),
+  enabled: z.boolean().optional().default(true),
+  label: z.string().trim().max(60).optional(),
+});
+
+export const HandsPatchSchema = z.object({
+  leftPreset: HandPresetSchema.optional(),
+  rightPreset: HandPresetSchema.optional(),
+  strength: z.number().finite().min(0).max(1).optional(),
+  overrideExisting: z.boolean().optional(),
+  windows: z.array(HandPoseWindowSchema).max(32).optional(),
+});
+
+export const ExpressionTrackWindowSchema = z.object({
+  id: z.string().trim().min(1).max(80).optional(),
+  expression: z.string().trim().min(1).max(64),
+  peakWeight: z.number().finite().min(0).max(1).optional().default(0.75),
+  startSec: z.number().finite().min(0).max(3600),
+  endSec: z.number().finite().min(0).max(3600),
+  fadeInSec: z.number().finite().min(0).max(60).optional().default(0.25),
+  fadeOutSec: z.number().finite().min(0).max(60).optional().default(0.3),
+  ease: z.enum(['smoothstep', 'linear', 'easeInOut']).optional().default('smoothstep'),
+  enabled: z.boolean().optional().default(true),
+  label: z.string().trim().max(60).optional(),
+});
+
+export const FacePatchSchema = z.object({
+  autoBlink: z.boolean().optional(),
+  blinkIntervalSec: z.number().finite().min(0.8).max(15).optional(),
+  blinkDurationSec: z.number().finite().min(0.06).max(0.5).optional(),
+  expressions: z.array(ExpressionTrackWindowSchema).max(32).optional(),
+});
+
+export const FootPinConstraintSchema = z.object({
+  id: z.string().trim().min(1).max(80).optional(),
+  foot: z.enum(['left', 'right', 'both']).optional().default('both'),
+  mode: z.enum(['plant', 'airborne']).optional().default('plant'),
+  startSec: z.number().finite().min(0).max(3600),
+  endSec: z.number().finite().min(0).max(3600),
+  fadeInSec: z.number().finite().min(0).max(30).optional().default(0.08),
+  fadeOutSec: z.number().finite().min(0).max(30).optional().default(0.08),
+  lockXZ: z.boolean().optional().default(true),
+  floorYMm: z.number().finite().min(-200).max(500).optional().default(0),
+  ankleLevel: z.boolean().optional().default(true),
+  gravityMps2: z.number().finite().min(1).max(30).optional(),
+  ease: z.enum(['smoothstep', 'linear', 'easeInOut']).optional().default('smoothstep'),
+  enabled: z.boolean().optional().default(true),
+  label: z.string().trim().max(60).optional(),
+});
+
+export const HandTargetSpaceSchema = z.enum([
+  'chest',
+  'upperChest',
+  'head',
+  'mouth',
+  'hips',
+  'world',
+]);
+
+export const HandPalmModeSchema = z.enum([
+  'auto',
+  'inward',
+  'forward',
+  'towardBody',
+  'up',
+  'down',
+]);
+
+export const HandTargetConstraintSchema = z.object({
+  id: z.string().trim().min(1).max(80).optional(),
+  hand: z.enum(['left', 'right', 'both']).optional().default('both'),
+  space: HandTargetSpaceSchema.optional().default('chest'),
+  offsetM: z
+    .tuple([
+      z.number().finite().min(-1.5).max(1.5),
+      z.number().finite().min(-1.5).max(1.5),
+      z.number().finite().min(-1.5).max(1.5),
+    ])
+    .optional()
+    .default([0, 0.04, 0.24]),
+  spreadM: z.number().finite().min(0).max(1.2).optional().default(0.08),
+  elbowSwivelDeg: z.number().finite().min(-120).max(120).optional().default(0),
+  palmMode: HandPalmModeSchema.optional().default('auto'),
+  handPreset: ActiveHandPresetSchema.optional(),
+  strength: z.number().finite().min(0).max(1).optional().default(1),
+  startSec: z.number().finite().min(0).max(3600),
+  endSec: z.number().finite().min(0).max(3600),
+  fadeInSec: z.number().finite().min(0).max(30).optional().default(0.18),
+  fadeOutSec: z.number().finite().min(0).max(30).optional().default(0.18),
+  ease: z.enum(['smoothstep', 'linear', 'easeInOut']).optional().default('smoothstep'),
+  enabled: z.boolean().optional().default(true),
+  label: z.string().trim().max(60).optional(),
+});
+
+export const RetargetConfigPatchSchema = z.object({
+  bypassRaw: z.boolean().optional(),
+  boneMapOverrides: z
+    .record(z.string().min(1), z.union([VrmHumanBoneNameSchema, z.null()]))
+    .optional(),
+  hipsScaleMode: z.enum(['auto', 'manual']).optional(),
+  hipsScale: z.number().finite().min(0.2).max(3).optional(),
+  rootYawDeg: z.number().finite().min(-180).max(180).optional(),
+  centerOriginXZ: z.boolean().optional(),
+  inPlace: z.boolean().optional(),
+  floorClamp: z.boolean().optional(),
+  grounding: GroundingPatchSchema.optional(),
+  denoise: DenoisePatchSchema.optional(),
+  hands: HandsPatchSchema.optional(),
+  face: FacePatchSchema.optional(),
+  autoTPoseAlign: z.boolean().optional(),
+  spineFoldMode: z.enum(['auto', 'always', 'never']).optional(),
+  limbRollOffsetsDeg: LimbRollOffsetsSchema.optional(),
+  poseTweaks: z.array(PoseTweakSchema).max(64).optional(),
+  footPins: z.array(FootPinConstraintSchema).max(64).optional(),
+  handTargets: z.array(HandTargetConstraintSchema).max(64).optional(),
+  cleanup: ClipCleanupPatchSchema.optional(),
+});
+
+export const AnimationAnalyzeInputSchema = z
+  .object({
+    clipId: z.string().min(1).optional(),
+    evaluateRaw: z.boolean().optional().default(false),
+  })
+  .optional()
+  .default({ evaluateRaw: false });
+
+export const AnimationRetargetGetInputSchema = z
+  .object({
+    clipId: z.string().min(1).optional(),
+  })
+  .optional()
+  .default({});
+
+export const AnimationRetargetSetInputSchema = z
+  .object({
+    clipId: z.string().min(1).optional(),
+    config: RetargetConfigPatchSchema.optional(),
+    reset: z.boolean().optional().default(false),
+    autoPolish: z.boolean().optional().default(false),
+  })
+  .refine(
+    (d) =>
+      d.reset === true ||
+      d.autoPolish === true ||
+      (d.config !== undefined && Object.keys(d.config).length > 0),
+    {
+      message: 'Provide config overrides, set autoPolish=true, or set reset=true.',
+    },
+  );
+
+export const AnimationExportVrmaInputSchema = z
+  .object({
+    clipId: z.string().min(1).optional(),
+    includeLayers: z.boolean().optional().default(true),
+    includeLookExpressions: z.boolean().optional().default(false),
+    optimize: z.boolean().optional(),
+    loopBlendSec: z.number().finite().min(0).max(10).optional(),
+    decimateRotationDeg: z.number().finite().min(0.01).max(5).optional(),
+    decimatePositionMm: z.number().finite().min(0.05).max(25).optional(),
+    decimateExpression: z.number().finite().min(0.0005).max(0.1).optional(),
+  })
+  .optional()
+  .default({ includeLayers: true, includeLookExpressions: false });
+
+// Phase 4: Live Look parameters & offline presets
+export const LookParameterSectionSchema = z.enum([
+  'expressions',
+  'springBones',
+  'lookAt',
+  'materials',
+  'lighting',
+]);
+
+export const LookParameterValueSchema = z.union([z.number().finite(), z.boolean()]);
+
+export const ExternalPresetSchema = z.object({
+  format: z.literal('vrm-playground-preset').optional(),
+  version: z.string().max(32).optional(),
+  name: z.string().trim().min(1).max(160),
+  values: z.record(z.string().min(1), LookParameterValueSchema),
+});
+
+export const ParametersListInputSchema = z
+  .object({
+    section: LookParameterSectionSchema.optional(),
+  })
+  .optional()
+  .default({});
+
+export const ParametersSetInputSchema = z.object({
+  values: z
+    .record(z.string().min(1), LookParameterValueSchema)
+    .refine((v) => Object.keys(v).length > 0, {
+      message: 'Provide at least one parameter to set.',
+    }),
+});
+
+export const ParametersResetInputSchema = z
+  .object({
+    section: LookParameterSectionSchema.optional(),
+    ids: z.array(z.string().min(1)).optional(),
+  })
+  .optional()
+  .default({});
+
+export const PresetListInputSchema = z.object({}).optional().default({});
+
+export const PresetSaveInputSchema = z.object({
+  name: z.string().trim().min(1).max(160),
+  presetId: z.string().min(1).optional(),
+  onlyChanged: z.boolean().optional().default(true),
+});
+
+export const PresetApplyInputSchema = z
+  .object({
+    presetId: z.string().min(1).optional(),
+    preset: ExternalPresetSchema.optional(),
+  })
+  .refine((d) => Boolean(d.presetId) || Boolean(d.preset), {
+    message: 'Provide either presetId or an inline preset JSON object.',
+  });
+
+export const PresetRenameInputSchema = z.object({
+  presetId: z.string().min(1),
+  name: z.string().trim().min(1).max(160),
+});
+
+export const PresetDeleteInputSchema = z.object({
+  presetId: z.string().min(1),
+});
+
+export const PresetImportInputSchema = z.object({
+  preset: ExternalPresetSchema,
+});
+
+// Phase 6: Timeline-synced Reference Media overlay (Video / Pose Image)
+export const ReferenceMediaKindSchema = z.enum(['video', 'image']);
+export const ReferenceMediaModeSchema = z.enum(['pip', 'split', 'ghost']);
+export const ReferencePipCornerSchema = z.enum([
+  'top-left',
+  'top-right',
+  'bottom-left',
+  'bottom-right',
+]);
+
+function isSafeReferenceMediaUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/api/bridge/reference-media/')) return true;
+  if (trimmed.startsWith('blob:')) return true;
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    try {
+      new URL(trimmed);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export const ReferenceLoadInputSchema = z.object({
+  url: z
+    .string()
+    .min(1)
+    .max(4096)
+    .refine(isSafeReferenceMediaUrl, {
+      message: 'Reference media URL must be http(s), blob:, or /api/bridge/reference-media/.',
+    }),
+  kind: ReferenceMediaKindSchema,
+  name: z.string().trim().min(1).max(255),
+  isObjectUrl: z.boolean().optional().default(false),
+  mode: ReferenceMediaModeSchema.optional().default('split'),
+  visible: z.boolean().optional().default(true),
+  opacity: z.number().finite().min(0.1).max(1).optional().default(0.45),
+  pipCorner: ReferencePipCornerSchema.optional().default('top-left'),
+  pipScale: z.number().finite().min(0.16).max(0.85).optional().default(0.32),
+  pipHeightRatio: z.number().finite().min(0.16).max(0.85).nullable().optional().default(null),
+  pipX: z.number().finite().min(0).max(1).nullable().optional().default(null),
+  pipY: z.number().finite().min(0).max(1).nullable().optional().default(null),
+  pipOpacity: z.number().finite().min(0.2).max(1).optional().default(1),
+  zoom: z.number().finite().min(1).max(4).optional().default(1),
+  panX: z.number().finite().min(-1).max(1).optional().default(0),
+  panY: z.number().finite().min(-1).max(1).optional().default(0),
+  mirror: z.boolean().optional().default(false),
+  syncEnabled: z.boolean().optional().default(true),
+  offsetSec: z.number().finite().min(-3600).max(3600).optional().default(0),
+  muted: z.boolean().optional().default(true),
+});
+
+export const ReferenceConfigureInputSchema = z
+  .object({
+    visible: z.boolean().optional(),
+    mode: ReferenceMediaModeSchema.optional(),
+    opacity: z.number().finite().min(0.1).max(1).optional(),
+    pipCorner: ReferencePipCornerSchema.optional(),
+    pipScale: z.number().finite().min(0.16).max(0.85).optional(),
+    pipHeightRatio: z.number().finite().min(0.16).max(0.85).nullable().optional(),
+    pipX: z.number().finite().min(0).max(1).nullable().optional(),
+    pipY: z.number().finite().min(0).max(1).nullable().optional(),
+    pipOpacity: z.number().finite().min(0.2).max(1).optional(),
+    zoom: z.number().finite().min(1).max(4).optional(),
+    panX: z.number().finite().min(-1).max(1).optional(),
+    panY: z.number().finite().min(-1).max(1).optional(),
+    mirror: z.boolean().optional(),
+    syncEnabled: z.boolean().optional(),
+    offsetSec: z.number().finite().min(-3600).max(3600).optional(),
+    muted: z.boolean().optional(),
+  })
+  .refine((d) => Object.keys(d).length > 0, {
+    message: 'Provide at least one reference overlay setting to update.',
+  });
+
+export const ReferenceClearInputSchema = z.object({}).optional().default({});
+export const ReferenceGetStateInputSchema = z.object({}).optional().default({});
+
+export const ScreenshotInputSchema = z
+  .object({
+    maxWidth: z.number().int().min(128).max(2048).optional().default(1024),
+    format: z.enum(['jpeg', 'png', 'webp']).optional().default('jpeg'),
+    quality: z.number().finite().min(0.1).max(1).optional().default(0.85),
+    includeReference: z.boolean().optional().default(true),
+  })
+  .optional()
+  .default({ maxWidth: 1024, format: 'jpeg', quality: 0.85, includeReference: true });
+
+export const COMMAND_SCHEMAS = {
+  'scene.getState': SceneGetStateInputSchema,
+  'scene.getPose': SceneGetPoseInputSchema,
+  'scene.reset': SceneResetInputSchema,
+  'model.load': ModelLoadInputSchema,
+  'model.unload': ModelUnloadInputSchema,
+  'model.list': ModelListInputSchema,
+  'model.select': ModelSelectInputSchema,
+  'model.remove': ModelRemoveInputSchema,
+  'model.rename': ModelRenameInputSchema,
+  'model.getInfo': ModelGetInfoInputSchema,
+  'library.clear': LibraryClearInputSchema,
+  'camera.set': CameraSetInputSchema,
+  'camera.orbit': CameraOrbitInputSchema,
+  'camera.zoom': CameraZoomInputSchema,
+  'camera.pan': CameraPanInputSchema,
+  'camera.preset': CameraPresetInputSchema,
+  'camera.frame': CameraFrameInputSchema,
+  'avatar.transform': AvatarTransformInputSchema,
+  'avatar.reset': AvatarResetInputSchema,
+  'time.pause': TimePauseInputSchema,
+  'time.resume': TimeResumeInputSchema,
+  'time.step': TimeStepInputSchema,
+  'animation.load': AnimationLoadInputSchema,
+  'animation.list': AnimationListInputSchema,
+  'animation.rename': AnimationRenameInputSchema,
+  'animation.unload': AnimationUnloadInputSchema,
+  'animation.play': AnimationPlayInputSchema,
+  'animation.pause': AnimationPauseInputSchema,
+  'animation.stop': AnimationStopInputSchema,
+  'animation.scrub': AnimationScrubInputSchema,
+  'animation.step': AnimationStepInputSchema,
+  'animation.configure': AnimationConfigureInputSchema,
+  'animation.crossfade': AnimationCrossfadeInputSchema,
+  'animation.layer': AnimationLayerInputSchema,
+  'animation.analyze': AnimationAnalyzeInputSchema,
+  'animation.retargetGet': AnimationRetargetGetInputSchema,
+  'animation.retargetSet': AnimationRetargetSetInputSchema,
+  'animation.exportVrma': AnimationExportVrmaInputSchema,
+  'parameters.list': ParametersListInputSchema,
+  'parameters.set': ParametersSetInputSchema,
+  'parameters.reset': ParametersResetInputSchema,
+  'preset.list': PresetListInputSchema,
+  'preset.save': PresetSaveInputSchema,
+  'preset.apply': PresetApplyInputSchema,
+  'preset.rename': PresetRenameInputSchema,
+  'preset.delete': PresetDeleteInputSchema,
+  'preset.import': PresetImportInputSchema,
+  'reference.load': ReferenceLoadInputSchema,
+  'reference.configure': ReferenceConfigureInputSchema,
+  'reference.clear': ReferenceClearInputSchema,
+  'reference.getState': ReferenceGetStateInputSchema,
+  'viewport.screenshot': ScreenshotInputSchema,
+} as const;
+
+export type CommandName = keyof typeof COMMAND_SCHEMAS;
+
+export type CommandInputMap = {
+  [K in CommandName]: z.infer<(typeof COMMAND_SCHEMAS)[K]>;
+};
+
+export type CommandErrorCode =
+  | 'VALIDATION_ERROR'
+  | 'ENGINE_UNAVAILABLE'
+  | 'NO_MODEL_LOADED'
+  | 'NO_ANIMATION_LOADED'
+  | 'UNKNOWN_PARAMETER'
+  | 'OUT_OF_RANGE'
+  | 'PRESET_NOT_FOUND'
+  | 'ASCII_FBX_UNSUPPORTED'
+  | 'NO_ANIMATION_CURVES'
+  | 'MISSING_CORE_BONES'
+  | 'INVALID_FBX'
+  | 'RETARGET_UNSUPPORTED'
+  | 'LOAD_FAILED'
+  | 'FILE_ERROR'
+  | 'NO_CONNECTED_CLIENT'
+  | 'CLIENT_TIMEOUT'
+  | 'BRIDGE_UNAVAILABLE'
+  | 'UNAUTHORIZED'
+  | 'UNKNOWN_COMMAND'
+  | 'INTERNAL_ERROR';
+
+export interface CommandError {
+  code: CommandErrorCode;
+  message: string;
+  cause?: string;
+  hint?: string;
+}
+
+export type CommandResult<T = unknown> =
+  | {
+      ok: true;
+      contractVersion: typeof COMMAND_CONTRACT_VERSION;
+      command: CommandName;
+      data: T;
+    }
+  | {
+      ok: false;
+      contractVersion: typeof COMMAND_CONTRACT_VERSION;
+      command: string;
+      error: CommandError;
+    };
+
+export function okResult<T>(command: CommandName, data: T): CommandResult<T> {
+  return {
+    ok: true,
+    contractVersion: COMMAND_CONTRACT_VERSION,
+    command,
+    data,
+  };
+}
+
+export function errorResult(
+  command: string,
+  code: CommandErrorCode,
+  message: string,
+  options?: { cause?: string; hint?: string },
+): CommandResult<never> {
+  return {
+    ok: false,
+    contractVersion: COMMAND_CONTRACT_VERSION,
+    command,
+    error: {
+      code,
+      message,
+      ...(options?.cause ? { cause: options.cause } : {}),
+      ...(options?.hint ? { hint: options.hint } : {}),
+    },
+  };
+}
+
+export function isCommandName(value: string): value is CommandName {
+  return Object.prototype.hasOwnProperty.call(COMMAND_SCHEMAS, value);
+}
+
+export function formatZodError(error: z.ZodError): string {
+  return error.issues
+    .map((issue) => {
+      const path = issue.path.length > 0 ? `${issue.path.join('.')}: ` : '';
+      return `${path}${issue.message}`;
+    })
+    .join('; ');
+}
+
+export function parseCommandInput<K extends CommandName>(
+  command: K,
+  rawInput: unknown,
+): { ok: true; data: CommandInputMap[K] } | { ok: false; error: CommandError } {
+  const schema = COMMAND_SCHEMAS[command];
+  const parsed = schema.safeParse(rawInput ?? {});
+  if (!parsed.success) {
+    return {
+      ok: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: `Invalid arguments for "${command}": ${formatZodError(parsed.error)}`,
+        hint: 'Check argument names, types, and numeric bounds against the tool schema.',
+      },
+    };
+  }
+  return { ok: true, data: parsed.data as CommandInputMap[K] };
+}

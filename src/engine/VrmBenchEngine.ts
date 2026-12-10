@@ -1,0 +1,3377 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+import { VRMLookAtQuaternionProxy } from '@pixiv/three-vrm-animation';
+import {
+  analyzeMotionClip,
+  DEFAULT_AVATAR_TRANSFORM,
+  DEFAULT_RETARGET_CONFIG,
+  EMPTY_ANIMATION_STATE,
+  hasActivePolishEdits,
+  normalizeRetargetConfig,
+  RetargetPipelineError,
+  retargetSourceMotion,
+  VRM_HUMAN_BONE_NAMES,
+  type ActiveAnimationLayer,
+  type AnimationRetargetSummary,
+  type AnimationState,
+  type AvatarTransform,
+  type BackdropMetrics,
+  type BatchPoseTelemetry,
+  type CameraPreset,
+  type CameraState,
+  type ClipDiagnosticsReport,
+  type DprPreset,
+  type LoadedAnimationClipInfo,
+  type LoadedModelInfo,
+  type LookParameterSection,
+  type LookState,
+  type PerformanceStats,
+  type PoseTelemetry,
+  type ReferenceMediaState,
+  type RetargetConfig,
+  type ScreenshotResult,
+  type ThemeMode,
+  type TimeState,
+  type TransformMode,
+  type Vec3,
+  type ViewportSize,
+  type VrmaExportStats,
+} from '../core';
+import {
+  bindAnimationSourceToVrm,
+  exportAnimationSourceToVrmaBinary,
+  extractTargetVrmRetargetHints,
+  parseAnimationSource,
+  type ParsedAnimationSource,
+} from './animationLoader';
+import {
+  computeKeyLightAngles,
+  extractVrmMetadata,
+  LookParameterController,
+  measureModelDebugMetrics,
+  type ParameterApplyError,
+} from './lookParameters';
+import {
+  computePoseTelemetry,
+  measureRestSoleBaseline,
+  type RestSoleBaseline,
+} from './poseTelemetry';
+
+export interface EngineLifecycle {
+  dispose(): void;
+}
+
+export interface ReferenceCompositeSource {
+  element: HTMLVideoElement | HTMLImageElement;
+  state: ReferenceMediaState;
+}
+
+export interface EngineCallbacks {
+  onTransformChange?: (transform: AvatarTransform) => void;
+  onAnimationChange?: (state: AnimationState) => void;
+  onLookChange?: (state: LookState) => void;
+  onPerfUpdate?: (stats: PerformanceStats) => void;
+  onContextLost?: () => void;
+  onContextRestored?: () => void;
+}
+
+interface ClipRecord {
+  id: string;
+  info: LoadedAnimationClipInfo;
+  source: ParsedAnimationSource;
+  clip: THREE.AnimationClip | null;
+  additiveClip?: THREE.AnimationClip | null;
+}
+
+interface LayerConfig {
+  clipId: string;
+  weight: number;
+  additive: boolean;
+}
+
+interface LayerEntry extends LayerConfig {
+  action: THREE.AnimationAction;
+}
+
+export interface BackdropProbeConfig {
+  getRect: () => DOMRect | null;
+  onSample: (metrics: BackdropMetrics) => void;
+}
+
+interface ThemeVisuals {
+  background: number;
+  fog: number;
+  gridMajor: number;
+  gridMinor: number;
+  axisX: number;
+  axisZ: number;
+  shadowOpacity: number;
+  hemiSky: number;
+  hemiGround: number;
+  hemiIntensity: number;
+  keyIntensity: number;
+  envIntensity: number;
+}
+
+// Faithful studio calibration for both VRM MToon (BRDF_Lambert divides by PI)
+// and glTF PBR (MeshStandardMaterial):
+// - Single neutral white 3/4 key (2.55 / PI = 0.812) drives crisp authored MToon shading
+// - Subtle neutral hemisphere fill (0.42 / PI = 0.134 light, 0.36 / PI = 0.115 dark) lifts
+//   shadows gently without flooding MToon shadeColor (lit sum ~0.946 -> 1:1 faithful color)
+// - Calibrated RoomEnvironment IBL (0.18) gives PBR metals/eyes studio reflections without
+//   blowing out pale skin, white clothes, or legs
+const THEME_VISUALS: Record<ThemeMode, ThemeVisuals> = {
+  light: {
+    background: 0xebece9,
+    fog: 0xebece9,
+    gridMajor: 0xa4aaa2,
+    gridMinor: 0xc5cac2,
+    axisX: 0xb0544d,
+    axisZ: 0x1c6e69,
+    shadowOpacity: 0.15,
+    hemiSky: 0xffffff,
+    hemiGround: 0xc2c6cc,
+    hemiIntensity: 0.42,
+    keyIntensity: 2.55,
+    envIntensity: 0.18,
+  },
+  dark: {
+    background: 0x242729,
+    fog: 0x242729,
+    gridMajor: 0x3d4246,
+    gridMinor: 0x2f3337,
+    axisX: 0xa6625d,
+    axisZ: 0x4b9994,
+    shadowOpacity: 0.28,
+    hemiSky: 0xf7f9fc,
+    hemiGround: 0x7a8086,
+    hemiIntensity: 0.36,
+    keyIntensity: 2.55,
+    envIntensity: 0.16,
+  },
+};
+
+// Precomputed sRGB byte (0..255) -> linear luminance lookup table for zero-cost backdrop sampling
+const SRGB_TO_LINEAR_LUT = new Float32Array(256);
+for (let i = 0; i < 256; i++) {
+  const c = i / 255;
+  SRGB_TO_LINEAR_LUT[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+const BACKDROP_SAMPLE_W = 16;
+const BACKDROP_SAMPLE_H = 10;
+const BACKDROP_SAMPLE_N = BACKDROP_SAMPLE_W * BACKDROP_SAMPLE_H;
+const BACKDROP_SAMPLE_INTERVAL_MS = 220;
+
+// Module-scoped scratch objects to avoid per-frame allocations in the render loop
+const _box = new THREE.Box3();
+const _size = new THREE.Vector3();
+const _center = new THREE.Vector3();
+const _headPos = new THREE.Vector3();
+const _goalPos = new THREE.Vector3();
+const _goalTarget = new THREE.Vector3();
+const _offset = new THREE.Vector3();
+const _spherical = new THREE.Spherical();
+const _panRight = new THREE.Vector3();
+const _panUp = new THREE.Vector3();
+
+function detectSoftwareRendererFromContext(
+  gl: WebGLRenderingContext | WebGL2RenderingContext,
+): boolean {
+  try {
+    const basicRenderer = String(gl.getParameter(gl.RENDERER) ?? '');
+    if (/SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(basicRenderer)) {
+      return true;
+    }
+    // Only inspect WEBGL_debug_renderer_info when RENDERER is masked/generic (avoids Firefox deprecation warning where unnecessary)
+    if (basicRenderer === 'WebKit WebGL' || basicRenderer === 'ANGLE' || basicRenderer.length === 0) {
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      if (ext) {
+        const gpu = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) ?? '');
+        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function isCoarsePointerDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.matchMedia('(pointer: coarse)').matches ||
+    Math.min(window.innerWidth, window.innerHeight) < 768
+  );
+}
+
+function createPrecisionGrid(visuals: ThemeVisuals): {
+  group: THREE.Group;
+  minorMat: THREE.LineBasicMaterial;
+  majorMat: THREE.LineBasicMaterial;
+  axisXMat: THREE.LineBasicMaterial;
+  axisZMat: THREE.LineBasicMaterial;
+  dispose: () => void;
+} {
+  const group = new THREE.Group();
+  group.name = 'StudioGrid';
+
+  const halfExtent = 6;
+  const minorStep = 0.5;
+  const minorPositions: number[] = [];
+  const majorPositions: number[] = [];
+  const axisXPositions: number[] = [];
+  const axisZPositions: number[] = [];
+
+  const steps = Math.round(halfExtent / minorStep);
+  for (let i = -steps; i <= steps; i++) {
+    const coord = Number((i * minorStep).toFixed(4));
+    const isOrigin = i === 0;
+    const isMajor = i % 2 === 0;
+
+    for (let j = -steps; j < steps; j++) {
+      const a = Number((j * minorStep).toFixed(4));
+      const b = Number(((j + 1) * minorStep).toFixed(4));
+
+      if (isOrigin) {
+        axisZPositions.push(0, 0.001, a, 0, 0.001, b);
+        axisXPositions.push(a, 0.001, 0, b, 0.001, 0);
+      } else {
+        const target = isMajor ? majorPositions : minorPositions;
+        target.push(coord, 0, a, coord, 0, b);
+        target.push(a, 0, coord, b, 0, coord);
+      }
+    }
+  }
+
+  const minorGeo = new THREE.BufferGeometry();
+  minorGeo.setAttribute('position', new THREE.Float32BufferAttribute(minorPositions, 3));
+  const minorMat = new THREE.LineBasicMaterial({
+    color: visuals.gridMinor,
+    transparent: true,
+    opacity: 0.45,
+    depthWrite: false,
+  });
+  const minorLines = new THREE.LineSegments(minorGeo, minorMat);
+  minorLines.renderOrder = 1;
+
+  const majorGeo = new THREE.BufferGeometry();
+  majorGeo.setAttribute('position', new THREE.Float32BufferAttribute(majorPositions, 3));
+  const majorMat = new THREE.LineBasicMaterial({
+    color: visuals.gridMajor,
+    transparent: true,
+    opacity: 0.75,
+    depthWrite: false,
+  });
+  const majorLines = new THREE.LineSegments(majorGeo, majorMat);
+  majorLines.renderOrder = 2;
+
+  const axisXGeo = new THREE.BufferGeometry();
+  axisXGeo.setAttribute('position', new THREE.Float32BufferAttribute(axisXPositions, 3));
+  const axisXMat = new THREE.LineBasicMaterial({
+    color: visuals.axisX,
+    transparent: true,
+    opacity: 0.6,
+    depthWrite: false,
+  });
+  const axisXLine = new THREE.LineSegments(axisXGeo, axisXMat);
+  axisXLine.renderOrder = 3;
+
+  const axisZGeo = new THREE.BufferGeometry();
+  axisZGeo.setAttribute('position', new THREE.Float32BufferAttribute(axisZPositions, 3));
+  const axisZMat = new THREE.LineBasicMaterial({
+    color: visuals.axisZ,
+    transparent: true,
+    opacity: 0.65,
+    depthWrite: false,
+  });
+  const axisZLine = new THREE.LineSegments(axisZGeo, axisZMat);
+  axisZLine.renderOrder = 3;
+
+  group.add(minorLines, majorLines, axisXLine, axisZLine);
+
+  return {
+    group,
+    minorMat,
+    majorMat,
+    axisXMat,
+    axisZMat,
+    dispose: () => {
+      minorGeo.dispose();
+      minorMat.dispose();
+      majorGeo.dispose();
+      majorMat.dispose();
+      axisXGeo.dispose();
+      axisXMat.dispose();
+      axisZGeo.dispose();
+      axisZMat.dispose();
+    },
+  };
+}
+
+function validateVrmBuffer(buffer: ArrayBuffer): void {
+  if (buffer.byteLength < 12) {
+    throw new Error('File is too small to be a valid VRM model.');
+  }
+  const view = new DataView(buffer);
+  const magic = view.getUint32(0, true);
+  // 0x46546C67 === "glTF" (little-endian GLB header)
+  const firstByte = view.getUint8(0);
+  const isGlb = magic === 0x46546c67;
+  const isJsonGltf = firstByte === 0x7b; // '{'
+  if (!isGlb && !isJsonGltf) {
+    throw new Error('Unrecognized file format. Please choose a valid .vrm file.');
+  }
+}
+
+export class VrmBenchEngine implements EngineLifecycle {
+  private readonly container: HTMLElement;
+  private readonly callbacks: EngineCallbacks;
+  private readonly isSoftwareGl: boolean;
+
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly controls: OrbitControls;
+  private readonly transformControls: TransformControls;
+  private readonly transformHelper: THREE.Object3D;
+
+  private readonly envTexture: THREE.Texture;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly keyLight: THREE.DirectionalLight;
+  private readonly shadowPlane: THREE.Mesh;
+  private readonly shadowMat: THREE.ShadowMaterial;
+  private readonly grid: ReturnType<typeof createPrecisionGrid>;
+  private readonly avatarRoot: THREE.Group;
+  private readonly lookAtTargetObj: THREE.Object3D;
+  private readonly lookController: LookParameterController;
+  private readonly gltfLoader: GLTFLoader;
+
+  private currentVrm: VRM | null = null;
+  private currentModelInfo: LoadedModelInfo | null = null;
+  private restSoleBaseline: RestSoleBaseline | null = null;
+  private currentTheme: ThemeMode;
+  private dprPreset: DprPreset = 'auto';
+  private transformMode: TransformMode = 'view';
+  private isGizmoDragging = false;
+  private referenceSourceProvider: (() => ReferenceCompositeSource | null) | null = null;
+
+  // Smooth camera transition state
+  private transitionActive = false;
+
+  // Deterministic simulation time state (drives mixer + vrm.update including spring bones)
+  private simPaused = false;
+  private fixedDt = 1 / 60;
+  private frameCount = 0;
+  private simTimeSec = 0;
+
+  // Model-independent animation library & playback/blending state
+  private mixer: THREE.AnimationMixer | null = null;
+  private readonly clips = new Map<string, ClipRecord>();
+  private readonly layerConfigs = new Map<string, LayerConfig>();
+  private readonly layers = new Map<string, LayerEntry>();
+  private activeClipId: string | null = null;
+  private activeAction: THREE.AnimationAction | null = null;
+  private animPlaying = false;
+  private resumeAnimOnModelLoad = false;
+  private savedAnimTimeSec = 0;
+  private animLoop = true;
+  private animSpeed = 1;
+  private compatibilityMessage: string | null = null;
+  private clipSeq = 0;
+  private lastAnimEmitMs = 0;
+
+  // Frame loop & software-WebGL pacing state
+  private disposed = false;
+  private frameId = 0;
+  private lastTickMs = 0;
+  private fpsWindowStart = 0;
+  private fpsFrames = 0;
+  private emaFrameMs = 16.6;
+  private currentDpr = 1;
+
+  // Lightweight throttled backdrop luminance sampler (mobile translucent sheet only)
+  private backdropProbe: BackdropProbeConfig | null = null;
+  private backdropCanvas: HTMLCanvasElement | null = null;
+  private backdropCtx: CanvasRenderingContext2D | null = null;
+  private readonly backdropLumaBuf = new Float32Array(BACKDROP_SAMPLE_N);
+  private lastBackdropSampleMs = 0;
+  private backdropForceSample = false;
+
+  // Double-tap / double-click detection state
+  private lastTapTime = 0;
+  private lastTapX = 0;
+  private lastTapY = 0;
+  private pointerDownX = 0;
+  private pointerDownY = 0;
+  private pointerDownTime = 0;
+  private activePointerCount = 0;
+
+  private readonly resizeObserver: ResizeObserver;
+  private readonly boundResize: () => void;
+  private readonly boundContextLost: (e: Event) => void;
+  private readonly boundContextRestored: () => void;
+  private readonly boundPointerDown: (e: PointerEvent) => void;
+  private readonly boundPointerUp: (e: PointerEvent) => void;
+  private readonly boundPointerCancel: () => void;
+
+  constructor(
+    container: HTMLElement,
+    initialTheme: ThemeMode,
+    callbacks: EngineCallbacks = {},
+  ) {
+    this.container = container;
+    this.callbacks = callbacks;
+    this.currentTheme = initialTheme;
+
+    const visuals = THEME_VISUALS[initialTheme];
+    const width = Math.max(container.clientWidth, 1);
+    const height = Math.max(container.clientHeight, 1);
+
+    try {
+      this.renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        powerPreference: 'high-performance',
+        alpha: false,
+      });
+    } catch {
+      throw new Error('WEBGL_UNAVAILABLE');
+    }
+
+    this.isSoftwareGl = detectSoftwareRendererFromContext(this.renderer.getContext());
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.setSize(width, height, false);
+
+    const canvas = this.renderer.domElement;
+    canvas.style.display = 'block';
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+    canvas.style.touchAction = 'none';
+    canvas.setAttribute('aria-label', 'VRM 3D Viewport');
+    container.appendChild(canvas);
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(visuals.background);
+    this.scene.fog = new THREE.Fog(visuals.fog, 7.5, 18.0);
+
+    // Calibrated procedural studio environment for PBR metallic/eye reflections without blowing out skin/clothes
+    const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    this.envTexture = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environment = this.envTexture;
+    this.scene.environmentIntensity = visuals.envIntensity;
+    pmremGenerator.dispose();
+
+    // Camera (35 deg vertical FOV avoids portrait distortion on humanoid avatars)
+    this.camera = new THREE.PerspectiveCamera(35, width / height, 0.05, 80);
+    this.camera.position.set(0.85, 1.75, 3.25);
+
+    // Faithful neutral studio lighting (single primary directional key + subtle hemisphere fill)
+    this.hemiLight = new THREE.HemisphereLight(
+      visuals.hemiSky,
+      visuals.hemiGround,
+      visuals.hemiIntensity,
+    );
+    this.hemiLight.position.set(0, 8, 0);
+    this.scene.add(this.hemiLight);
+
+    this.keyLight = new THREE.DirectionalLight(0xffffff, visuals.keyIntensity);
+    this.keyLight.position.set(1.6, 2.6, 2.4);
+    this.keyLight.castShadow = !this.isSoftwareGl;
+    const shadowSize = isCoarsePointerDevice() ? 1024 : 2048;
+    this.keyLight.shadow.mapSize.set(shadowSize, shadowSize);
+    this.keyLight.shadow.camera.near = 0.5;
+    this.keyLight.shadow.camera.far = 14;
+    this.keyLight.shadow.camera.left = -2.4;
+    this.keyLight.shadow.camera.right = 2.4;
+    this.keyLight.shadow.camera.top = 2.8;
+    this.keyLight.shadow.camera.bottom = -0.6;
+    this.keyLight.shadow.bias = -0.0005;
+    this.keyLight.shadow.normalBias = 0.02;
+    this.scene.add(this.keyLight);
+
+    // Precision grid & soft ground shadow catcher
+    this.grid = createPrecisionGrid(visuals);
+    this.scene.add(this.grid.group);
+
+    this.shadowMat = new THREE.ShadowMaterial({
+      opacity: visuals.shadowOpacity,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const shadowGeo = new THREE.PlaneGeometry(14, 14);
+    shadowGeo.rotateX(-Math.PI / 2);
+    this.shadowPlane = new THREE.Mesh(shadowGeo, this.shadowMat);
+    this.shadowPlane.position.y = -0.002;
+    this.shadowPlane.receiveShadow = !this.isSoftwareGl;
+    this.scene.add(this.shadowPlane);
+
+    // Avatar root group — whole-avatar transforms operate strictly on this node
+    this.avatarRoot = new THREE.Group();
+    this.avatarRoot.name = 'AvatarRoot';
+    this.scene.add(this.avatarRoot);
+
+    // Look-at target node + dynamic Look parameter controller
+    this.lookAtTargetObj = new THREE.Object3D();
+    this.lookAtTargetObj.name = 'LookAtTarget';
+    this.lookAtTargetObj.position.set(0, 1.4, 2.0);
+    this.scene.add(this.lookAtTargetObj);
+
+    const keyAngles = computeKeyLightAngles(this.keyLight.position);
+    this.lookController = new LookParameterController(
+      {
+        renderer: this.renderer,
+        scene: this.scene,
+        keyLight: this.keyLight,
+        hemiLight: this.hemiLight,
+        keyRadius: keyAngles.radius,
+      },
+      {
+        exposure: 1.0,
+        keyIntensity: visuals.keyIntensity,
+        keyAzimuth: keyAngles.azimuth,
+        keyElevation: keyAngles.elevation,
+        fillIntensity: visuals.hemiIntensity,
+        envIntensity: visuals.envIntensity,
+      },
+      this.lookAtTargetObj,
+    );
+
+    // Touch + mouse OrbitControls with zoom-toward-cursor / zoom-toward-pinch
+    this.controls = new OrbitControls(this.camera, canvas);
+    this.controls.target.set(0, 0.9, 0);
+    this.controls.enableDamping = !this.isSoftwareGl;
+    this.controls.dampingFactor = 0.08;
+    this.controls.enableRotate = true;
+    this.controls.enableZoom = true;
+    this.controls.enablePan = true;
+    this.controls.screenSpacePanning = true;
+    this.controls.zoomToCursor = true;
+    this.controls.minDistance = 0.25;
+    this.controls.maxDistance = 16;
+    this.controls.maxPolarAngle = Math.PI * 0.95;
+    this.controls.rotateSpeed = 0.85;
+    this.controls.zoomSpeed = 1.0;
+    this.controls.panSpeed = 0.85;
+    this.controls.touches = {
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN,
+    };
+    this.controls.addEventListener('start', () => {
+      this.transitionActive = false;
+    });
+    this.controls.update();
+
+    // Whole-avatar TransformControls gizmo
+    this.transformControls = new TransformControls(this.camera, canvas);
+    this.transformControls.setSpace('world');
+    this.transformControls.setSize(isCoarsePointerDevice() ? 1.25 : 0.9);
+    this.transformHelper = this.transformControls.getHelper();
+    this.transformHelper.visible = false;
+    this.scene.add(this.transformHelper);
+
+    this.transformControls.addEventListener('dragging-changed', (event) => {
+      this.isGizmoDragging = Boolean(event.value);
+      this.controls.enabled = !this.isGizmoDragging;
+      if (this.isGizmoDragging) {
+        this.transitionActive = false;
+      }
+    });
+
+    this.transformControls.addEventListener('objectChange', () => {
+      if (this.transformMode === 'scale') {
+        // Keep avatar scale uniform so proportions stay intact
+        const s = Math.max(
+          0.1,
+          Math.min(5, (this.avatarRoot.scale.x + this.avatarRoot.scale.y + this.avatarRoot.scale.z) / 3),
+        );
+        this.avatarRoot.scale.setScalar(s);
+      }
+      this.emitAvatarTransform();
+    });
+
+    // GLTFLoader with VRM plugin
+    this.gltfLoader = new GLTFLoader();
+    this.gltfLoader.register((parser) => new VRMLoaderPlugin(parser));
+
+    // Apply initial DPR cap
+    this.applyPixelRatio();
+
+    // Pre-warm shaders on GPU
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    // Resize, orientation & WebGL context listeners
+    this.boundResize = () => this.handleResize();
+    this.resizeObserver = new ResizeObserver(this.boundResize);
+    this.resizeObserver.observe(container);
+    window.addEventListener('resize', this.boundResize);
+    window.addEventListener('orientationchange', this.boundResize);
+    window.visualViewport?.addEventListener('resize', this.boundResize);
+
+    this.boundContextLost = (event: Event) => {
+      event.preventDefault();
+      this.stopLoop();
+      this.callbacks.onContextLost?.();
+    };
+    this.boundContextRestored = () => {
+      this.callbacks.onContextRestored?.();
+      this.startLoop();
+    };
+    canvas.addEventListener('webglcontextlost', this.boundContextLost, false);
+    canvas.addEventListener('webglcontextrestored', this.boundContextRestored, false);
+
+    // Unified double-tap (touch) & double-click (mouse) to frame avatar
+    this.boundPointerDown = (e: PointerEvent) => {
+      this.activePointerCount += 1;
+      if (this.activePointerCount === 1) {
+        this.pointerDownX = e.clientX;
+        this.pointerDownY = e.clientY;
+        this.pointerDownTime = performance.now();
+      }
+    };
+
+    this.boundPointerUp = (e: PointerEvent) => {
+      const wasSingle = this.activePointerCount === 1;
+      this.activePointerCount = Math.max(0, this.activePointerCount - 1);
+      if (!wasSingle || this.isGizmoDragging) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+      const now = performance.now();
+      const moveDist = Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY);
+      const tapDuration = now - this.pointerDownTime;
+
+      if (moveDist < 12 && tapDuration < 260) {
+        const sinceLast = now - this.lastTapTime;
+        const distFromLast = Math.hypot(e.clientX - this.lastTapX, e.clientY - this.lastTapY);
+        if (this.lastTapTime > 0 && sinceLast < 350 && distFromLast < 28) {
+          this.lastTapTime = 0;
+          this.frameAvatar();
+        } else {
+          this.lastTapTime = now;
+          this.lastTapX = e.clientX;
+          this.lastTapY = e.clientY;
+        }
+      }
+    };
+
+    this.boundPointerCancel = () => {
+      this.activePointerCount = 0;
+    };
+
+    canvas.addEventListener('pointerdown', this.boundPointerDown);
+    canvas.addEventListener('pointerup', this.boundPointerUp);
+    canvas.addEventListener('pointercancel', this.boundPointerCancel);
+
+    this.startLoop();
+  }
+
+  private computeTargetDpr(): number {
+    if (this.isSoftwareGl) return 1;
+    const nativeDpr = window.devicePixelRatio || 1;
+    if (this.dprPreset === 'auto') {
+      const cap = isCoarsePointerDevice() ? 1.5 : 2;
+      return Math.min(nativeDpr, cap);
+    }
+    return Math.min(nativeDpr, this.dprPreset);
+  }
+
+  private applyPixelRatio(): void {
+    this.currentDpr = Number(this.computeTargetDpr().toFixed(2));
+    this.renderer.setPixelRatio(this.currentDpr);
+    this.transformControls.setSize(isCoarsePointerDevice() ? 1.25 : 0.9);
+    this.callbacks.onPerfUpdate?.({
+      fps: Math.round(1000 / Math.max(this.emaFrameMs, 1)),
+      frameMs: Number(this.emaFrameMs.toFixed(1)),
+      dpr: this.currentDpr,
+      isSoftwareGl: this.isSoftwareGl,
+    });
+  }
+
+  public setDprPreset(preset: DprPreset): void {
+    this.dprPreset = preset;
+    this.applyPixelRatio();
+  }
+
+  public setTheme(theme: ThemeMode): void {
+    this.currentTheme = theme;
+    const visuals = THEME_VISUALS[theme];
+    (this.scene.background as THREE.Color).setHex(visuals.background);
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.color.setHex(visuals.fog);
+    }
+    this.grid.majorMat.color.setHex(visuals.gridMajor);
+    this.grid.minorMat.color.setHex(visuals.gridMinor);
+    this.grid.axisXMat.color.setHex(visuals.axisX);
+    this.grid.axisZMat.color.setHex(visuals.axisZ);
+    this.shadowMat.opacity = visuals.shadowOpacity;
+    this.hemiLight.color.setHex(visuals.hemiSky);
+    this.hemiLight.groundColor.setHex(visuals.hemiGround);
+    this.lookController.setThemeLightingBaseline(visuals.hemiIntensity, visuals.envIntensity);
+    this.backdropForceSample = true;
+    this.emitLookState();
+  }
+
+  public setBackdropProbe(probe: BackdropProbeConfig | null): void {
+    this.backdropProbe = probe;
+    this.backdropForceSample = Boolean(probe);
+  }
+
+  public requestBackdropSample(): void {
+    if (this.backdropProbe) {
+      this.backdropForceSample = true;
+    }
+  }
+
+  private sampleBackdropBehindSheet(nowMs: number): void {
+    const probe = this.backdropProbe;
+    if (!probe) return;
+    if (!this.backdropForceSample && nowMs - this.lastBackdropSampleMs < BACKDROP_SAMPLE_INTERVAL_MS) {
+      return;
+    }
+
+    const rect = probe.getRect();
+    if (!rect || rect.width < 8 || rect.height < 8) return;
+
+    const canvas = this.renderer.domElement;
+    const canvasRect = canvas.getBoundingClientRect();
+    if (canvasRect.width < 1 || canvasRect.height < 1 || canvas.width < 1 || canvas.height < 1) {
+      return;
+    }
+
+    // Intersect the sheet rect with the WebGL canvas rect in CSS coordinates
+    const left = Math.max(rect.left, canvasRect.left);
+    const top = Math.max(rect.top, canvasRect.top);
+    const right = Math.min(rect.right, canvasRect.right);
+    const bottom = Math.min(rect.bottom, canvasRect.bottom);
+    if (right - left < 4 || bottom - top < 4) return;
+
+    const scaleX = canvas.width / canvasRect.width;
+    const scaleY = canvas.height / canvasRect.height;
+    const sx = Math.max(0, Math.floor((left - canvasRect.left) * scaleX));
+    const sy = Math.max(0, Math.floor((top - canvasRect.top) * scaleY));
+    const sw = Math.max(1, Math.min(canvas.width - sx, Math.ceil((right - left) * scaleX)));
+    const sh = Math.max(1, Math.min(canvas.height - sy, Math.ceil((bottom - top) * scaleY)));
+
+    if (!this.backdropCanvas) {
+      this.backdropCanvas = document.createElement('canvas');
+      this.backdropCanvas.width = BACKDROP_SAMPLE_W;
+      this.backdropCanvas.height = BACKDROP_SAMPLE_H;
+      this.backdropCtx = this.backdropCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    const ctx = this.backdropCtx;
+    if (!ctx) return;
+
+    this.lastBackdropSampleMs = nowMs;
+    this.backdropForceSample = false;
+
+    try {
+      ctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, BACKDROP_SAMPLE_W, BACKDROP_SAMPLE_H);
+      const data = ctx.getImageData(0, 0, BACKDROP_SAMPLE_W, BACKDROP_SAMPLE_H).data;
+
+      const lumaBuf = this.backdropLumaBuf;
+      let sumL = 0;
+      let edgeSum = 0;
+      let edgeCount = 0;
+
+      for (let y = 0; y < BACKDROP_SAMPLE_H; y++) {
+        for (let x = 0; x < BACKDROP_SAMPLE_W; x++) {
+          const idx = y * BACKDROP_SAMPLE_W + x;
+          const p = idx * 4;
+          const r = data[p];
+          const g = data[p + 1];
+          const b = data[p + 2];
+          const luma =
+            0.2126 * SRGB_TO_LINEAR_LUT[r] +
+            0.7152 * SRGB_TO_LINEAR_LUT[g] +
+            0.0722 * SRGB_TO_LINEAR_LUT[b];
+          lumaBuf[idx] = luma;
+          sumL += luma;
+
+          // Measure horizontal & vertical chromatic + luminance edge energy
+          if (x > 0) {
+            const lp = p - 4;
+            edgeSum +=
+              (Math.abs(r - data[lp]) + Math.abs(g - data[lp + 1]) + Math.abs(b - data[lp + 2])) /
+              765;
+            edgeCount += 1;
+          }
+          if (y > 0) {
+            const tp = p - BACKDROP_SAMPLE_W * 4;
+            edgeSum +=
+              (Math.abs(r - data[tp]) + Math.abs(g - data[tp + 1]) + Math.abs(b - data[tp + 2])) /
+              765;
+            edgeCount += 1;
+          }
+        }
+      }
+
+      const meanLuma = sumL / BACKDROP_SAMPLE_N;
+      let varSum = 0;
+      for (let i = 0; i < BACKDROP_SAMPLE_N; i++) {
+        const diff = lumaBuf[i] - meanLuma;
+        varSum += diff * diff;
+      }
+      const stdDevL = Math.sqrt(varSum / BACKDROP_SAMPLE_N);
+      const meanEdge = edgeCount > 0 ? edgeSum / edgeCount : 0;
+
+      // Sort in-place (160 floats -> < 0.01ms) for 3rd & 97th percentile luminance
+      // so a centered white or dark avatar occupying ~10% of the sheet still drives contrast accurately
+      lumaBuf.sort();
+      const lowLuma = lumaBuf[Math.floor(BACKDROP_SAMPLE_N * 0.03)];
+      const highLuma = lumaBuf[Math.min(BACKDROP_SAMPLE_N - 1, Math.floor(BACKDROP_SAMPLE_N * 0.97))];
+      const busyness = Math.min(1, meanEdge * 3.8 + stdDevL * 2.4);
+
+      probe.onSample({ meanLuma, lowLuma, highLuma, busyness });
+    } catch {
+      // Ignore transient readback issues during context loss
+    }
+  }
+
+  public handleResize(): void {
+    if (this.disposed) return;
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.applyPixelRatio();
+    this.renderer.setSize(width, height, false);
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  public async loadVrmFromBuffer(
+    buffer: ArrayBuffer,
+    fileName: string,
+    source: 'file' | 'sample' | 'cache' | 'url',
+    instantFrame = false,
+    options?: { id?: string; displayName?: string },
+  ): Promise<LoadedModelInfo> {
+    validateVrmBuffer(buffer);
+
+    let gltf;
+    try {
+      gltf = await this.gltfLoader.parseAsync(buffer.slice(0), '');
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'Unable to parse file.';
+      throw new Error(`Invalid VRM file: ${detail}`);
+    }
+
+    const vrm = gltf.userData.vrm as VRM | undefined;
+    if (!vrm) {
+      VRMUtils.deepDispose(gltf.scene);
+      throw new Error('This file is a glTF/GLB asset, not a VRM avatar.');
+    }
+
+    // Optimize geometry & skeleton and unify VRM 0.x / 1.0 forward facing (+Z)
+    VRMUtils.removeUnnecessaryVertices(gltf.scene);
+    VRMUtils.combineSkeletons(gltf.scene);
+    VRMUtils.rotateVRM0(vrm);
+
+    let triangleCount = 0;
+    let meshCount = 0;
+    vrm.scene.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        meshCount += 1;
+        mesh.castShadow = !this.isSoftwareGl;
+        mesh.receiveShadow = false;
+        mesh.frustumCulled = false;
+
+        const geo = mesh.geometry;
+        if (geo.index) {
+          triangleCount += Math.round(geo.index.count / 3);
+        } else if (geo.attributes.position) {
+          triangleCount += Math.round(geo.attributes.position.count / 3);
+        }
+      }
+    });
+
+    // Snapshot animation selection BEFORE disposing the previous VRM so it carries over cleanly
+    const prevActiveClipId = this.activeClipId;
+    const prevPlaying = this.currentVrm ? this.animPlaying : this.resumeAnimOnModelLoad;
+    const prevTimeSec = this.currentVrm ? this.getCurrentClipTime() : this.savedAnimTimeSec;
+    const prevLayers = Array.from(this.layerConfigs.values()).map((l) => ({ ...l }));
+
+    // Dispose ONLY the previous VRM's GPU resources — keep the animation library intact
+    this.disposeActiveVrmOnly();
+
+    // Attach VRMLookAtQuaternionProxy so VRMA lookAt tracks bind cleanly without warnings
+    if (vrm.lookAt) {
+      const lookAtProxy = new VRMLookAtQuaternionProxy(vrm.lookAt);
+      lookAtProxy.name = 'VRMLookAtQuaternionProxy';
+      vrm.scene.add(lookAtProxy);
+    }
+
+    this.currentVrm = vrm;
+    this.mixer = new THREE.AnimationMixer(vrm.scene);
+    this.avatarRoot.position.set(0, 0, 0);
+    this.avatarRoot.rotation.set(0, 0, 0);
+    this.avatarRoot.scale.set(1, 1, 1);
+    this.avatarRoot.add(vrm.scene);
+    this.avatarRoot.updateMatrixWorld(true);
+    this.restSoleBaseline = measureRestSoleBaseline(vrm, this.avatarRoot);
+    vrm.springBoneManager?.reset();
+    this.frameCount = 0;
+    this.simTimeSec = 0;
+
+    // Measure height and collect metadata
+    _box.setFromObject(this.avatarRoot);
+    _box.getSize(_size);
+    const height = Number.isFinite(_size.y) && _size.y > 0 ? Number(_size.y.toFixed(2)) : 1.6;
+
+    const metaVersion = vrm.meta?.metaVersion === '0' ? '0.x' : '1.0';
+    const rawTitle =
+      vrm.meta?.metaVersion === '0'
+        ? (vrm.meta as { title?: string }).title
+        : (vrm.meta as { name?: string }).name;
+    const fallbackTitle =
+      rawTitle && rawTitle.trim().length > 0 ? rawTitle.trim() : fileName.replace(/\.vrm$/i, '');
+    const title = options?.displayName?.trim() || fallbackTitle;
+
+    let boneCount = 0;
+    if (vrm.humanoid) {
+      const bones = Object.values(vrm.humanoid.humanBones ?? {});
+      boneCount = bones.filter(Boolean).length;
+    }
+
+    const debugMetrics = measureModelDebugMetrics(vrm);
+    const vrmMeta = extractVrmMetadata(vrm);
+
+    const info: LoadedModelInfo = {
+      id: options?.id || `model-${Date.now()}`,
+      fileName,
+      title,
+      vrmVersion: metaVersion,
+      source,
+      sizeBytes: buffer.byteLength,
+      triangleCount,
+      meshCount,
+      boneCount,
+      springBoneCount: debugMetrics.springBoneCount,
+      materialCount: debugMetrics.materialCount,
+      drawCalls: debugMetrics.drawCalls,
+      textureMemoryBytes: debugMetrics.textureMemoryBytes,
+      height,
+      meta: vrmMeta,
+    };
+    this.currentModelInfo = info;
+
+    // Discover dynamic parameters (expressions, spring bones, look-at, materials) for the open model
+    this.lookController.attachVrm(vrm, this.avatarRoot);
+    this.emitLookState();
+
+    // Re-attach gizmo if currently in a transform mode
+    this.syncGizmoAttachment();
+    this.emitAvatarTransform();
+
+    // Carry over animation selection & layers onto the newly active model
+    this.rebindAnimationsForCurrentVrm(prevActiveClipId, prevPlaying, prevTimeSec, prevLayers, info.title);
+
+    // Frame the newly loaded avatar from the front
+    this.setCameraPreset('front', instantFrame);
+    this.renderer.render(this.scene, this.camera);
+
+    return info;
+  }
+
+  public renameActiveModel(id: string, name: string): void {
+    if (this.currentModelInfo && this.currentModelInfo.id === id) {
+      this.currentModelInfo = { ...this.currentModelInfo, title: name };
+    }
+  }
+
+  /**
+   * Dispose ONLY the currently active VRM GPU resources and mixer bindings.
+   * Never removes loaded animations from the library.
+   */
+  private disposeActiveVrmOnly(): void {
+    this.transformControls.detach();
+    this.transformHelper.visible = false;
+
+    if (this.mixer) {
+      this.mixer.stopAllAction();
+      if (this.currentVrm) {
+        this.mixer.uncacheRoot(this.currentVrm.scene);
+      }
+    }
+    this.activeAction = null;
+    this.layers.clear();
+    for (const rec of this.clips.values()) {
+      rec.clip = null;
+      rec.additiveClip = null;
+      rec.info = {
+        ...rec.info,
+        compatible: undefined,
+      };
+    }
+
+    if (this.currentVrm) {
+      this.avatarRoot.remove(this.currentVrm.scene);
+      VRMUtils.deepDispose(this.currentVrm.scene);
+      this.currentVrm = null;
+    }
+    this.lookController.attachVrm(null, null);
+    this.restSoleBaseline = null;
+    this.mixer = null;
+    this.currentModelInfo = null;
+    this.frameCount = 0;
+    this.simTimeSec = 0;
+
+    this.avatarRoot.position.set(0, 0, 0);
+    this.avatarRoot.rotation.set(0, 0, 0);
+    this.avatarRoot.scale.set(1, 1, 1);
+    this.avatarRoot.updateMatrixWorld(true);
+  }
+
+  private rebindAnimationsForCurrentVrm(
+    desiredActiveClipId: string | null,
+    desiredPlaying: boolean,
+    desiredTimeSec: number,
+    desiredLayers: LayerConfig[],
+    modelTitle: string,
+  ): void {
+    this.compatibilityMessage = null;
+    this.activeAction = null;
+    this.layers.clear();
+
+    if (!this.currentVrm || !this.mixer) {
+      this.emitAnimationState();
+      return;
+    }
+
+    // Bind every stored animation in the library against the new VRM
+    for (const rec of this.clips.values()) {
+      try {
+        const bound = bindAnimationSourceToVrm(
+          rec.source,
+          this.currentVrm,
+          rec.info.name,
+          this.restSoleBaseline,
+        );
+        rec.clip = bound.clip;
+        rec.additiveClip = null;
+        rec.info = {
+          ...rec.info,
+          duration: Number(bound.duration.toFixed(4)),
+          trackCount: bound.clip.tracks.length,
+          boneCount: bound.boneCount,
+          expressionCount: bound.expressionCount,
+          warnings: bound.warnings,
+          compatible: true,
+          ...this.extractRetargetClipMeta(rec.source),
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : `Animation "${rec.info.name}" does not fit "${modelTitle}".`;
+        rec.clip = null;
+        rec.additiveClip = null;
+        rec.info = {
+          ...rec.info,
+          trackCount: 0,
+          warnings: [msg],
+          compatible: false,
+          ...this.extractRetargetClipMeta(rec.source),
+        };
+      }
+    }
+
+    const compatNotes: string[] = [];
+
+    // Restore base clip selection
+    if (desiredActiveClipId && this.clips.has(desiredActiveClipId)) {
+      const rec = this.clips.get(desiredActiveClipId)!;
+      if (rec.clip) {
+        const action = this.mixer.clipAction(rec.clip);
+        action.stop();
+        this.configureActionLoop(action);
+        action.stopFading().stopWarping().reset();
+        action.enabled = true;
+        action.paused = false;
+        action.setEffectiveTimeScale(1);
+        action.setEffectiveWeight(1);
+        action.play();
+        const dur = Math.max(rec.info.duration, 0.001);
+        action.time = this.animLoop
+          ? ((desiredTimeSec % dur) + dur) % dur
+          : THREE.MathUtils.clamp(desiredTimeSec, 0, dur);
+
+        this.activeClipId = rec.id;
+        this.activeAction = action;
+        this.animPlaying = desiredPlaying;
+        this.resumeAnimOnModelLoad = desiredPlaying;
+      } else {
+        compatNotes.push(
+          `Animation "${rec.info.name}" does not fit "${modelTitle}". Returned to rest pose.`,
+        );
+        this.activeClipId = null;
+        this.activeAction = null;
+        this.animPlaying = false;
+        this.resumeAnimOnModelLoad = false;
+      }
+    } else {
+      this.activeClipId = null;
+      this.activeAction = null;
+      this.animPlaying = false;
+    }
+
+    // Restore active layers that fit the new model
+    this.layerConfigs.clear();
+    for (const cfg of desiredLayers) {
+      if (cfg.clipId === this.activeClipId) continue;
+      const rec = this.clips.get(cfg.clipId);
+      if (!rec) continue;
+      if (!rec.clip) {
+        compatNotes.push(`Layered animation "${rec.info.name}" does not fit "${modelTitle}" and was turned off.`);
+        continue;
+      }
+
+      let sourceClip = rec.clip;
+      if (cfg.additive) {
+        const cloned = rec.clip.clone();
+        cloned.name = `${rec.clip.name}__additive`;
+        THREE.AnimationUtils.makeClipAdditive(cloned);
+        rec.additiveClip = cloned;
+        sourceClip = cloned;
+      }
+
+      const action = this.mixer.clipAction(sourceClip);
+      action.blendMode = cfg.additive
+        ? THREE.AdditiveAnimationBlendMode
+        : THREE.NormalAnimationBlendMode;
+      this.configureActionLoop(action);
+      action.enabled = true;
+      action.paused = false;
+      action.setEffectiveTimeScale(1);
+      action.setEffectiveWeight(cfg.weight);
+      action.play();
+      const lDur = Math.max(rec.info.duration, 0.001);
+      action.time = this.animLoop ? desiredTimeSec % lDur : Math.min(desiredTimeSec, lDur);
+
+      this.layerConfigs.set(cfg.clipId, { ...cfg });
+      this.layers.set(cfg.clipId, { ...cfg, action });
+    }
+
+    if (compatNotes.length > 0) {
+      this.compatibilityMessage = compatNotes.join(' ');
+    }
+
+    this.resetVrmPoseAndExpressions();
+    if (this.activeAction || this.layers.size > 0) {
+      this.mixer.update(0);
+      this.currentVrm.update(0);
+    }
+    this.emitAnimationState();
+  }
+
+  public unloadModel(resetView = true, instantFrame = false): void {
+    // Clearing the viewport returns animation selection to None while keeping all imported clips in the library.
+    // (Direct model switching uses loadVrm -> disposeActiveVrmOnly so active animations still carry over between models.)
+    this.activeClipId = null;
+    this.activeAction = null;
+    this.animPlaying = false;
+    this.resumeAnimOnModelLoad = false;
+    this.savedAnimTimeSec = 0;
+    this.layers.clear();
+    this.layerConfigs.clear();
+    this.compatibilityMessage = null;
+
+    this.disposeActiveVrmOnly();
+    this.emitAvatarTransform();
+    this.emitAnimationState();
+    this.emitLookState();
+
+    if (resetView) {
+      this.setCameraPreset('front', instantFrame);
+    }
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  private resetVrmPoseAndExpressions(): void {
+    if (!this.currentVrm) return;
+    this.currentVrm.humanoid?.resetNormalizedPose();
+    const exprMgr = this.currentVrm.expressionManager;
+    if (exprMgr) {
+      for (const expr of exprMgr.expressions) {
+        exprMgr.setValue(expr.expressionName, 0);
+      }
+    }
+    this.lookController.applyManualExpressionsToVrm();
+    this.lookController.syncLookAtTargetPosition();
+    this.currentVrm.update(0);
+  }
+
+  /**
+   * Re-evaluate active clip & layers from a clean rest pose while invalidating Three.js
+   * PropertyMixer ping-pong comparison buffers so unchanged/single-frame tracks still apply.
+   */
+  private reevaluateActiveAnimations(): void {
+    this.resetVrmPoseAndExpressions();
+    if (!this.mixer || !this.currentVrm) return;
+    if (!this.activeAction && this.layers.size === 0) return;
+
+    const actions: THREE.AnimationAction[] = [];
+    if (this.activeAction) actions.push(this.activeAction);
+    for (const layer of this.layers.values()) actions.push(layer.action);
+
+    for (const a of actions) a.enabled = false;
+    this.mixer.update(0);
+    for (const a of actions) a.enabled = true;
+    this.mixer.update(0);
+    this.currentVrm.update(0);
+  }
+
+  private clearAllAnimations(resetPose = true): void {
+    if (this.mixer) {
+      this.mixer.stopAllAction();
+      if (this.currentVrm) {
+        this.mixer.uncacheRoot(this.currentVrm.scene);
+      }
+    }
+    this.clips.clear();
+    this.layerConfigs.clear();
+    this.layers.clear();
+    this.activeClipId = null;
+    this.activeAction = null;
+    this.animPlaying = false;
+    this.resumeAnimOnModelLoad = false;
+    this.savedAnimTimeSec = 0;
+    this.compatibilityMessage = null;
+    if (resetPose) {
+      this.resetVrmPoseAndExpressions();
+    }
+  }
+
+  private stopNonLayerActions(keepAction?: THREE.AnimationAction | null): void {
+    if (!this.mixer) return;
+    const layerActions = new Set(Array.from(this.layers.values()).map((l) => l.action));
+    for (const rec of this.clips.values()) {
+      if (!rec.clip) continue;
+      const act = this.mixer.existingAction(rec.clip);
+      if (act && act !== keepAction && !layerActions.has(act)) {
+        act.stop();
+      }
+    }
+  }
+
+  private configureActionLoop(action: THREE.AnimationAction): void {
+    if (this.animLoop) {
+      action.setLoop(THREE.LoopRepeat, Infinity);
+      action.clampWhenFinished = false;
+    } else {
+      action.setLoop(THREE.LoopOnce, 1);
+      action.clampWhenFinished = true;
+    }
+  }
+
+  private getCurrentClipTime(): number {
+    if (!this.activeClipId) return 0;
+    const record = this.clips.get(this.activeClipId);
+    if (!record) return 0;
+    if (!this.activeAction) {
+      return Number(THREE.MathUtils.clamp(this.savedAnimTimeSec, 0, Math.max(record.info.duration, 0.001)).toFixed(4));
+    }
+    const duration = Math.max(record.info.duration, 0.001);
+    const raw = this.activeAction.time;
+    if (this.animLoop) {
+      const wrapped = ((raw % duration) + duration) % duration;
+      return Number(wrapped.toFixed(4));
+    }
+    return Number(THREE.MathUtils.clamp(raw, 0, duration).toFixed(4));
+  }
+
+  public getLivePlaybackClock(): {
+    playing: boolean;
+    timeSec: number;
+    duration: number;
+    speed: number;
+    loop: boolean;
+    activeClipId: string | null;
+  } {
+    const activeRecord = this.activeClipId ? this.clips.get(this.activeClipId) : undefined;
+    const duration = activeRecord ? Math.max(activeRecord.info.duration, 0) : 0;
+    let timeSec = 0;
+    if (activeRecord) {
+      if (!this.activeAction) {
+        timeSec = THREE.MathUtils.clamp(this.savedAnimTimeSec, 0, Math.max(duration, 0.001));
+      } else {
+        const raw = this.activeAction.time;
+        const safeDur = Math.max(duration, 0.001);
+        timeSec = this.animLoop
+          ? ((raw % safeDur) + safeDur) % safeDur
+          : THREE.MathUtils.clamp(raw, 0, safeDur);
+      }
+    }
+    return {
+      playing: Boolean(this.currentVrm && this.animPlaying && activeRecord),
+      timeSec,
+      duration,
+      speed: this.animSpeed,
+      loop: this.animLoop,
+      activeClipId: this.activeClipId,
+    };
+  }
+
+  public getAnimationState(): AnimationState {
+    if (this.clips.size === 0) {
+      return {
+        ...EMPTY_ANIMATION_STATE,
+        loop: this.animLoop,
+        speed: Number(this.animSpeed.toFixed(3)),
+        compatibilityMessage: this.compatibilityMessage,
+      };
+    }
+
+    const activeRecord = this.activeClipId ? this.clips.get(this.activeClipId) : undefined;
+    const duration = activeRecord ? Number(activeRecord.info.duration.toFixed(4)) : 0;
+
+    const layers: ActiveAnimationLayer[] = Array.from(this.layerConfigs.values()).map((cfg) => {
+      const rec = this.clips.get(cfg.clipId);
+      const boundEntry = this.layers.get(cfg.clipId);
+      const lDur = rec ? Math.max(rec.info.duration, 0.001) : 1;
+      const rawT = boundEntry ? boundEntry.action.time : this.savedAnimTimeSec;
+      const tSec = this.animLoop
+        ? ((rawT % lDur) + lDur) % lDur
+        : THREE.MathUtils.clamp(rawT, 0, lDur);
+      return {
+        clipId: cfg.clipId,
+        name: rec?.info.name ?? cfg.clipId,
+        weight: Number(cfg.weight.toFixed(3)),
+        additive: cfg.additive,
+        timeSec: Number(tSec.toFixed(4)),
+      };
+    });
+
+    return {
+      clips: Array.from(this.clips.values()).map((r) => ({ ...r.info, warnings: [...r.info.warnings] })),
+      activeClipId: this.activeClipId,
+      activeClipName: activeRecord?.info.name ?? null,
+      isRestPose: this.activeClipId === null && layers.length === 0,
+      playing: Boolean(this.currentVrm && this.animPlaying),
+      timeSec: this.getCurrentClipTime(),
+      duration,
+      speed: Number(this.animSpeed.toFixed(3)),
+      loop: this.animLoop,
+      layers,
+      compatibilityMessage: this.compatibilityMessage,
+    };
+  }
+
+  private emitAnimationState(): void {
+    this.lastAnimEmitMs = performance.now();
+    this.callbacks.onAnimationChange?.(this.getAnimationState());
+  }
+
+  public hasAnimationClip(clipId: string): boolean {
+    return this.clips.has(clipId);
+  }
+
+  public renameAnimation(clipId: string, name: string): AnimationState {
+    const rec = this.clips.get(clipId);
+    if (!rec) {
+      throw new Error('NO_ANIMATION_LOADED');
+    }
+    const trimmed = name.trim();
+    if (!trimmed) {
+      throw new Error('Animation name cannot be empty.');
+    }
+    rec.info = { ...rec.info, name: trimmed };
+    rec.source = { ...rec.source, name: trimmed };
+    if (rec.clip) rec.clip.name = trimmed;
+    this.emitAnimationState();
+    return this.getAnimationState();
+  }
+
+  private extractRetargetClipMeta(
+    source: ParsedAnimationSource,
+  ): Pick<
+    LoadedAnimationClipInfo,
+    'retargetable' | 'polished' | 'rigProfile' | 'retargetConfig' | 'mappingSummary'
+  > {
+    if (!source.sourceMotion) {
+      return { retargetable: false, polished: false };
+    }
+    const normalized = source.retargetConfig
+      ? normalizeRetargetConfig(source.retargetConfig)
+      : { ...DEFAULT_RETARGET_CONFIG };
+    const report = source.mappingReport;
+    return {
+      retargetable: true,
+      polished: hasActivePolishEdits(normalized) && !normalized.bypassRaw,
+      rigProfile: report?.profileName,
+      retargetConfig: normalized,
+      ...(report
+        ? {
+            mappingSummary: {
+              matchedCount: report.matchedCount,
+              unmappedCount: report.unmappedCount,
+              missingCore: [...report.missingCore],
+              missingOptionalCount: report.missingOptional.length,
+            },
+          }
+        : {}),
+    };
+  }
+
+  public async loadAnimation(options: {
+    id?: string;
+    fileName: string;
+    displayName?: string;
+    buffer?: ArrayBuffer;
+    json?: unknown;
+    retargetConfig?: RetargetConfig;
+    autoPlay?: boolean;
+    skipActivate?: boolean;
+  }): Promise<{ clip: LoadedAnimationClipInfo; state: AnimationState; parsed: ParsedAnimationSource }> {
+    const parsed = await parseAnimationSource({
+      fileName: options.fileName,
+      buffer: options.buffer,
+      json: options.json,
+      displayName: options.displayName,
+      retargetConfig: options.retargetConfig,
+    });
+
+    const id = options.id || `clip-${++this.clipSeq}`;
+
+    // If an identical clipId is already registered, activate only when a model is open
+    const existing = this.clips.get(id);
+    if (existing) {
+      if (!options.skipActivate && options.autoPlay !== false && this.currentVrm && this.mixer) {
+        this.playAnimation(id, false);
+      }
+      return { clip: existing.info, state: this.getAnimationState(), parsed: existing.source };
+    }
+
+    let boundClip: THREE.AnimationClip | null = null;
+    let duration = parsed.duration;
+    let trackCount = 0;
+    let boneCount = parsed.boneCount;
+    let expressionCount = parsed.expressionCount;
+    let warnings: string[] = [];
+    let compatible: boolean | undefined = undefined;
+
+    if (this.currentVrm && this.mixer) {
+      try {
+        const bound = bindAnimationSourceToVrm(
+          parsed,
+          this.currentVrm,
+          parsed.name,
+          this.restSoleBaseline,
+        );
+        boundClip = bound.clip;
+        duration = bound.duration;
+        trackCount = bound.clip.tracks.length;
+        boneCount = bound.boneCount;
+        expressionCount = bound.expressionCount;
+        warnings = bound.warnings;
+        compatible = true;
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : `Animation "${parsed.name}" does not fit the open avatar.`;
+        compatible = false;
+        warnings = [msg];
+      }
+    }
+
+    const info: LoadedAnimationClipInfo = {
+      id,
+      name: parsed.name,
+      fileName: parsed.fileName,
+      format: parsed.format,
+      sizeBytes: parsed.sizeBytes,
+      duration: Number(duration.toFixed(4)),
+      trackCount,
+      boneCount,
+      expressionCount,
+      warnings,
+      compatible,
+      ...this.extractRetargetClipMeta(parsed),
+    };
+
+    const record: ClipRecord = {
+      id,
+      info,
+      source: parsed,
+      clip: boundClip,
+      additiveClip: null,
+    };
+    this.clips.set(id, record);
+
+    if (parsed.defaultLoop !== undefined && !options.skipActivate) {
+      this.animLoop = parsed.defaultLoop;
+    }
+
+    const shouldActivate =
+      !options.skipActivate && (options.autoPlay !== false || !this.activeClipId);
+
+    if (shouldActivate) {
+      if (this.currentVrm && this.mixer) {
+        if (record.clip) {
+          this.compatibilityMessage = null;
+          this.stopNonLayerActions();
+          this.resetVrmPoseAndExpressions();
+
+          const action = this.mixer.clipAction(record.clip);
+          action.stop();
+          this.configureActionLoop(action);
+          action.stopFading().stopWarping().reset();
+          action.enabled = true;
+          action.paused = false;
+          action.setEffectiveTimeScale(1);
+          action.setEffectiveWeight(1);
+          action.play();
+
+          this.activeClipId = id;
+          this.activeAction = action;
+          this.animPlaying = options.autoPlay !== false;
+          this.resumeAnimOnModelLoad = this.animPlaying;
+          this.savedAnimTimeSec = 0;
+
+          // Evaluate t=0 pose immediately so frame 0 is rendered deterministically
+          this.mixer.update(0);
+          this.currentVrm.update(0);
+          this.renderer.render(this.scene, this.camera);
+        } else {
+          // Valid animation file, but does not fit the currently active model -> rest pose + clear message
+          this.compatibilityMessage =
+            warnings[0] ||
+            `Animation "${record.info.name}" does not fit "${this.currentModelInfo?.title ?? 'the active avatar'}". Returned to rest pose.`;
+          this.stopNonLayerActions();
+          this.activeClipId = null;
+          this.activeAction = null;
+          this.animPlaying = false;
+          this.resumeAnimOnModelLoad = false;
+          this.resetVrmPoseAndExpressions();
+          this.renderer.render(this.scene, this.camera);
+        }
+      } else {
+        // No model open — keep imported clip in the library with None selected until a model is open
+        this.compatibilityMessage = null;
+        this.activeClipId = null;
+        this.activeAction = null;
+        this.animPlaying = false;
+        this.resumeAnimOnModelLoad = false;
+        this.savedAnimTimeSec = 0;
+      }
+    }
+
+    this.emitAnimationState();
+    return { clip: info, state: this.getAnimationState(), parsed };
+  }
+
+  public unloadAnimation(clipId?: string, all = false): AnimationState {
+    if (this.clips.size === 0) {
+      return this.getAnimationState();
+    }
+
+    if (all || (!clipId && this.clips.size <= 1)) {
+      this.clearAllAnimations(true);
+      this.renderer.render(this.scene, this.camera);
+      this.emitAnimationState();
+      return this.getAnimationState();
+    }
+
+    const targetId = clipId ?? this.activeClipId;
+    if (!targetId || !this.clips.has(targetId)) {
+      throw new Error('NO_ANIMATION_LOADED');
+    }
+
+    const record = this.clips.get(targetId)!;
+    const layerEntry = this.layers.get(targetId);
+    if (layerEntry) {
+      layerEntry.action.stop();
+      this.layers.delete(targetId);
+    }
+    this.layerConfigs.delete(targetId);
+
+    if (this.activeClipId === targetId) {
+      this.activeAction?.stop();
+      this.activeAction = null;
+      this.activeClipId = null;
+      this.savedAnimTimeSec = 0;
+      if (this.layerConfigs.size === 0) {
+        this.animPlaying = false;
+        this.resumeAnimOnModelLoad = false;
+      }
+    }
+
+    if (this.mixer) {
+      if (record.clip) {
+        this.mixer.uncacheClip(record.clip);
+      }
+      if (record.additiveClip) {
+        this.mixer.uncacheClip(record.additiveClip);
+      }
+    }
+    this.clips.delete(targetId);
+
+    // Re-evaluate remaining active tracks from a clean rest pose so no stale bone transforms remain
+    this.reevaluateActiveAnimations();
+
+    this.renderer.render(this.scene, this.camera);
+    this.emitAnimationState();
+    return this.getAnimationState();
+  }
+
+  private resolveClipRecord(clipId?: string): ClipRecord {
+    const id = clipId ?? this.activeClipId ?? this.clips.keys().next().value;
+    if (!id) throw new Error('NO_ANIMATION_LOADED');
+    const record = this.clips.get(id);
+    if (!record) throw new Error('NO_ANIMATION_LOADED');
+    return record;
+  }
+
+  public getAnimationRetargetInfo(clipId?: string): AnimationRetargetSummary {
+    const record = this.resolveClipRecord(clipId);
+    if (!record.source.sourceMotion) {
+      throw new RetargetPipelineError(
+        'RETARGET_UNSUPPORTED',
+        `Animation "${record.info.name}" (${record.info.format}) does not support Polish Studio / retargeting.`,
+        { clipId: record.id, format: record.info.format },
+      );
+    }
+
+    const motion = record.source.sourceMotion;
+    const config = normalizeRetargetConfig(record.source.retargetConfig ?? DEFAULT_RETARGET_CONFIG);
+    const hints = this.currentVrm
+      ? extractTargetVrmRetargetHints(this.currentVrm, this.restSoleBaseline)
+      : null;
+    const retargeted =
+      record.source.lastRetargeted ?? retargetSourceMotion(motion, config, hints);
+    record.source.mappingReport = retargeted.mappingReport;
+    record.source.lastRetargeted = retargeted;
+
+    const sourceBones = motion.orderedNodeIds
+      .map((id) => motion.nodes[id]?.name)
+      .filter((n): n is string => Boolean(n));
+
+    return {
+      clipId: record.id,
+      name: record.info.name,
+      format: record.info.format,
+      isNativeVrm: Boolean(motion.isNativeVrm),
+      sourceBones,
+      availableVrmBones: VRM_HUMAN_BONE_NAMES,
+      mappingReport: retargeted.mappingReport,
+      config,
+      applied: {
+        appliedHipsScale: retargeted.appliedHipsScale,
+        appliedRootYawDeg: retargeted.appliedRootYawDeg,
+        centerOriginApplied: retargeted.centerOriginApplied,
+        sourceHipsHeight: Number(retargeted.sourceHipsHeight.toFixed(4)),
+        restHipsHeight: Number(retargeted.restHipsHeight.toFixed(4)),
+        foldedUpperChest: retargeted.foldedUpperChest,
+        aPoseAlignedBones: [...retargeted.aPoseAlignedBones],
+        groundingMode: retargeted.groundingMode,
+        floorClampOffsetY: retargeted.floorClampOffsetY,
+        groundingOffsetY: retargeted.groundingOffsetY,
+        groundingDriftRemovedY: retargeted.groundingDriftRemovedY,
+        inPlaceApplied: retargeted.inPlaceApplied,
+        denoiseApplied: retargeted.denoiseApplied,
+        spikesRemoved: retargeted.spikesRemoved,
+        synthesizedFingerBones: retargeted.synthesizedFingerBones,
+        expressionCount: retargeted.expressionCount,
+        bypassRaw: retargeted.bypassRaw,
+        frameCount: retargeted.frameCount,
+        duration: Number(retargeted.duration.toFixed(4)),
+        sourceDuration: Number(retargeted.sourceDuration.toFixed(4)),
+        trimmed: retargeted.trimmed,
+        loopBlendSec: retargeted.loopBlendSec,
+        activePoseTweaks: retargeted.activePoseTweaks,
+        activeFootPins: retargeted.activeFootPins,
+        activeHandTargets: retargeted.activeHandTargets,
+        compression: { ...retargeted.compression },
+        warnings: [...retargeted.warnings],
+      },
+    };
+  }
+
+  public analyzeAnimation(clipId?: string, evaluateRaw = false): ClipDiagnosticsReport {
+    const record = this.resolveClipRecord(clipId);
+    if (!record.source.sourceMotion) {
+      throw new RetargetPipelineError(
+        'RETARGET_UNSUPPORTED',
+        `Animation "${record.info.name}" (${record.info.format}) does not support clip diagnostics.`,
+        { clipId: record.id, format: record.info.format },
+      );
+    }
+
+    const motion = record.source.sourceMotion;
+    const hints = this.currentVrm
+      ? extractTargetVrmRetargetHints(this.currentVrm, this.restSoleBaseline)
+      : null;
+    const baseCfg = normalizeRetargetConfig(record.source.retargetConfig ?? DEFAULT_RETARGET_CONFIG);
+    const evalCfg = evaluateRaw ? { ...baseCfg, bypassRaw: true } : baseCfg;
+    const retargeted =
+      !evaluateRaw && record.source.lastRetargeted
+        ? record.source.lastRetargeted
+        : retargetSourceMotion(motion, evalCfg, hints);
+
+    return analyzeMotionClip(retargeted, {
+      clipId: record.id,
+      format: record.info.format,
+      evaluatedAs: evaluateRaw || baseCfg.bypassRaw ? 'raw' : 'polished',
+      targetVrmHints: hints,
+    });
+  }
+
+  public autoPolishAnimation(clipId?: string): {
+    summary: AnimationRetargetSummary;
+    diagnostics: ClipDiagnosticsReport;
+    state: AnimationState;
+  } {
+    const record = this.resolveClipRecord(clipId);
+    const rawReport = this.analyzeAnimation(record.id, true);
+    const patch: Partial<RetargetConfig> = {
+      ...rawReport.recommendedPatch,
+      bypassRaw: false,
+    };
+    const { summary, state } = this.updateAnimationRetargetConfig(record.id, patch, false);
+    const postReport = this.analyzeAnimation(record.id, false);
+    return { summary, diagnostics: postReport, state };
+  }
+
+  public updateAnimationRetargetConfig(
+    clipId: string | undefined,
+    patch: Partial<RetargetConfig> | null,
+    reset = false,
+  ): { summary: AnimationRetargetSummary; state: AnimationState } {
+    const record = this.resolveClipRecord(clipId);
+    if (!record.source.sourceMotion) {
+      throw new RetargetPipelineError(
+        'RETARGET_UNSUPPORTED',
+        `Animation "${record.info.name}" (${record.info.format}) does not support Polish Studio / retargeting settings.`,
+        { clipId: record.id, format: record.info.format },
+      );
+    }
+
+    const prevConfig = normalizeRetargetConfig(record.source.retargetConfig ?? DEFAULT_RETARGET_CONFIG);
+    let mergedGrounding = prevConfig.grounding;
+    if (!reset) {
+      if (patch?.grounding !== undefined) {
+        mergedGrounding = { ...prevConfig.grounding, ...patch.grounding };
+      } else if (patch?.floorClamp !== undefined) {
+        mergedGrounding = {
+          ...prevConfig.grounding,
+          mode: patch.floorClamp
+            ? prevConfig.grounding.mode === 'off'
+              ? 'clamp'
+              : prevConfig.grounding.mode
+            : 'off',
+        };
+      }
+    }
+
+    const merged: Partial<RetargetConfig> = reset
+      ? { ...DEFAULT_RETARGET_CONFIG }
+      : {
+          ...prevConfig,
+          ...patch,
+          boneMapOverrides:
+            patch?.boneMapOverrides !== undefined
+              ? { ...prevConfig.boneMapOverrides, ...patch.boneMapOverrides }
+              : prevConfig.boneMapOverrides,
+          limbRollOffsetsDeg:
+            patch?.limbRollOffsetsDeg !== undefined
+              ? { ...prevConfig.limbRollOffsetsDeg, ...patch.limbRollOffsetsDeg }
+              : prevConfig.limbRollOffsetsDeg,
+          poseTweaks:
+            patch?.poseTweaks !== undefined ? patch.poseTweaks : prevConfig.poseTweaks,
+          grounding: mergedGrounding,
+          denoise:
+            patch?.denoise !== undefined
+              ? { ...prevConfig.denoise, ...patch.denoise }
+              : prevConfig.denoise,
+          hands:
+            patch?.hands !== undefined
+              ? {
+                  ...prevConfig.hands,
+                  ...patch.hands,
+                  windows:
+                    patch.hands.windows !== undefined
+                      ? patch.hands.windows
+                      : prevConfig.hands.windows,
+                }
+              : prevConfig.hands,
+          face:
+            patch?.face !== undefined
+              ? {
+                  ...prevConfig.face,
+                  ...patch.face,
+                  expressions:
+                    patch.face.expressions !== undefined
+                      ? patch.face.expressions
+                      : prevConfig.face.expressions,
+                }
+              : prevConfig.face,
+          cleanup:
+            patch?.cleanup !== undefined
+              ? { ...prevConfig.cleanup, ...patch.cleanup }
+              : prevConfig.cleanup,
+        };
+
+    // Clean explicit undefined keys in boneMapOverrides (undefined means clear override back to auto)
+    if (!reset && patch?.boneMapOverrides) {
+      for (const [k, v] of Object.entries(patch.boneMapOverrides)) {
+        if (v === undefined && merged.boneMapOverrides) {
+          delete merged.boneMapOverrides[k];
+        }
+      }
+    }
+
+    const nextConfig = normalizeRetargetConfig(merged);
+    const oldConfig = record.source.retargetConfig;
+    const oldMapping = record.source.mappingReport;
+    const oldRetargeted = record.source.lastRetargeted;
+
+    // Validate & re-evaluate non-destructively (rolls back if user unmaps a core bone)
+    try {
+      record.source.retargetConfig = nextConfig;
+      if (this.currentVrm && this.mixer) {
+        const wasActive = this.activeClipId === record.id;
+        const wasPlaying = this.animPlaying;
+        const prevTime = wasActive ? this.getCurrentClipTime() : this.savedAnimTimeSec;
+        const existingLayerCfg = this.layerConfigs.get(record.id);
+
+        const bound = bindAnimationSourceToVrm(
+          record.source,
+          this.currentVrm,
+          record.info.name,
+          this.restSoleBaseline,
+        );
+
+        // Uncache old Three.js clip before swapping
+        if (wasActive && this.activeAction) {
+          this.activeAction.stop();
+          this.activeAction = null;
+        }
+        const existingLayer = this.layers.get(record.id);
+        if (existingLayer) {
+          existingLayer.action.stop();
+          this.layers.delete(record.id);
+        }
+        if (record.clip) this.mixer.uncacheClip(record.clip);
+        if (record.additiveClip) this.mixer.uncacheClip(record.additiveClip);
+
+        record.clip = bound.clip;
+        record.additiveClip = null;
+        record.info = {
+          ...record.info,
+          duration: Number(bound.duration.toFixed(4)),
+          trackCount: bound.clip.tracks.length,
+          boneCount: bound.boneCount,
+          expressionCount: bound.expressionCount,
+          warnings: bound.warnings,
+          compatible: true,
+          ...this.extractRetargetClipMeta(record.source),
+        };
+
+        if (wasActive) {
+          this.resetVrmPoseAndExpressions();
+          const action = this.mixer.clipAction(record.clip);
+          action.stop();
+          this.configureActionLoop(action);
+          action.stopFading().stopWarping().reset();
+          action.enabled = true;
+          action.paused = false;
+          action.setEffectiveTimeScale(1);
+          action.setEffectiveWeight(1);
+          action.play();
+          const dur = Math.max(record.info.duration, 0.001);
+          action.time = this.animLoop ? prevTime % dur : Math.min(prevTime, dur);
+          this.activeAction = action;
+          this.animPlaying = wasPlaying;
+          this.savedAnimTimeSec = action.time;
+        } else if (existingLayerCfg) {
+          let layerClip = record.clip;
+          if (existingLayerCfg.additive) {
+            const cloned = record.clip.clone();
+            cloned.name = `${record.clip.name}__additive`;
+            THREE.AnimationUtils.makeClipAdditive(cloned);
+            record.additiveClip = cloned;
+            layerClip = cloned;
+          }
+          const action = this.mixer.clipAction(layerClip);
+          action.blendMode = existingLayerCfg.additive
+            ? THREE.AdditiveAnimationBlendMode
+            : THREE.NormalAnimationBlendMode;
+          action.stop();
+          this.configureActionLoop(action);
+          action.reset();
+          action.enabled = true;
+          action.paused = false;
+          action.setEffectiveTimeScale(1);
+          action.setEffectiveWeight(existingLayerCfg.weight);
+          action.play();
+          this.layers.set(record.id, { ...existingLayerCfg, action });
+        }
+
+        this.mixer.update(0);
+        this.currentVrm.update(0);
+        this.renderer.render(this.scene, this.camera);
+      } else {
+        const retargeted = retargetSourceMotion(record.source.sourceMotion, nextConfig, null);
+        record.source.mappingReport = retargeted.mappingReport;
+        record.source.lastRetargeted = retargeted;
+        record.info = {
+          ...record.info,
+          duration: Number(retargeted.duration.toFixed(4)),
+          boneCount: retargeted.bones.length,
+          expressionCount: retargeted.expressions.length,
+          warnings: retargeted.warnings,
+          ...this.extractRetargetClipMeta(record.source),
+        };
+      }
+    } catch (err) {
+      record.source.retargetConfig = oldConfig;
+      record.source.mappingReport = oldMapping;
+      record.source.lastRetargeted = oldRetargeted;
+      throw err;
+    }
+
+    this.emitAnimationState();
+    return {
+      summary: this.getAnimationRetargetInfo(record.id),
+      state: this.getAnimationState(),
+    };
+  }
+
+  public getPoseTelemetry(options?: {
+    timeSec?: number;
+    timesSec?: number[];
+    includeAllBones?: boolean;
+    includeRotations?: boolean;
+  }): PoseTelemetry | BatchPoseTelemetry {
+    if (!this.currentVrm || !this.currentModelInfo) {
+      throw new Error('NO_MODEL_LOADED');
+    }
+
+    const sampleCurrent = (): PoseTelemetry => {
+      this.avatarRoot.updateMatrixWorld(true);
+      const activeRecord = this.activeClipId ? this.clips.get(this.activeClipId) ?? null : null;
+      const duration = activeRecord?.info.duration ?? 0;
+      const timeSec = this.activeClipId ? this.getCurrentClipTime() : 0;
+
+      return computePoseTelemetry({
+        vrm: this.currentVrm!,
+        modelId: this.currentModelInfo!.id,
+        modelName: this.currentModelInfo!.title,
+        vrmVersion: this.currentModelInfo!.vrmVersion,
+        avatarHeight: this.currentModelInfo!.height,
+        cameraPosition: this.camera.position,
+        restSoleBaseline: this.restSoleBaseline,
+        activeClipId: activeRecord?.id ?? null,
+        activeClipName: activeRecord?.info.name ?? null,
+        timeSec,
+        duration,
+        includeAllBones: options?.includeAllBones,
+        includeRotations: options?.includeRotations,
+      });
+    };
+
+    if (options?.timesSec && options.timesSec.length > 0) {
+      const prevPlaying = this.animPlaying;
+      const prevTime = this.activeClipId ? this.getCurrentClipTime() : this.savedAnimTimeSec;
+      const samples: PoseTelemetry[] = [];
+      for (const t of options.timesSec) {
+        if (this.activeClipId) {
+          this.scrubAnimation(t);
+        } else if (this.mixer) {
+          this.mixer.update(0);
+          this.currentVrm.update(0);
+        }
+        samples.push(sampleCurrent());
+      }
+      if (this.activeClipId) {
+        this.scrubAnimation(prevTime);
+        if (prevPlaying) {
+          this.playAnimation(this.activeClipId, false);
+        }
+      }
+      return { samples };
+    }
+
+    if (options?.timeSec !== undefined && this.activeClipId) {
+      this.scrubAnimation(options.timeSec);
+    } else if (this.mixer) {
+      this.mixer.update(0);
+      this.currentVrm.update(0);
+    }
+
+    return sampleCurrent();
+  }
+
+  public exportAnimationVrma(
+    clipId?: string,
+    options?: {
+      includeLayers?: boolean;
+      includeLookExpressions?: boolean;
+      optimize?: boolean;
+      loopBlendSec?: number;
+      decimateRotationDeg?: number;
+      decimatePositionMm?: number;
+      decimateExpression?: number;
+    },
+  ): {
+    clipId: string;
+    name: string;
+    fileName: string;
+    byteLength: number;
+    bytes: Uint8Array;
+    stats: VrmaExportStats;
+  } {
+    const record = this.resolveClipRecord(clipId);
+    const includeLayers = options?.includeLayers !== false;
+    const includeLookExpressions = Boolean(options?.includeLookExpressions);
+
+    const exportLayers: Array<{
+      source: ParsedAnimationSource;
+      name: string;
+      weight: number;
+      additive: boolean;
+    }> = [];
+    if (includeLayers) {
+      for (const cfg of this.layerConfigs.values()) {
+        if (cfg.clipId === record.id || cfg.weight <= 1e-4) continue;
+        const layerRec = this.clips.get(cfg.clipId);
+        if (!layerRec) continue;
+        exportLayers.push({
+          source: layerRec.source,
+          name: layerRec.info.name,
+          weight: cfg.weight,
+          additive: cfg.additive,
+        });
+      }
+    }
+
+    let lookExpressions: Record<string, number> | undefined;
+    if (includeLookExpressions && this.currentVrm) {
+      const exprState = this.lookController.getState('expressions');
+      const map: Record<string, number> = {};
+      for (const p of exprState.parameters) {
+        if (typeof p.value === 'number' && p.value > 0.001) {
+          const exprName = p.id.startsWith('expression.') ? p.id.slice('expression.'.length) : p.id;
+          map[exprName] = p.value;
+        }
+      }
+      if (Object.keys(map).length > 0) {
+        lookExpressions = map;
+      }
+    }
+
+    const { bytes, fileName, stats } = exportAnimationSourceToVrmaBinary(record.source, {
+      displayName: record.info.name,
+      vrm: this.currentVrm,
+      restSoleBaseline: this.restSoleBaseline,
+      layers: exportLayers,
+      lookExpressions,
+      loopBlendSec: options?.loopBlendSec,
+      optimize: options?.optimize,
+      decimateRotationDeg: options?.decimateRotationDeg,
+      decimatePositionMm: options?.decimatePositionMm,
+      decimateExpression: options?.decimateExpression,
+    });
+    return {
+      clipId: record.id,
+      name: record.info.name,
+      fileName,
+      byteLength: bytes.byteLength,
+      bytes,
+      stats,
+    };
+  }
+
+  public selectPendingAnimation(clipId: string | null, autoPlay = false): AnimationState {
+    if (!clipId || !this.clips.has(clipId)) {
+      this.activeClipId = null;
+      this.activeAction = null;
+      this.animPlaying = false;
+      this.resumeAnimOnModelLoad = false;
+      this.savedAnimTimeSec = 0;
+      this.emitAnimationState();
+      return this.getAnimationState();
+    }
+    this.activeClipId = clipId;
+    this.resumeAnimOnModelLoad = autoPlay;
+    this.savedAnimTimeSec = 0;
+    if (this.currentVrm && this.mixer) {
+      if (autoPlay) {
+        return this.playAnimation(clipId, true);
+      }
+      return this.scrubAnimation(0, clipId);
+    }
+    this.emitAnimationState();
+    return this.getAnimationState();
+  }
+
+  private fallbackToRestPoseWithMessage(message: string): AnimationState {
+    this.compatibilityMessage = message;
+    this.stopNonLayerActions();
+    this.activeClipId = null;
+    this.activeAction = null;
+    this.animPlaying = this.layers.size > 0 && this.animPlaying;
+    this.resumeAnimOnModelLoad = false;
+    this.savedAnimTimeSec = 0;
+    this.reevaluateActiveAnimations();
+    this.renderer.render(this.scene, this.camera);
+    this.emitAnimationState();
+    return this.getAnimationState();
+  }
+
+  public playAnimation(clipId?: string, restart = false): AnimationState {
+    if (!this.currentVrm || !this.mixer) {
+      throw new Error('NO_MODEL_LOADED');
+    }
+    const record = this.resolveClipRecord(clipId);
+
+    if (!record.clip) {
+      const msg =
+        record.info.warnings[0] ||
+        `Animation "${record.info.name}" does not fit "${this.currentModelInfo?.title ?? 'the active avatar'}". Returned to rest pose.`;
+      return this.fallbackToRestPoseWithMessage(msg);
+    }
+
+    this.compatibilityMessage = null;
+
+    if (this.activeClipId !== record.id || !this.activeAction) {
+      // If clip was layered, promote it cleanly out of layers
+      const existingLayer = this.layers.get(record.id);
+      if (existingLayer) {
+        existingLayer.action.stop();
+        this.layers.delete(record.id);
+      }
+      this.layerConfigs.delete(record.id);
+      this.stopNonLayerActions();
+      this.resetVrmPoseAndExpressions();
+      const action = this.mixer.clipAction(record.clip);
+      action.stop();
+      this.configureActionLoop(action);
+      action.stopFading().stopWarping().reset();
+      action.enabled = true;
+      action.paused = false;
+      action.setEffectiveTimeScale(1);
+      action.setEffectiveWeight(1);
+      action.play();
+      this.activeClipId = record.id;
+      this.activeAction = action;
+    } else {
+      this.configureActionLoop(this.activeAction);
+      this.activeAction.stopFading().stopWarping();
+      this.activeAction.enabled = true;
+      this.activeAction.paused = false;
+      this.activeAction.setEffectiveWeight(1);
+      if (restart || (!this.animLoop && this.activeAction.time >= record.info.duration - 1e-4)) {
+        this.activeAction.reset();
+      }
+      this.activeAction.play();
+    }
+
+    for (const layer of this.layers.values()) {
+      layer.action.paused = false;
+      layer.action.enabled = true;
+    }
+
+    this.animPlaying = true;
+    this.resumeAnimOnModelLoad = true;
+    this.simPaused = false;
+    this.lastTickMs = performance.now();
+    this.mixer.update(0);
+    this.currentVrm.update(0);
+    this.savedAnimTimeSec = this.getCurrentClipTime();
+    this.renderer.render(this.scene, this.camera);
+    this.emitAnimationState();
+    return this.getAnimationState();
+  }
+
+  public pauseAnimation(): AnimationState {
+    this.savedAnimTimeSec = this.getCurrentClipTime();
+    this.animPlaying = false;
+    this.resumeAnimOnModelLoad = false;
+    this.emitAnimationState();
+    return this.getAnimationState();
+  }
+
+  /**
+   * Deselect active animation (and optionally all layers) to return the avatar to its rest pose
+   * WITHOUT removing any loaded animation clips.
+   */
+  public stopAnimation(clearLayers = true): AnimationState {
+    this.compatibilityMessage = null;
+    this.savedAnimTimeSec = 0;
+
+    if (!this.currentVrm || !this.mixer) {
+      this.activeClipId = null;
+      this.activeAction = null;
+      this.animPlaying = false;
+      this.resumeAnimOnModelLoad = false;
+      if (clearLayers) {
+        this.layers.clear();
+        this.layerConfigs.clear();
+      }
+      this.emitAnimationState();
+      return this.getAnimationState();
+    }
+
+    if (clearLayers) {
+      this.mixer.stopAllAction();
+      this.layers.clear();
+      this.layerConfigs.clear();
+      this.activeClipId = null;
+      this.activeAction = null;
+      this.animPlaying = false;
+      this.resumeAnimOnModelLoad = false;
+      this.resetVrmPoseAndExpressions();
+    } else {
+      this.stopNonLayerActions(null);
+      this.activeClipId = null;
+      this.activeAction = null;
+      if (this.layers.size === 0) {
+        this.animPlaying = false;
+        this.resumeAnimOnModelLoad = false;
+      }
+      this.reevaluateActiveAnimations();
+    }
+
+    this.renderer.render(this.scene, this.camera);
+    this.emitAnimationState();
+    return this.getAnimationState();
+  }
+
+  public scrubAnimation(timeSec: number, clipId?: string): AnimationState {
+    if (!this.currentVrm || !this.mixer) {
+      throw new Error('NO_MODEL_LOADED');
+    }
+    const record = this.resolveClipRecord(clipId);
+    if (!record.clip) {
+      const msg =
+        record.info.warnings[0] ||
+        `Animation "${record.info.name}" does not fit "${this.currentModelInfo?.title ?? 'the active avatar'}". Returned to rest pose.`;
+      return this.fallbackToRestPoseWithMessage(msg);
+    }
+
+    this.compatibilityMessage = null;
+
+    if (this.activeClipId !== record.id || !this.activeAction) {
+      const existingLayer = this.layers.get(record.id);
+      if (existingLayer) {
+        existingLayer.action.stop();
+        this.layers.delete(record.id);
+      }
+      this.layerConfigs.delete(record.id);
+      this.stopNonLayerActions();
+      this.resetVrmPoseAndExpressions();
+      const action = this.mixer.clipAction(record.clip);
+      action.stop();
+      this.configureActionLoop(action);
+      action.stopFading().stopWarping().reset();
+      action.enabled = true;
+      action.paused = false;
+      action.setEffectiveTimeScale(1);
+      action.setEffectiveWeight(1);
+      action.play();
+      this.activeClipId = record.id;
+      this.activeAction = action;
+    }
+
+    const duration = Math.max(record.info.duration, 0.001);
+    const clamped = THREE.MathUtils.clamp(timeSec, 0, duration);
+
+    this.animPlaying = false;
+    this.resumeAnimOnModelLoad = false;
+    this.savedAnimTimeSec = clamped;
+    this.activeAction.stopFading().stopWarping();
+    this.activeAction.enabled = true;
+    this.activeAction.paused = false;
+    this.activeAction.setEffectiveWeight(1);
+    this.activeAction.play();
+    this.activeAction.time = clamped;
+
+    for (const layer of this.layers.values()) {
+      const lRec = this.clips.get(layer.clipId);
+      if (!lRec) continue;
+      const lDur = Math.max(lRec.info.duration, 0.001);
+      layer.action.enabled = true;
+      layer.action.paused = false;
+      layer.action.time = this.animLoop ? clamped % lDur : Math.min(clamped, lDur);
+    }
+
+    this.mixer.update(0);
+    this.currentVrm.update(0);
+    this.renderer.render(this.scene, this.camera);
+    this.emitAnimationState();
+    return this.getAnimationState();
+  }
+
+  public stepAnimation(frames: number, dt?: number): AnimationState {
+    if (!this.currentVrm || !this.mixer) {
+      throw new Error('NO_MODEL_LOADED');
+    }
+    const record = this.resolveClipRecord();
+    if (!record.clip) {
+      const msg =
+        record.info.warnings[0] ||
+        `Animation "${record.info.name}" does not fit "${this.currentModelInfo?.title ?? 'the active avatar'}". Returned to rest pose.`;
+      return this.fallbackToRestPoseWithMessage(msg);
+    }
+    if (!this.activeAction) {
+      this.scrubAnimation(0, record.id);
+    }
+
+    const stepDt = dt !== undefined ? THREE.MathUtils.clamp(dt, 0.001, 0.1) : this.fixedDt;
+    this.fixedDt = stepDt;
+    this.simPaused = true;
+    this.animPlaying = false;
+    this.resumeAnimOnModelLoad = false;
+
+    if (frames > 0) {
+      const count = Math.min(600, Math.round(frames));
+      this.activeAction!.enabled = true;
+      this.activeAction!.paused = false;
+      this.activeAction!.play();
+      for (const layer of this.layers.values()) {
+        layer.action.enabled = true;
+        layer.action.paused = false;
+      }
+
+      this.avatarRoot.updateMatrixWorld(true);
+      for (let i = 0; i < count; i++) {
+        this.mixer.update(stepDt * this.animSpeed);
+        this.currentVrm.update(stepDt);
+        this.frameCount += 1;
+        this.simTimeSec += stepDt;
+      }
+      this.savedAnimTimeSec = this.getCurrentClipTime();
+      this.controls.update();
+      this.renderer.render(this.scene, this.camera);
+      this.emitAnimationState();
+      return this.getAnimationState();
+    }
+
+    // Step backward deterministically by scrubbing
+    const deltaSec = frames * stepDt * this.animSpeed;
+    const nextTime = Math.max(0, this.getCurrentClipTime() + deltaSec);
+    return this.scrubAnimation(nextTime, record.id);
+  }
+
+  public configureAnimation(options: { speed?: number; loop?: boolean }): AnimationState {
+    if (options.speed !== undefined) {
+      this.animSpeed = THREE.MathUtils.clamp(options.speed, 0.1, 4);
+    }
+    if (options.loop !== undefined) {
+      this.animLoop = options.loop;
+      if (this.activeAction) {
+        this.configureActionLoop(this.activeAction);
+      }
+      for (const layer of this.layers.values()) {
+        this.configureActionLoop(layer.action);
+      }
+    }
+    this.emitAnimationState();
+    return this.getAnimationState();
+  }
+
+  public crossfadeAnimation(clipId: string, durationSec = 0.35): AnimationState {
+    if (!this.currentVrm || !this.mixer) {
+      throw new Error('NO_MODEL_LOADED');
+    }
+    const targetRecord = this.clips.get(clipId);
+    if (!targetRecord) {
+      throw new Error('NO_ANIMATION_LOADED');
+    }
+    if (!targetRecord.clip) {
+      const msg =
+        targetRecord.info.warnings[0] ||
+        `Animation "${targetRecord.info.name}" does not fit "${this.currentModelInfo?.title ?? 'the active avatar'}". Returned to rest pose.`;
+      return this.fallbackToRestPoseWithMessage(msg);
+    }
+
+    if (clipId === this.activeClipId && this.activeAction) {
+      return this.playAnimation(clipId, false);
+    }
+
+    this.compatibilityMessage = null;
+
+    const existingLayer = this.layers.get(clipId);
+    if (existingLayer) {
+      existingLayer.action.stop();
+      this.layers.delete(clipId);
+    }
+    this.layerConfigs.delete(clipId);
+
+    this.stopNonLayerActions(this.activeAction);
+    const nextAction = this.mixer.clipAction(targetRecord.clip);
+    nextAction.stop();
+    this.configureActionLoop(nextAction);
+    nextAction.stopFading().stopWarping().reset();
+    nextAction.enabled = true;
+    nextAction.paused = false;
+    nextAction.setEffectiveTimeScale(1);
+    nextAction.setEffectiveWeight(1);
+    nextAction.play();
+
+    if (this.activeAction && this.activeAction !== nextAction) {
+      this.activeAction.stopFading().stopWarping();
+      this.activeAction.enabled = true;
+      this.activeAction.paused = false;
+      this.activeAction.setEffectiveWeight(1);
+      this.activeAction.crossFadeTo(nextAction, THREE.MathUtils.clamp(durationSec, 0.05, 5), false);
+    }
+
+    this.activeClipId = clipId;
+    this.activeAction = nextAction;
+    this.animPlaying = true;
+    this.resumeAnimOnModelLoad = true;
+    this.mixer.update(0);
+    this.currentVrm.update(0);
+    this.savedAnimTimeSec = this.getCurrentClipTime();
+    this.renderer.render(this.scene, this.camera);
+    this.emitAnimationState();
+    return this.getAnimationState();
+  }
+
+  public setAnimationLayer(
+    clipId: string | undefined,
+    options: { enabled: boolean; weight?: number; additive?: boolean },
+  ): AnimationState {
+    if (!options.enabled) {
+      let changed = false;
+      if (!clipId) {
+        if (this.layers.size > 0 || this.layerConfigs.size > 0) {
+          for (const entry of this.layers.values()) {
+            entry.action.stop();
+          }
+          this.layers.clear();
+          this.layerConfigs.clear();
+          changed = true;
+        }
+      } else {
+        if (!this.clips.has(clipId)) {
+          throw new Error('NO_ANIMATION_LOADED');
+        }
+        const existing = this.layers.get(clipId);
+        if (existing) {
+          existing.action.stop();
+          this.layers.delete(clipId);
+          changed = true;
+        }
+        if (this.layerConfigs.delete(clipId)) {
+          changed = true;
+        }
+      }
+      if (changed && this.currentVrm && this.mixer) {
+        if (!this.activeClipId && this.layers.size === 0) {
+          this.animPlaying = false;
+          this.resumeAnimOnModelLoad = false;
+        }
+        // Reset pose before re-evaluating remaining active tracks so bones/expressions
+        // driven solely by the disabled layer return cleanly to rest pose.
+        this.reevaluateActiveAnimations();
+        this.renderer.render(this.scene, this.camera);
+      }
+      this.emitAnimationState();
+      return this.getAnimationState();
+    }
+
+    if (!clipId) {
+      throw new Error('NO_ANIMATION_LOADED');
+    }
+    const record = this.clips.get(clipId);
+    if (!record) {
+      throw new Error('NO_ANIMATION_LOADED');
+    }
+
+    if (clipId === this.activeClipId) {
+      throw new Error(
+        'Cannot layer the currently active base clip on top of itself. Select another base clip or None first.',
+      );
+    }
+
+    const weight = THREE.MathUtils.clamp(options.weight ?? 1, 0, 1);
+    const additive = Boolean(options.additive);
+
+    if (!this.currentVrm || !this.mixer) {
+      throw new Error('NO_MODEL_LOADED');
+    }
+
+    if (!record.clip) {
+      this.layerConfigs.delete(clipId);
+      const msg =
+        record.info.warnings[0] ||
+        `Animation "${record.info.name}" does not fit "${this.currentModelInfo?.title ?? 'the active avatar'}".`;
+      this.compatibilityMessage = msg;
+      this.emitAnimationState();
+      throw new Error(msg);
+    }
+
+    const prev = this.layers.get(clipId);
+    if (prev && prev.additive !== additive) {
+      prev.action.stop();
+      this.layers.delete(clipId);
+    }
+
+    let sourceClip = record.clip;
+    if (additive) {
+      if (!record.additiveClip) {
+        const cloned = record.clip.clone();
+        cloned.name = `${record.clip.name}__additive`;
+        THREE.AnimationUtils.makeClipAdditive(cloned);
+        record.additiveClip = cloned;
+      }
+      sourceClip = record.additiveClip;
+    }
+
+    const action = this.mixer.clipAction(sourceClip);
+    action.blendMode = additive ? THREE.AdditiveAnimationBlendMode : THREE.NormalAnimationBlendMode;
+    this.configureActionLoop(action);
+    action.enabled = true;
+    action.paused = false;
+    action.setEffectiveTimeScale(1);
+    action.setEffectiveWeight(weight);
+    action.play();
+
+    this.layerConfigs.set(clipId, { clipId, weight, additive });
+    this.layers.set(clipId, {
+      clipId,
+      action,
+      weight,
+      additive,
+    });
+
+    // If base was rest pose, start ticking layers so the layered animation is immediately live
+    if (!this.activeClipId) {
+      this.animPlaying = true;
+      this.resumeAnimOnModelLoad = true;
+      this.simPaused = false;
+      this.lastTickMs = performance.now();
+    }
+
+    this.mixer.update(0);
+    this.currentVrm.update(0);
+    this.renderer.render(this.scene, this.camera);
+    this.emitAnimationState();
+    return this.getAnimationState();
+  }
+
+  public setTransformMode(mode: TransformMode): void {
+    this.transformMode = mode;
+    this.syncGizmoAttachment();
+  }
+
+  private syncGizmoAttachment(): void {
+    if (!this.currentVrm || this.transformMode === 'view') {
+      this.transformControls.detach();
+      this.transformHelper.visible = false;
+      return;
+    }
+    this.transformControls.setMode(this.transformMode);
+    this.transformControls.attach(this.avatarRoot);
+    this.transformHelper.visible = true;
+  }
+
+  public setAvatarTransform(next: AvatarTransform): AvatarTransform {
+    this.avatarRoot.position.set(next.position.x, next.position.y, next.position.z);
+    this.avatarRoot.rotation.set(
+      THREE.MathUtils.degToRad(next.rotationDeg.x),
+      THREE.MathUtils.degToRad(next.rotationDeg.y),
+      THREE.MathUtils.degToRad(next.rotationDeg.z),
+    );
+    const clampedScale = THREE.MathUtils.clamp(next.scale, 0.1, 5);
+    this.avatarRoot.scale.setScalar(clampedScale);
+    this.avatarRoot.updateMatrixWorld(true);
+    this.lookController.syncLookAtTargetPosition();
+    if (this.currentVrm) {
+      this.currentVrm.update(0);
+    }
+    this.renderer.render(this.scene, this.camera);
+    const current = this.getAvatarTransform();
+    this.callbacks.onTransformChange?.(current);
+    return current;
+  }
+
+  public getAvatarTransform(): AvatarTransform {
+    return {
+      position: {
+        x: Number(this.avatarRoot.position.x.toFixed(4)),
+        y: Number(this.avatarRoot.position.y.toFixed(4)),
+        z: Number(this.avatarRoot.position.z.toFixed(4)),
+      },
+      rotationDeg: {
+        x: Number(THREE.MathUtils.radToDeg(this.avatarRoot.rotation.x).toFixed(2)),
+        y: Number(THREE.MathUtils.radToDeg(this.avatarRoot.rotation.y).toFixed(2)),
+        z: Number(THREE.MathUtils.radToDeg(this.avatarRoot.rotation.z).toFixed(2)),
+      },
+      scale: Number(this.avatarRoot.scale.x.toFixed(4)),
+    };
+  }
+
+  public resetAvatarTransform(): AvatarTransform {
+    return this.setAvatarTransform({
+      position: { ...DEFAULT_AVATAR_TRANSFORM.position },
+      rotationDeg: { ...DEFAULT_AVATAR_TRANSFORM.rotationDeg },
+      scale: DEFAULT_AVATAR_TRANSFORM.scale,
+    });
+  }
+
+  private emitAvatarTransform(): void {
+    this.callbacks.onTransformChange?.(this.getAvatarTransform());
+  }
+
+  public getLoadedModelInfo(): LoadedModelInfo | null {
+    return this.currentModelInfo ? { ...this.currentModelInfo } : null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phase 4: Live Look Parameters (Expressions, Spring Bones, Look-At, Materials, Lighting)
+  // ---------------------------------------------------------------------------
+
+  private emitLookState(): void {
+    this.callbacks.onLookChange?.(this.lookController.getState());
+  }
+
+  public getLookState(section?: LookParameterSection): LookState {
+    return this.lookController.getState(section);
+  }
+
+  public setLookParameters(
+    values: Record<string, number | boolean>,
+  ): { ok: true; state: LookState; updated: string[] } | { ok: false; error: ParameterApplyError } {
+    const res = this.lookController.setParameters(values);
+    if (!res.ok) return res;
+    if (this.currentVrm) {
+      this.lookController.syncLookAtTargetPosition();
+      this.currentVrm.update(0);
+    }
+    this.backdropForceSample = true;
+    this.renderer.render(this.scene, this.camera);
+    const state = this.lookController.getState();
+    this.callbacks.onLookChange?.(state);
+    return { ok: true, state, updated: res.updated };
+  }
+
+  public applyLookPreset(
+    values: Record<string, number | boolean>,
+  ): { applied: string[]; skipped: string[]; state: LookState } {
+    const { applied, skipped } = this.lookController.applyPresetValues(values);
+    if (this.currentVrm) {
+      this.lookController.syncLookAtTargetPosition();
+      this.currentVrm.update(0);
+    }
+    this.backdropForceSample = true;
+    this.renderer.render(this.scene, this.camera);
+    const state = this.lookController.getState();
+    this.callbacks.onLookChange?.(state);
+    return { applied, skipped, state };
+  }
+
+  public resetLookParameters(options?: {
+    section?: LookParameterSection;
+    ids?: string[];
+  }): { ok: true; state: LookState; resetIds: string[] } | { ok: false; error: ParameterApplyError } {
+    const res = this.lookController.resetParameters(options);
+    if (!res.ok) return res;
+    if (this.currentVrm) {
+      this.lookController.syncLookAtTargetPosition();
+      this.currentVrm.update(0);
+    }
+    this.backdropForceSample = true;
+    this.renderer.render(this.scene, this.camera);
+    const state = this.lookController.getState();
+    this.callbacks.onLookChange?.(state);
+    return { ok: true, state, resetIds: res.resetIds };
+  }
+
+  public captureLookValues(onlyChanged = false): Record<string, number | boolean> {
+    return this.lookController.captureValues(onlyChanged);
+  }
+
+  public getViewportSize(): ViewportSize {
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    return {
+      width,
+      height,
+      dpr: this.currentDpr,
+    };
+  }
+
+  public getCameraState(): CameraState {
+    const distance = this.camera.position.distanceTo(this.controls.target);
+    return {
+      position: {
+        x: Number(this.camera.position.x.toFixed(4)),
+        y: Number(this.camera.position.y.toFixed(4)),
+        z: Number(this.camera.position.z.toFixed(4)),
+      },
+      target: {
+        x: Number(this.controls.target.x.toFixed(4)),
+        y: Number(this.controls.target.y.toFixed(4)),
+        z: Number(this.controls.target.z.toFixed(4)),
+      },
+      fov: Number(this.camera.fov.toFixed(2)),
+      distance: Number(distance.toFixed(4)),
+      aspect: Number(this.camera.aspect.toFixed(4)),
+      near: this.camera.near,
+      far: this.camera.far,
+    };
+  }
+
+  public setCamera(options: {
+    position?: Vec3;
+    target?: Vec3;
+    fov?: number;
+    instant?: boolean;
+  }): CameraState {
+    if (options.fov !== undefined) {
+      this.camera.fov = THREE.MathUtils.clamp(options.fov, 10, 120);
+      this.camera.updateProjectionMatrix();
+    }
+
+    _goalPos.copy(this.camera.position);
+    _goalTarget.copy(this.controls.target);
+
+    if (options.position) {
+      _goalPos.set(options.position.x, options.position.y, options.position.z);
+    }
+    if (options.target) {
+      _goalTarget.set(options.target.x, options.target.y, options.target.z);
+    }
+
+    const instant = options.instant !== false;
+    this.startCameraTransition(instant);
+    if (instant || this.isSoftwareGl) {
+      this.renderer.render(this.scene, this.camera);
+    }
+    return this.getCameraState();
+  }
+
+  public orbitCamera(deltaAzimuthDeg: number, deltaPolarDeg: number): CameraState {
+    this.transitionActive = false;
+    _offset.copy(this.camera.position).sub(this.controls.target);
+    if (_offset.lengthSq() < 1e-6) {
+      _offset.set(0, 0, 1);
+    }
+    _spherical.setFromVector3(_offset);
+    _spherical.theta += THREE.MathUtils.degToRad(deltaAzimuthDeg);
+    _spherical.phi = THREE.MathUtils.clamp(
+      _spherical.phi + THREE.MathUtils.degToRad(deltaPolarDeg),
+      0.05,
+      Math.PI * 0.94,
+    );
+    _offset.setFromSpherical(_spherical);
+    this.camera.position.copy(this.controls.target).add(_offset);
+    this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+    return this.getCameraState();
+  }
+
+  public zoomCamera(options: { factor?: number; deltaDistance?: number }): CameraState {
+    this.transitionActive = false;
+    _offset.copy(this.camera.position).sub(this.controls.target);
+    const currentDist = Math.max(_offset.length(), 0.01);
+    if (_offset.lengthSq() < 1e-6) {
+      _offset.set(0, 0, 1);
+    } else {
+      _offset.normalize();
+    }
+
+    let nextDist = currentDist;
+    if (options.factor !== undefined) {
+      nextDist = currentDist * options.factor;
+    } else if (options.deltaDistance !== undefined) {
+      nextDist = currentDist + options.deltaDistance;
+    }
+
+    nextDist = THREE.MathUtils.clamp(nextDist, this.controls.minDistance, this.controls.maxDistance);
+    this.camera.position.copy(this.controls.target).addScaledVector(_offset, nextDist);
+    this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+    return this.getCameraState();
+  }
+
+  public panCamera(deltaX: number, deltaY: number): CameraState {
+    this.transitionActive = false;
+    this.camera.updateMatrixWorld(true);
+    _panRight.setFromMatrixColumn(this.camera.matrixWorld, 0).normalize();
+    _panUp.setFromMatrixColumn(this.camera.matrixWorld, 1).normalize();
+
+    _offset.set(0, 0, 0).addScaledVector(_panRight, deltaX).addScaledVector(_panUp, deltaY);
+    this.camera.position.add(_offset);
+    this.controls.target.add(_offset);
+    this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+    return this.getCameraState();
+  }
+
+  public getTimeState(): TimeState {
+    return {
+      paused: this.simPaused,
+      fixedDt: Number(this.fixedDt.toFixed(6)),
+      frameCount: this.frameCount,
+      simTimeSec: Number(this.simTimeSec.toFixed(4)),
+      springBoneCount: this.currentVrm?.springBoneManager?.joints.size ?? 0,
+    };
+  }
+
+  public pauseSimulation(): TimeState {
+    this.simPaused = true;
+    this.renderer.render(this.scene, this.camera);
+    return this.getTimeState();
+  }
+
+  public resumeSimulation(): TimeState {
+    this.simPaused = false;
+    this.lastTickMs = performance.now();
+    return this.getTimeState();
+  }
+
+  public stepFrames(frames: number, dt?: number): TimeState {
+    const count = Math.max(1, Math.min(600, Math.round(frames)));
+    const stepDt = dt !== undefined ? THREE.MathUtils.clamp(dt, 0.001, 0.1) : this.fixedDt;
+    this.fixedDt = stepDt;
+    this.simPaused = true;
+
+    if (this.transitionActive) {
+      this.camera.position.copy(_goalPos);
+      this.controls.target.copy(_goalTarget);
+      this.transitionActive = false;
+    }
+
+    this.avatarRoot.updateMatrixWorld(true);
+    for (let i = 0; i < count; i++) {
+      if (this.mixer && this.animPlaying) {
+        this.mixer.update(stepDt * this.animSpeed);
+      } else {
+        this.lookController.applyManualExpressionsToVrm();
+      }
+      if (this.currentVrm) {
+        this.lookController.syncLookAtTargetPosition();
+        this.currentVrm.update(stepDt);
+      }
+      this.frameCount += 1;
+      this.simTimeSec += stepDt;
+    }
+
+    this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+    if (this.clips.size > 0) {
+      this.emitAnimationState();
+    }
+    return this.getTimeState();
+  }
+
+  public setReferenceMediaSourceProvider(
+    provider: (() => ReferenceCompositeSource | null) | null,
+  ): void {
+    this.referenceSourceProvider = provider;
+  }
+
+  public captureScreenshot(options?: {
+    maxWidth?: number;
+    format?: 'jpeg' | 'png' | 'webp';
+    quality?: number;
+    includeReference?: boolean;
+  }): ScreenshotResult {
+    const maxWidth = THREE.MathUtils.clamp(Math.round(options?.maxWidth ?? 1024), 128, 2048);
+    const format = options?.format ?? 'jpeg';
+    const quality = THREE.MathUtils.clamp(options?.quality ?? 0.85, 0.1, 1);
+    const includeReference = options?.includeReference !== false;
+    const mimeType: ScreenshotResult['mimeType'] =
+      format === 'png' ? 'image/png' : format === 'webp' ? 'image/webp' : 'image/jpeg';
+
+    if (this.transitionActive) {
+      this.camera.position.copy(_goalPos);
+      this.controls.target.copy(_goalTarget);
+      this.transitionActive = false;
+    }
+
+    // Synchronous render in the same tick right before reading the WebGL drawing buffer
+    this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+
+    const sourceCanvas = this.renderer.domElement;
+    const srcW = Math.max(sourceCanvas.width, 1);
+    const srcH = Math.max(sourceCanvas.height, 1);
+
+    // Check if an active, ready reference media frame should be composited
+    const refSource = includeReference ? this.referenceSourceProvider?.() ?? null : null;
+    const refReady = (() => {
+      if (!refSource || !refSource.state.visible) return false;
+      const el = refSource.element;
+      if (el instanceof HTMLVideoElement) {
+        return el.readyState >= 2 && el.videoWidth > 0 && el.videoHeight > 0;
+      }
+      return el.complete && el.naturalWidth > 0 && el.naturalHeight > 0;
+    })();
+
+    let targetW = srcW;
+    let targetH = srcH;
+    let dataUrl: string | null = null;
+
+    if (refReady && refSource) {
+      try {
+        const el = refSource.element;
+        const refW = el instanceof HTMLVideoElement ? el.videoWidth : el.naturalWidth;
+        const refH = el instanceof HTMLVideoElement ? el.videoHeight : el.naturalHeight;
+        const {
+          mode,
+          opacity,
+          pipCorner,
+          pipScale,
+          pipHeightRatio,
+          pipX,
+          pipY,
+          pipOpacity,
+          zoom,
+          panX,
+          panY,
+          mirror,
+        } = refSource.state;
+        const bgColor = this.currentTheme === 'dark' ? '#242729' : '#ebece9';
+        const borderColor = this.currentTheme === 'dark' ? '#3d4246' : '#c8ccc8';
+
+        const drawMedia = (
+          ctx: CanvasRenderingContext2D,
+          dx: number,
+          dy: number,
+          dw: number,
+          dh: number,
+          alpha = 1,
+          applyZoomPan = false,
+        ) => {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(dx, dy, dw, dh);
+          ctx.clip();
+          ctx.globalAlpha = Math.max(0.05, Math.min(1, alpha));
+          const z = applyZoomPan ? Math.max(1, Math.min(4, zoom || 1)) : 1;
+          const drawW = dw * z;
+          const drawH = dh * z;
+          const maxShiftX = Math.max(0, (drawW - dw) * 0.5);
+          const maxShiftY = Math.max(0, (drawH - dh) * 0.5);
+          const shiftX = applyZoomPan ? Math.max(-1, Math.min(1, panX || 0)) * maxShiftX : 0;
+          const shiftY = applyZoomPan ? Math.max(-1, Math.min(1, panY || 0)) * maxShiftY : 0;
+          const cx = dx + dw * 0.5 + shiftX;
+          const cy = dy + dh * 0.5 + shiftY;
+          ctx.translate(cx, cy);
+          if (mirror) {
+            ctx.scale(-1, 1);
+          }
+          ctx.drawImage(el, 0, 0, refW, refH, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
+          ctx.restore();
+        };
+
+        const outCanvas = document.createElement('canvas');
+        if (mode === 'split') {
+          // Side-by-side composite: Reference on left, 3D Viewport on right
+          const splitH = Math.max(240, Math.min(srcH, Math.round((maxWidth * 0.5 * srcH) / srcW)));
+          const rightW = Math.max(128, Math.round((srcW * splitH) / srcH));
+          const leftW = Math.max(
+            128,
+            Math.min(rightW, Math.round((refW * splitH) / Math.max(1, refH))),
+          );
+          const totalW = leftW + rightW + 2;
+          const scaleDown = totalW > maxWidth ? maxWidth / totalW : 1;
+          targetW = Math.max(128, Math.round(totalW * scaleDown));
+          targetH = Math.max(128, Math.round(splitH * scaleDown));
+          const scaledLeftW = Math.max(64, Math.round(leftW * scaleDown));
+          const scaledRightW = Math.max(64, targetW - scaledLeftW - 2);
+
+          outCanvas.width = targetW;
+          outCanvas.height = targetH;
+          const ctx = outCanvas.getContext('2d');
+          if (ctx) {
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.fillStyle = bgColor;
+            ctx.fillRect(0, 0, targetW, targetH);
+
+            // Fit reference cleanly inside left pane (object-contain)
+            const fitScale = Math.min(scaledLeftW / refW, targetH / refH);
+            const dw = refW * fitScale;
+            const dh = refH * fitScale;
+            const dx = (scaledLeftW - dw) * 0.5;
+            const dy = (targetH - dh) * 0.5;
+            drawMedia(ctx, dx, dy, dw, dh, 1, true);
+
+            // Hairline divider
+            ctx.fillStyle = borderColor;
+            ctx.fillRect(scaledLeftW, 0, 2, targetH);
+
+            // Draw 3D viewport on right pane
+            ctx.drawImage(sourceCanvas, 0, 0, srcW, srcH, scaledLeftW + 2, 0, scaledRightW, targetH);
+            dataUrl = outCanvas.toDataURL(mimeType, quality);
+          }
+        } else {
+          if (srcW > maxWidth) {
+            targetW = maxWidth;
+            targetH = Math.max(1, Math.round((srcH * targetW) / srcW));
+          }
+          outCanvas.width = targetW;
+          outCanvas.height = targetH;
+          const ctx = outCanvas.getContext('2d');
+          if (ctx) {
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(sourceCanvas, 0, 0, targetW, targetH);
+
+            if (mode === 'ghost') {
+              const fitScale = Math.min((targetW * 0.92) / refW, (targetH * 0.92) / refH);
+              const dw = refW * fitScale;
+              const dh = refH * fitScale;
+              drawMedia(ctx, (targetW - dw) * 0.5, (targetH - dh) * 0.5, dw, dh, opacity, true);
+            } else {
+              // Real floating PiP window respecting dragged position, resized width/height, opacity, and zoom/pan
+              const boxW = Math.max(80, Math.round(targetW * Math.max(0.16, Math.min(0.85, pipScale))));
+              let boxH: number;
+              if (typeof pipHeightRatio === 'number' && Number.isFinite(pipHeightRatio)) {
+                boxH = Math.max(
+                  60,
+                  Math.round(targetH * Math.max(0.16, Math.min(0.85, pipHeightRatio))),
+                );
+              } else {
+                const naturalAspect = refW / Math.max(1, refH);
+                boxH = Math.max(
+                  60,
+                  Math.min(Math.round(targetH * 0.8), Math.round(boxW / Math.max(0.25, naturalAspect))),
+                );
+              }
+              const pad = Math.max(8, Math.round(targetW * 0.014));
+              const freeX = Math.max(0, targetW - boxW - pad * 2);
+              const freeY = Math.max(0, targetH - boxH - pad * 2);
+              const dx =
+                typeof pipX === 'number' && Number.isFinite(pipX)
+                  ? pad + Math.round(Math.max(0, Math.min(1, pipX)) * freeX)
+                  : pipCorner === 'top-right' || pipCorner === 'bottom-right'
+                    ? targetW - boxW - pad
+                    : pad;
+              const dy =
+                typeof pipY === 'number' && Number.isFinite(pipY)
+                  ? pad + Math.round(Math.max(0, Math.min(1, pipY)) * freeY)
+                  : pipCorner === 'bottom-left' || pipCorner === 'bottom-right'
+                    ? targetH - boxH - pad
+                    : pad;
+
+              const fitScale = Math.min(boxW / refW, boxH / refH);
+              const dw = refW * fitScale;
+              const dh = refH * fitScale;
+              const alpha = Math.max(0.2, Math.min(1, pipOpacity ?? 1));
+
+              ctx.save();
+              ctx.globalAlpha = alpha;
+              ctx.fillStyle = bgColor;
+              ctx.fillRect(dx - 1, dy - 1, boxW + 2, boxH + 2);
+              ctx.restore();
+
+              drawMedia(ctx, dx + (boxW - dw) * 0.5, dy + (boxH - dh) * 0.5, dw, dh, alpha, true);
+
+              ctx.save();
+              ctx.globalAlpha = Math.max(0.45, alpha);
+              ctx.strokeStyle = borderColor;
+              ctx.lineWidth = 1;
+              ctx.strokeRect(dx - 0.5, dy - 0.5, boxW + 1, boxH + 1);
+              ctx.restore();
+            }
+            dataUrl = outCanvas.toDataURL(mimeType, quality);
+          }
+        }
+      } catch {
+        // Fallback to clean 3D canvas if cross-origin media taints the 2D canvas
+        dataUrl = null;
+      }
+    }
+
+    if (!dataUrl) {
+      targetW = srcW;
+      targetH = srcH;
+      if (srcW > maxWidth) {
+        targetW = maxWidth;
+        targetH = Math.max(1, Math.round((srcH * targetW) / srcW));
+        const outCanvas = document.createElement('canvas');
+        outCanvas.width = targetW;
+        outCanvas.height = targetH;
+        const ctx = outCanvas.getContext('2d');
+        if (ctx) {
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(sourceCanvas, 0, 0, targetW, targetH);
+          dataUrl = outCanvas.toDataURL(mimeType, quality);
+        } else {
+          targetW = srcW;
+          targetH = srcH;
+          dataUrl = sourceCanvas.toDataURL(mimeType, quality);
+        }
+      } else {
+        dataUrl = sourceCanvas.toDataURL(mimeType, quality);
+      }
+    }
+
+    const commaIndex = dataUrl.indexOf(',');
+    const base64 = commaIndex >= 0 ? dataUrl.slice(commaIndex + 1) : dataUrl;
+    const byteLength = Math.floor((base64.length * 3) / 4);
+
+    return {
+      mimeType,
+      base64,
+      width: targetW,
+      height: targetH,
+      byteLength,
+    };
+  }
+
+  private computeFramingDistance(height: number, width: number, padding = 1.28): number {
+    const vFov = THREE.MathUtils.degToRad(this.camera.fov);
+    const hFov = 2 * Math.atan(Math.tan(vFov / 2) * this.camera.aspect);
+    const distV = (height * padding) / (2 * Math.tan(vFov / 2));
+    const distH = (width * padding) / (2 * Math.tan(Math.max(hFov, 0.2) / 2));
+    return Math.max(distV, distH, 0.65);
+  }
+
+  public frameAvatar(instant = false): CameraState {
+    return this.setCameraPreset('front', instant);
+  }
+
+  public setCameraPreset(preset: CameraPreset, instant = false): CameraState {
+    if (!this.currentVrm) {
+      if (preset === 'front') {
+        _goalTarget.set(0, 0.85, 0);
+        _goalPos.set(0.85, 1.75, 3.25);
+      } else if (preset === 'side') {
+        _goalTarget.set(0, 0.85, 0);
+        _goalPos.set(3.25, 1.55, 0);
+      } else {
+        _goalTarget.set(0, 1.45, 0);
+        _goalPos.set(0, 1.5, 1.15);
+      }
+      this.startCameraTransition(instant);
+      return this.getCameraState();
+    }
+
+    this.avatarRoot.updateMatrixWorld(true);
+    _box.setFromObject(this.avatarRoot);
+    if (_box.isEmpty()) {
+      _center.set(0, 0.85, 0);
+      _size.set(0.6, 1.6, 0.5);
+    } else {
+      _box.getCenter(_center);
+      _box.getSize(_size);
+    }
+
+    // Center horizontally on the humanoid hips/root so asymmetric accessories
+    // (weapons, tails, booms) never push the avatar off-center.
+    const hipsNode = this.currentVrm.humanoid?.getNormalizedBoneNode('hips');
+    if (hipsNode) {
+      hipsNode.getWorldPosition(_headPos);
+      _center.x = _headPos.x;
+      _center.z = _headPos.z;
+    }
+
+    const bodyHeight = Math.max(_size.y, 0.6);
+    const bodyWidth = Math.min(Math.max(_size.x * 0.72, 0.55), bodyHeight * 0.95);
+    const bodyDepth = Math.min(Math.max(_size.z * 0.85, 0.45), bodyHeight * 0.85);
+
+    if (preset === 'face') {
+      const headNode = this.currentVrm.humanoid?.getNormalizedBoneNode('head');
+      if (headNode) {
+        headNode.getWorldPosition(_headPos);
+        _headPos.y += 0.06 * this.avatarRoot.scale.y;
+      } else {
+        _headPos.set(_center.x, _box.max.y - bodyHeight * 0.14, _center.z);
+      }
+      const faceSpan = Math.max(bodyHeight * 0.24, 0.34);
+      const dist = this.computeFramingDistance(faceSpan, faceSpan * 0.9, 1.32);
+      _goalTarget.copy(_headPos);
+      _goalPos.set(_headPos.x, _headPos.y + 0.02, _headPos.z + dist);
+    } else if (preset === 'side') {
+      const dist = this.computeFramingDistance(bodyHeight, bodyDepth, 1.24);
+      _goalTarget.set(_center.x, _box.min.y + bodyHeight * 0.52, _center.z);
+      _goalPos.set(_center.x + dist, _goalTarget.y + bodyHeight * 0.14, _center.z);
+    } else {
+      const dist = this.computeFramingDistance(bodyHeight, bodyWidth, 1.24);
+      _goalTarget.set(_center.x, _box.min.y + bodyHeight * 0.52, _center.z);
+      _goalPos.set(_center.x, _goalTarget.y + bodyHeight * 0.14, _center.z + dist);
+    }
+
+    this.startCameraTransition(instant);
+    return this.getCameraState();
+  }
+
+  private startCameraTransition(instant = false): void {
+    if (instant || this.isSoftwareGl) {
+      this.camera.position.copy(_goalPos);
+      this.controls.target.copy(_goalTarget);
+      this.controls.update();
+      this.transitionActive = false;
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+    this.transitionActive = true;
+  }
+
+  private startLoop(): void {
+    this.stopLoop();
+    this.lastTickMs = performance.now();
+    this.fpsWindowStart = this.lastTickMs;
+    this.fpsFrames = 0;
+
+    const tick = () => {
+      if (this.disposed) return;
+
+      const now = performance.now();
+      const rawDtMs = Math.max(now - this.lastTickMs, 0.1);
+      this.lastTickMs = now;
+      const dt = Math.min(rawDtMs / 1000, 0.05);
+
+      if (this.transitionActive) {
+        const lambda = 11;
+        this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _goalPos.x, lambda, dt);
+        this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _goalPos.y, lambda, dt);
+        this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _goalPos.z, lambda, dt);
+
+        this.controls.target.x = THREE.MathUtils.damp(this.controls.target.x, _goalTarget.x, lambda, dt);
+        this.controls.target.y = THREE.MathUtils.damp(this.controls.target.y, _goalTarget.y, lambda, dt);
+        this.controls.target.z = THREE.MathUtils.damp(this.controls.target.z, _goalTarget.z, lambda, dt);
+
+        if (
+          this.camera.position.distanceToSquared(_goalPos) < 0.0001 &&
+          this.controls.target.distanceToSquared(_goalTarget) < 0.0001
+        ) {
+          this.camera.position.copy(_goalPos);
+          this.controls.target.copy(_goalTarget);
+          this.transitionActive = false;
+        }
+      }
+
+      this.controls.update();
+
+      if (!this.simPaused) {
+        if (this.mixer && this.animPlaying) {
+          this.mixer.update(dt * this.animSpeed);
+          if (!this.animLoop && this.activeAction && this.activeClipId) {
+            const rec = this.clips.get(this.activeClipId);
+            if (rec && this.activeAction.time >= rec.info.duration - 1e-4) {
+              this.animPlaying = false;
+              this.emitAnimationState();
+            }
+          }
+          if (now - this.lastAnimEmitMs >= 80) {
+            this.emitAnimationState();
+          }
+        } else {
+          this.lookController.applyManualExpressionsToVrm();
+        }
+        if (this.currentVrm) {
+          this.lookController.syncLookAtTargetPosition();
+          this.currentVrm.update(dt);
+        }
+        this.frameCount += 1;
+        this.simTimeSec += dt;
+      }
+
+      this.renderer.render(this.scene, this.camera);
+      this.sampleBackdropBehindSheet(now);
+
+      // Update FPS telemetry roughly 4 times per second without causing GC
+      this.emaFrameMs = this.emaFrameMs * 0.9 + rawDtMs * 0.1;
+      this.fpsFrames += 1;
+      const elapsedWindow = now - this.fpsWindowStart;
+      if (elapsedWindow >= 350) {
+        const fps = Math.round((this.fpsFrames * 1000) / elapsedWindow);
+        this.fpsFrames = 0;
+        this.fpsWindowStart = now;
+        this.callbacks.onPerfUpdate?.({
+          fps,
+          frameMs: Number(this.emaFrameMs.toFixed(1)),
+          dpr: this.currentDpr,
+          isSoftwareGl: this.isSoftwareGl,
+        });
+      }
+
+      if (this.isSoftwareGl) {
+        this.afterDraw(tick);
+      } else {
+        this.frameId = requestAnimationFrame(tick);
+      }
+    };
+
+    this.frameId = requestAnimationFrame(tick);
+  }
+
+  private afterDraw(cb: () => void): void {
+    const scheduleNext = () => {
+      if (this.disposed) return;
+      this.frameId = requestAnimationFrame(cb);
+    };
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (typeof gl.fenceSync !== 'function') {
+      this.frameId = window.setTimeout(scheduleNext, 80);
+      return;
+    }
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.disposed) {
+        if (sync) gl.deleteSync(sync);
+        return;
+      }
+      const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
+        this.frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = window.setTimeout(scheduleNext, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 5);
+  }
+
+  private stopLoop(): void {
+    cancelAnimationFrame(this.frameId);
+    window.clearTimeout(this.frameId);
+    this.frameId = 0;
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.stopLoop();
+
+    this.resizeObserver.disconnect();
+    window.removeEventListener('resize', this.boundResize);
+    window.removeEventListener('orientationchange', this.boundResize);
+    window.visualViewport?.removeEventListener('resize', this.boundResize);
+
+    const canvas = this.renderer.domElement;
+    canvas.removeEventListener('webglcontextlost', this.boundContextLost);
+    canvas.removeEventListener('webglcontextrestored', this.boundContextRestored);
+    canvas.removeEventListener('pointerdown', this.boundPointerDown);
+    canvas.removeEventListener('pointerup', this.boundPointerUp);
+    canvas.removeEventListener('pointercancel', this.boundPointerCancel);
+
+    this.backdropProbe = null;
+    this.backdropCanvas = null;
+    this.backdropCtx = null;
+
+    this.clearAllAnimations(false);
+    this.unloadModel(false);
+    this.transformControls.dispose();
+    this.controls.dispose();
+    this.grid.dispose();
+    this.shadowPlane.geometry.dispose();
+    this.shadowMat.dispose();
+    this.envTexture.dispose();
+    this.renderer.dispose();
+
+    if (canvas.parentElement === this.container) {
+      this.container.removeChild(canvas);
+    }
+  }
+}

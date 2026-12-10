@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#f7f8f6" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="VRM Bench" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <title>VRM Playground</title>
+    <meta
+      name="description"
+      content="An offline-first, mobile-friendly Three.js test bench and debugger for VRM 0.x and 1.0 avatars."
+    />
+    <meta property="og:title" content="VRM Playground" />
+    <meta
+      property="og:description"
+      content="An offline-first, mobile-friendly Three.js test bench and debugger for VRM 0.x and 1.0 avatars."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      try {
+        if (localStorage.getItem('vrm-playground.theme') === 'dark') {
+          document.documentElement.classList.add('dark');
+          var m = document.querySelector('meta[name="theme-color"]');
+          if (m) m.setAttribute('content', '#2c3033');
+        }
+      } catch (e) {}
+    </script>
+  </head>
+  <body class="bg-[#ebece9] text-[#1c1f1e] antialiased dark:bg-[#242729] dark:text-[#ecefeb]">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

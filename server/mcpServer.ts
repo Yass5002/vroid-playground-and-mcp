@@ -1,0 +1,1662 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+import {
+  CameraPresetSchema,
+  COMMAND_CONTRACT_VERSION,
+  errorResult,
+  ExternalPresetSchema,
+  LookParameterSectionSchema,
+  LookParameterValueSchema,
+  okResult,
+  PartialVec3Schema,
+  RetargetConfigPatchSchema,
+  Vec3Schema,
+  type CommandResult,
+} from '../src/core/commands';
+import { JsonTimelineSchema } from '../src/core/jsonTimeline';
+import type { ScreenshotResult } from '../src/core/types';
+import type { BridgeDispatchClient } from './bridge';
+import { writeLocalVrmaFile } from './security';
+
+function formatJsonToolResult(result: CommandResult) {
+  return {
+    content: [
+      {
+        type: 'text' as const,
+        text: JSON.stringify(result, null, 2),
+      },
+    ],
+    ...(result.ok ? {} : { isError: true }),
+  };
+}
+
+export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
+  const server = new McpServer({
+    name: 'vrm-playground',
+    version: COMMAND_CONTRACT_VERSION,
+  });
+
+  // ---------------------------------------------------------------------------
+  // SCENE tools
+  // ---------------------------------------------------------------------------
+
+  server.registerTool(
+    'scene_list_clients',
+    {
+      title: 'List Connected Viewports',
+      description:
+        'List paired VRM Playground browser pages currently connected (desktop or phone) so you can inspect active devices or target a specific clientId.',
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        const clients = await bridge.listClients();
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: JSON.stringify(
+                {
+                  ok: true,
+                  contractVersion: COMMAND_CONTRACT_VERSION,
+                  clientCount: clients.length,
+                  clients,
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
+      } catch (err) {
+        return formatJsonToolResult(
+          errorResult(
+            'scene_list_clients',
+            'BRIDGE_UNAVAILABLE',
+            err instanceof Error ? err.message : 'Unable to reach VRM Playground bridge.',
+            { hint: 'Start VRM Playground with "npm run dev" and open the page in a browser.' },
+          ),
+        );
+      }
+    },
+  );
+
+  server.registerTool(
+    'scene_get_state',
+    {
+      title: 'Get Scene State',
+      description:
+        'Read the full structured state of the live VRM Playground viewport: active model info & debug metrics (triangles, bones, spring bones, materials, draw calls, texture memory), saved model library and storage sizes, avatar transform, camera state, deterministic simulation time, independent animation library/playback/layers, live Look parameters (expressions, spring bones, look-at, materials, lighting), saved presets, viewport size, theme, and loading/error status.',
+      inputSchema: {
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({ clientId }) => {
+      const result = await bridge.dispatch('scene.getState', {}, { clientId });
+      return formatJsonToolResult(result);
+    },
+  );
+
+  server.registerTool(
+    'scene_get_pose',
+    {
+      title: 'Inspect Spatial Pose Telemetry',
+      description:
+        'Measure the active avatar’s exact world-space pose at the current time, a requested scrub time, or a batch of timestamps (`timesSec[]`): derived face landmarks (mouth, eyes, chin, face forward/right/up vectors), left/right hand palm & fingertip positions, palm normals, palm-to-mouth distance/offset/angle, hand-to-body torso/hip clearance, foot-to-floor sole clearance, world-space bone positions (and optional rotations), and active expression weights.',
+      inputSchema: {
+        timeSec: z
+          .number()
+          .finite()
+          .min(0)
+          .max(3600)
+          .optional()
+          .describe('Optional clip scrub timestamp in seconds to jump to before measuring.'),
+        timesSec: z
+          .array(z.number().finite().min(0).max(3600))
+          .min(1)
+          .max(32)
+          .optional()
+          .describe('Optional batch of timestamps in seconds (up to 32) to sample in one call without losing playback state.'),
+        includeAllBones: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe('If true, includes all humanoid bones (including every finger joint); default false returns core limbs + wrists + fingertips.'),
+        includeRotations: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe('If true, includes normalized world-space Euler rotationDeg per bone.'),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({ timeSec, timesSec, includeAllBones, includeRotations, clientId }) => {
+      const result = await bridge.dispatch(
+        'scene.getPose',
+        {
+          ...(timeSec !== undefined ? { timeSec } : {}),
+          ...(timesSec !== undefined ? { timesSec } : {}),
+          includeAllBones,
+          includeRotations,
+        },
+        { clientId },
+      );
+      return formatJsonToolResult(result);
+    },
+  );
+
+  server.registerTool(
+    'scene_reset',
+    {
+      title: 'Reset Scene',
+      description: 'Reset the whole avatar transform to origin/identity and re-frame the camera cleanly.',
+      inputSchema: {
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({ clientId }) => {
+      const result = await bridge.dispatch('scene.reset', { instant: true }, { clientId });
+      return formatJsonToolResult(result);
+    },
+  );
+
+  // ---------------------------------------------------------------------------
+  // MODEL tools
+  // ---------------------------------------------------------------------------
+
+  server.registerTool(
+    'model_load',
+    {
+      title: 'Load VRM Model',
+      description:
+        'Load a VRM 0.x or 1.0 model into the live playground from a local .vrm file path ("file"), an http(s) URL ("url"), or the built-in cached sample ("sample"). Returns the loaded model info and updated scene state.',
+      inputSchema: {
+        source: z
+          .enum(['file', 'url', 'sample'])
+          .describe('Where to load the VRM model from: "file", "url", or "sample".'),
+        path: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Local filesystem path to a .vrm file (required when source is "file").'),
+        url: z
+          .string()
+          .url()
+          .optional()
+          .describe('HTTP(S) URL to a .vrm file (required when source is "url"; optional override for "sample").'),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({ source, path, url, clientId }) => {
+      if (source === 'file') {
+        if (!path || path.trim().length === 0) {
+          return formatJsonToolResult(
+            errorResult(
+              'model.load',
+              'VALIDATION_ERROR',
+              'Argument "path" is required when source is "file".',
+              { hint: 'Pass the local path to a .vrm file, e.g. { "source": "file", "path": "./avatar.vrm" }.' },
+            ),
+          );
+        }
+        const result = await bridge.loadLocalFile(path, { clientId });
+        return formatJsonToolResult(result);
+      }
+
+      if (source === 'url') {
+        if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) {
+          return formatJsonToolResult(
+            errorResult(
+              'model.load',
+              'VALIDATION_ERROR',
+              'A valid http:// or https:// "url" is required when source is "url".',
+            ),
+          );
+        }
+        const result = await bridge.dispatch(
+          'model.load',
+          { source: 'url', url },
+          { clientId, timeoutMs: 60_000 },
+        );
+        return formatJsonToolResult(result);
+      }
+
+      const result = await bridge.dispatch(
+        'model.load',
+        { source: 'sample', ...(url ? { url } : {}) },
+        { clientId, timeoutMs: 60_000 },
+      );
+      return formatJsonToolResult(result);
+    },
+  );
+
+  server.registerTool(
+    'model_unload',
+    {
+      title: 'Unload Active VRM Model',
+      description:
+        'Clear the active VRM avatar from the viewport while keeping it in the local model library and preserving all loaded animations. Use model_library with action="remove" to permanently delete a model.',
+      inputSchema: {
+        resetView: z.boolean().optional().default(true).describe('Whether to reset the camera to default framing.'),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({ resetView, clientId }) => {
+      const result = await bridge.dispatch('model.unload', { resetView }, { clientId });
+      return formatJsonToolResult(result);
+    },
+  );
+
+  server.registerTool(
+    'model_library',
+    {
+      title: 'Manage VRM Model Library',
+      description:
+        'List saved models in the local library ("list"), switch the active model while carrying over active animations ("select"), permanently remove a model from the library ("remove"), rename a model ("rename"), or clear offline library storage ("clear").',
+      inputSchema: {
+        action: z
+          .enum(['list', 'select', 'remove', 'rename', 'clear'])
+          .describe('Library operation: "list", "select", "remove", "rename", or "clear".'),
+        modelId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Target modelId (required for "select" and "rename"; optional for "remove").'),
+        name: z
+          .string()
+          .trim()
+          .min(1)
+          .max(160)
+          .optional()
+          .describe('New display name for the model (required for "rename").'),
+        all: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe('For action="remove", remove all models from the library.'),
+        target: z
+          .enum(['models', 'animations', 'presets', 'all'])
+          .optional()
+          .default('all')
+          .describe('For action="clear", choose what to clear: "models", "animations", "presets", or "all".'),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({ action, modelId, name, all, target, clientId }) => {
+      switch (action) {
+        case 'list':
+          return formatJsonToolResult(await bridge.dispatch('model.list', {}, { clientId }));
+        case 'select':
+          if (!modelId) {
+            return formatJsonToolResult(
+              errorResult('model.select', 'VALIDATION_ERROR', 'Argument "modelId" is required for select.'),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch('model.select', { modelId, instant: true }, { clientId, timeoutMs: 60_000 }),
+          );
+        case 'remove':
+          return formatJsonToolResult(
+            await bridge.dispatch('model.remove', { ...(modelId ? { modelId } : {}), all }, { clientId }),
+          );
+        case 'rename':
+          if (!modelId || !name) {
+            return formatJsonToolResult(
+              errorResult(
+                'model.rename',
+                'VALIDATION_ERROR',
+                'Both "modelId" and "name" are required for rename.',
+              ),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch('model.rename', { modelId, name }, { clientId }),
+          );
+        case 'clear':
+          return formatJsonToolResult(
+            await bridge.dispatch('library.clear', { target }, { clientId }),
+          );
+      }
+    },
+  );
+
+  server.registerTool(
+    'model_info',
+    {
+      title: 'Get VRM Model Information',
+      description:
+        'Read the embedded VRM metadata (title, version, authors, copyright, license, usage permissions, contact, references) and debug metrics (triangles, bones, spring bones, materials, draw calls, texture memory) for the active model or a specified saved modelId.',
+      inputSchema: {
+        modelId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Optional modelId from the library. Omit to inspect the currently open model.'),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({ modelId, clientId }) => {
+      const result = await bridge.dispatch(
+        'model.getInfo',
+        { ...(modelId ? { modelId } : {}) },
+        { clientId },
+      );
+      return formatJsonToolResult(result);
+    },
+  );
+
+  // ---------------------------------------------------------------------------
+  // LOOK PARAMETERS & PRESETS tools (Phase 4)
+  // ---------------------------------------------------------------------------
+
+  server.registerTool(
+    'look_parameters',
+    {
+      title: 'Inspect, Set & Reset Model Parameters',
+      description:
+        'Read every live adjustable parameter on the open VRM model and scene ("list": expressions, spring bone groups, look-at, materials, and lighting with exact ranges and default values), set one or several parameters at once ("set": validates names and bounds strictly), or reset specific parameters, an entire section, or all parameters back to original ("reset").',
+      inputSchema: {
+        action: z
+          .enum(['list', 'set', 'reset'])
+          .describe('Parameter action: "list", "set", or "reset".'),
+        section: LookParameterSectionSchema.optional().describe(
+          'Optional section filter for "list" or "reset": "expressions", "springBones", "lookAt", "materials", or "lighting".',
+        ),
+        values: z
+          .record(z.string().min(1), LookParameterValueSchema)
+          .optional()
+          .describe(
+            'For action="set", map of parameter ID -> numeric or boolean value (e.g. { "expression.happy": 0.7, "spring.hair.stiffness": 1.8 }).',
+          ),
+        ids: z
+          .array(z.string().min(1))
+          .optional()
+          .describe('For action="reset", optional list of specific parameter IDs to reset.'),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({ action, section, values, ids, clientId }) => {
+      switch (action) {
+        case 'list':
+          return formatJsonToolResult(
+            await bridge.dispatch('parameters.list', { ...(section ? { section } : {}) }, { clientId }),
+          );
+        case 'set':
+          if (!values || Object.keys(values).length === 0) {
+            return formatJsonToolResult(
+              errorResult(
+                'parameters.set',
+                'VALIDATION_ERROR',
+                'Argument "values" with at least one parameter key is required for action="set".',
+              ),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch('parameters.set', { values }, { clientId }),
+          );
+        case 'reset':
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'parameters.reset',
+              { ...(section ? { section } : {}), ...(ids && ids.length > 0 ? { ids } : {}) },
+              { clientId },
+            ),
+          );
+      }
+    },
+  );
+
+  server.registerTool(
+    'look_presets',
+    {
+      title: 'Manage Offline Look Presets',
+      description:
+        'List saved offline presets ("list"), save the current parameter tweaks as a model-independent preset ("save"), apply a saved preset or inline JSON preset with exact applied/skipped parameter reporting ("apply"), rename ("rename"), delete ("delete"), or import a JSON preset ("import").',
+      inputSchema: {
+        action: z
+          .enum(['list', 'save', 'apply', 'rename', 'delete', 'import'])
+          .describe('Preset action: "list", "save", "apply", "rename", "delete", or "import".'),
+        presetId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Saved preset ID (for "apply", "rename", "delete", or overwriting in "save").'),
+        name: z
+          .string()
+          .trim()
+          .min(1)
+          .max(160)
+          .optional()
+          .describe('Preset name (required for "save" and "rename").'),
+        onlyChanged: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe('For action="save", store only parameters that differ from defaults (default true; falls back to all if none changed).'),
+        preset: ExternalPresetSchema.optional().describe(
+          'JSON preset object { name, values } (for "import" or applying directly via "apply").',
+        ),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({ action, presetId, name, onlyChanged, preset, clientId }) => {
+      switch (action) {
+        case 'list':
+          return formatJsonToolResult(await bridge.dispatch('preset.list', {}, { clientId }));
+        case 'save':
+          if (!name) {
+            return formatJsonToolResult(
+              errorResult('preset.save', 'VALIDATION_ERROR', 'Argument "name" is required for save.'),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'preset.save',
+              { name, ...(presetId ? { presetId } : {}), onlyChanged },
+              { clientId },
+            ),
+          );
+        case 'apply':
+          if (!presetId && !preset) {
+            return formatJsonToolResult(
+              errorResult(
+                'preset.apply',
+                'VALIDATION_ERROR',
+                'Provide either "presetId" or an inline "preset" object for apply.',
+              ),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'preset.apply',
+              { ...(presetId ? { presetId } : {}), ...(preset ? { preset } : {}) },
+              { clientId },
+            ),
+          );
+        case 'rename':
+          if (!presetId || !name) {
+            return formatJsonToolResult(
+              errorResult(
+                'preset.rename',
+                'VALIDATION_ERROR',
+                'Both "presetId" and "name" are required for rename.',
+              ),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch('preset.rename', { presetId, name }, { clientId }),
+          );
+        case 'delete':
+          if (!presetId) {
+            return formatJsonToolResult(
+              errorResult('preset.delete', 'VALIDATION_ERROR', 'Argument "presetId" is required for delete.'),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch('preset.delete', { presetId }, { clientId }),
+          );
+        case 'import':
+          if (!preset) {
+            return formatJsonToolResult(
+              errorResult('preset.import', 'VALIDATION_ERROR', 'Argument "preset" is required for import.'),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch('preset.import', { preset }, { clientId }),
+          );
+      }
+    },
+  );
+
+  // ---------------------------------------------------------------------------
+  // CAMERA & AVATAR tools
+  // ---------------------------------------------------------------------------
+
+  server.registerTool(
+    'camera_control',
+    {
+      title: 'Control Camera',
+      description:
+        'Control the 3D viewport camera: jump to a preset ("front", "side", "face"), frame the avatar, set exact position/target/fov, or apply orbit (degrees), zoom (factor or deltaDistance), and screen-space pan (meters). Returns updated scene state.',
+      inputSchema: {
+        preset: CameraPresetSchema.optional().describe('Jump to a framing preset: "front", "side", or "face".'),
+        frame: z.boolean().optional().describe('Frame the loaded avatar from the front.'),
+        position: Vec3Schema.optional().describe('Exact camera world position {x, y, z}.'),
+        target: Vec3Schema.optional().describe('Exact camera look-at target {x, y, z}.'),
+        fov: z.number().finite().min(10).max(120).optional().describe('Vertical field of view in degrees (10..120).'),
+        orbit: z
+          .object({
+            deltaAzimuthDeg: z.number().finite().min(-360).max(360).optional().default(0),
+            deltaPolarDeg: z.number().finite().min(-179).max(179).optional().default(0),
+          })
+          .optional()
+          .describe('Orbit camera around target by azimuth/polar angle deltas in degrees.'),
+        zoom: z
+          .object({
+            factor: z.number().finite().min(0.1).max(10).optional(),
+            deltaDistance: z.number().finite().min(-50).max(50).optional(),
+          })
+          .optional()
+          .describe('Zoom camera by multiplicative factor (<1 closer, >1 farther) or deltaDistance in meters.'),
+        pan: z
+          .object({
+            deltaX: z.number().finite().min(-50).max(50).optional().default(0),
+            deltaY: z.number().finite().min(-50).max(50).optional().default(0),
+          })
+          .optional()
+          .describe('Pan camera and target in screen-space meters (deltaX right, deltaY up).'),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({ preset, frame, position, target, fov, orbit, zoom, pan, clientId }) => {
+      const hasAction =
+        Boolean(preset) ||
+        Boolean(frame) ||
+        position !== undefined ||
+        target !== undefined ||
+        fov !== undefined ||
+        orbit !== undefined ||
+        zoom !== undefined ||
+        pan !== undefined;
+
+      if (!hasAction) {
+        return formatJsonToolResult(
+          errorResult(
+            'camera.set',
+            'VALIDATION_ERROR',
+            'Provide at least one camera action: preset, frame, position/target/fov, orbit, zoom, or pan.',
+          ),
+        );
+      }
+
+      let lastResult: CommandResult | null = null;
+
+      if (frame) {
+        lastResult = await bridge.dispatch('camera.frame', { instant: true }, { clientId });
+        if (!lastResult.ok) return formatJsonToolResult(lastResult);
+      }
+
+      if (preset) {
+        lastResult = await bridge.dispatch('camera.preset', { preset, instant: true }, { clientId });
+        if (!lastResult.ok) return formatJsonToolResult(lastResult);
+      }
+
+      if (position !== undefined || target !== undefined || fov !== undefined) {
+        lastResult = await bridge.dispatch(
+          'camera.set',
+          {
+            ...(position ? { position } : {}),
+            ...(target ? { target } : {}),
+            ...(fov !== undefined ? { fov } : {}),
+            instant: true,
+          },
+          { clientId },
+        );
+        if (!lastResult.ok) return formatJsonToolResult(lastResult);
+      }
+
+      if (orbit) {
+        lastResult = await bridge.dispatch('camera.orbit', orbit, { clientId });
+        if (!lastResult.ok) return formatJsonToolResult(lastResult);
+      }
+
+      if (zoom) {
+        lastResult = await bridge.dispatch('camera.zoom', zoom, { clientId });
+        if (!lastResult.ok) return formatJsonToolResult(lastResult);
+      }
+
+      if (pan) {
+        lastResult = await bridge.dispatch('camera.pan', pan, { clientId });
+        if (!lastResult.ok) return formatJsonToolResult(lastResult);
+      }
+
+      return formatJsonToolResult(
+        lastResult ?? errorResult('camera.set', 'INTERNAL_ERROR', 'No camera command was executed.'),
+      );
+    },
+  );
+
+  server.registerTool(
+    'avatar_transform',
+    {
+      title: 'Transform Avatar',
+      description:
+        'Move, rotate (degrees), uniformly scale (0.1..5), or reset the whole VRM avatar root. Set relative=true to apply deltas on top of the current transform. Returns updated scene state.',
+      inputSchema: {
+        position: PartialVec3Schema.optional().describe('Target world position {x?, y?, z?} in meters.'),
+        rotationDeg: PartialVec3Schema.optional().describe('Target Euler rotation {x?, y?, z?} in degrees.'),
+        scale: z.number().finite().min(0.1).max(5).optional().describe('Uniform avatar scale (0.1..5).'),
+        relative: z.boolean().optional().default(false).describe('If true, adds position/rotation deltas and multiplies scale.'),
+        reset: z.boolean().optional().default(false).describe('If true, resets avatar transform to origin/identity.'),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({ position, rotationDeg, scale, relative, reset, clientId }) => {
+      if (
+        !reset &&
+        position === undefined &&
+        rotationDeg === undefined &&
+        scale === undefined
+      ) {
+        return formatJsonToolResult(
+          errorResult(
+            'avatar.transform',
+            'VALIDATION_ERROR',
+            'Provide at least one of position, rotationDeg, scale, or reset=true.',
+          ),
+        );
+      }
+
+      const result = await bridge.dispatch(
+        'avatar.transform',
+        {
+          ...(position ? { position } : {}),
+          ...(rotationDeg ? { rotationDeg } : {}),
+          ...(scale !== undefined ? { scale } : {}),
+          relative,
+          reset,
+        },
+        { clientId },
+      );
+      return formatJsonToolResult(result);
+    },
+  );
+
+  // ---------------------------------------------------------------------------
+  // ANIMATION tools (Phase 3)
+  // ---------------------------------------------------------------------------
+
+  server.registerTool(
+    'animation_load',
+    {
+      title: 'Load Animation',
+      description:
+        'Load an animation into the independent animation library (works with or without a loaded model; plays immediately only when a model is open, otherwise stays saved with None selected) from a local file ("file": .vrma, binary .fbx, .glb, .gltf, .json), an http(s) URL ("url"), or an inline JSON timeline object ("json"). Duplicate content is detected automatically.',
+      inputSchema: {
+        source: z
+          .enum(['file', 'url', 'json'])
+          .describe('Animation source: "file", "url", or "json".'),
+        path: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Local filesystem path to a .vrma, binary .fbx, .glb, .gltf, or .json animation (when source="file").'),
+        url: z
+          .string()
+          .url()
+          .optional()
+          .describe('HTTP(S) URL to an animation file (when source="url").'),
+        timeline: JsonTimelineSchema.optional().describe(
+          'Inline JSON timeline object (when source="json"). Uses VRM humanoid bone names and Euler angles in degrees.',
+        ),
+        autoPlay: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe('Activate and start playing the clip immediately (set false to preload for crossfade/layering).'),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({ source, path, url, timeline, autoPlay, clientId }) => {
+      if (source === 'file') {
+        if (!path || path.trim().length === 0) {
+          return formatJsonToolResult(
+            errorResult(
+              'animation.load',
+              'VALIDATION_ERROR',
+              'Argument "path" is required when source is "file".',
+              { hint: 'Pass the local path to a .vrma, binary .fbx, .glb, .gltf, or .json animation file.' },
+            ),
+          );
+        }
+        return formatJsonToolResult(
+          await bridge.loadLocalAnimationFile(path, { clientId, autoPlay }),
+        );
+      }
+
+      if (source === 'url') {
+        if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) {
+          return formatJsonToolResult(
+            errorResult(
+              'animation.load',
+              'VALIDATION_ERROR',
+              'A valid http:// or https:// "url" is required when source is "url".',
+            ),
+          );
+        }
+        return formatJsonToolResult(
+          await bridge.dispatch(
+            'animation.load',
+            { source: 'url', url, autoPlay },
+            { clientId, timeoutMs: 60_000 },
+          ),
+        );
+      }
+
+      if (!timeline) {
+        return formatJsonToolResult(
+          errorResult(
+            'animation.load',
+            'VALIDATION_ERROR',
+            'Argument "timeline" is required when source is "json".',
+          ),
+        );
+      }
+
+      return formatJsonToolResult(
+        await bridge.dispatch(
+          'animation.load',
+          { source: 'json', timeline, autoPlay },
+          { clientId, timeoutMs: 30_000 },
+        ),
+      );
+    },
+  );
+
+  server.registerTool(
+    'animation_unload',
+    {
+      title: 'Unload Animation',
+      description:
+        'Remove one loaded animation clip by clipId (or the active clip) or clear all loaded animation clips and reset the avatar pose.',
+      inputSchema: {
+        clipId: z.string().min(1).optional().describe('Optional clipId to remove.'),
+        all: z.boolean().optional().default(false).describe('If true, unloads all clips and resets pose.'),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({ clipId, all, clientId }) => {
+      const result = await bridge.dispatch(
+        'animation.unload',
+        { ...(clipId ? { clipId } : {}), all },
+        { clientId },
+      );
+      return formatJsonToolResult(result);
+    },
+  );
+
+  server.registerTool(
+    'animation_list',
+    {
+      title: 'List Animations',
+      description:
+        'List all animations stored in the independent animation library along with active selection, layers, compatibility status, and storage size — works even when no VRM model is open.',
+      inputSchema: {
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({ clientId }) => {
+      const result = await bridge.dispatch('animation.list', {}, { clientId });
+      return formatJsonToolResult(result);
+    },
+  );
+
+  server.registerTool(
+    'animation_analyze',
+    {
+      title: 'Analyze Animation Quality & Diagnostics',
+      description:
+        'Run fast pure-math diagnostics on any loaded animation (.vrma, .fbx, or .json): reports facing azimuth & backwards detection, foot sole float/sink ratios, linear vertical drift, foot skate score, isolated jitter spikes (bone, time, deg/frame), loop-seam gap, missing finger/expression coverage, concise issues, and a ready-to-apply `recommendedPatch` for Auto-Polish.',
+      inputSchema: {
+        clipId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Optional target clipId (defaults to the active clip).'),
+        evaluateRaw: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe('If true, analyzes the raw untouched source clip even if Polish settings are currently applied.'),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({ clipId, evaluateRaw, clientId }) => {
+      const result = await bridge.dispatch(
+        'animation.analyze',
+        { ...(clipId ? { clipId } : {}), evaluateRaw },
+        { clientId },
+      );
+      return formatJsonToolResult(result);
+    },
+  );
+
+  server.registerTool(
+    'animation_retarget',
+    {
+      title: 'Polish & Retarget Animation',
+      description:
+        'Inspect config & mapping ("get"), live-adjust non-destructive Motion Polish Studio & retarget settings ("set": bypassRaw, rootYawDeg, centerOriginXZ, inPlace, grounding { mode, removeDrift, footOffsetMm, antiSkate }, denoise { enabled, spikeThresholdDeg, smoothStrength, hipsSmoothStrength }, hands { leftPreset, rightPreset, strength, overrideExisting, windows; presets include relaxed/open/fist/point/peace/pinch/heart }, face { autoBlink, blinkIntervalSec, blinkDurationSec, expressions }, footPins [{ foot, mode: plant|airborne, startSec, endSec, lockXZ, floorYMm, ankleLevel, gravityMps2 }], handTargets [{ hand, space: chest|upperChest|head|mouth|hips|world, offsetM: [right,up,forward], spreadM, elbowSwivelDeg, palmMode, handPreset, strength, startSec, endSec }], autoTPoseAlign, hipsScaleMode/hipsScale, spineFoldMode, limbRollOffsetsDeg, boneMapOverrides, poseTweaks, and cleanup { trimStartSec, trimEndSec, loopBlendSec, decimateEnabled, decimateRotationDeg, decimatePositionMm }), run one-click diagnostic Auto-Polish ("autoPolish"), or reset to raw defaults ("reset") for .vrma, .fbx, and .json clips.',
+      inputSchema: {
+        action: z
+          .enum(['get', 'set', 'autoPolish', 'reset'])
+          .describe(
+            'Polish/Retarget action: "get" (inspect config & stats), "set" (apply live overrides), "autoPolish" (apply recommended diagnostic fixes), or "reset" (restore raw defaults).',
+          ),
+        clipId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Optional target clipId (defaults to the active clip).'),
+        config: RetargetConfigPatchSchema.optional().describe(
+          'Partial RetargetConfig patch to apply live when action="set".',
+        ),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({ action, clipId, config, clientId }) => {
+      if (action === 'get') {
+        return formatJsonToolResult(
+          await bridge.dispatch(
+            'animation.retargetGet',
+            { ...(clipId ? { clipId } : {}) },
+            { clientId },
+          ),
+        );
+      }
+
+      if (action === 'autoPolish') {
+        return formatJsonToolResult(
+          await bridge.dispatch(
+            'animation.retargetSet',
+            { ...(clipId ? { clipId } : {}), autoPolish: true, reset: false },
+            { clientId },
+          ),
+        );
+      }
+
+      if (action === 'reset') {
+        return formatJsonToolResult(
+          await bridge.dispatch(
+            'animation.retargetSet',
+            { ...(clipId ? { clipId } : {}), reset: true, autoPolish: false },
+            { clientId },
+          ),
+        );
+      }
+
+      if (!config || Object.keys(config).length === 0) {
+        return formatJsonToolResult(
+          errorResult(
+            'animation.retargetSet',
+            'VALIDATION_ERROR',
+            'Argument "config" with at least one polish/retarget field is required for action="set".',
+          ),
+        );
+      }
+
+      return formatJsonToolResult(
+        await bridge.dispatch(
+          'animation.retargetSet',
+          { ...(clipId ? { clipId } : {}), config, reset: false, autoPolish: false },
+          { clientId },
+        ),
+      );
+    },
+  );
+
+  server.registerTool(
+    'animation_export_vrma',
+    {
+      title: 'Export Merged Animation as VRMA',
+      description:
+        'Bake an animation clip — together with retargeting, time-windowed pose tweaks, trimming, loop-seam crossfade, active normal/additive layers (such as facial expressions or upper-body overrides), optional static Look expressions, and optional keyframe decimation — into a single spec-compliant VRMC_vrm_animation 1.0 (.vrma) binary. Optionally write directly to disk via outPath and/or return base64.',
+      inputSchema: {
+        clipId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Optional clipId to export (defaults to active clip).'),
+        includeLayers: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe('Bake currently active animation layers (normal & additive, including facial expression tracks) into the exported .vrma (default true).'),
+        includeLookExpressions: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe('Also bake non-zero manual Look expression weights when no animated expression track drives them (default false).'),
+        optimize: z
+          .boolean()
+          .optional()
+          .describe('Decimate redundant keyframes (such as static fingers) in the exported .vrma. Defaults to the clip’s cleanup.decimateEnabled setting.'),
+        loopBlendSec: z
+          .number()
+          .finite()
+          .min(0)
+          .max(10)
+          .optional()
+          .describe('Optional loop-seam crossfade duration in seconds applied to the merged output.'),
+        decimateRotationDeg: z
+          .number()
+          .finite()
+          .min(0.01)
+          .max(5)
+          .optional()
+          .describe('Quaternion decimation tolerance in degrees when optimize=true (default 0.35).'),
+        decimatePositionMm: z
+          .number()
+          .finite()
+          .min(0.05)
+          .max(25)
+          .optional()
+          .describe('Hips position decimation tolerance in millimeters when optimize=true (default 1.5).'),
+        decimateExpression: z
+          .number()
+          .finite()
+          .min(0.0005)
+          .max(0.1)
+          .optional()
+          .describe('Expression weight decimation tolerance when optimize=true (default 0.005).'),
+        outPath: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Optional local filesystem path ending in .vrma to write the exported binary directly on disk.'),
+        includeBase64: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe('Include the base64-encoded .vrma payload in the tool response (default false when outPath is supplied).'),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({
+      clipId,
+      includeLayers,
+      includeLookExpressions,
+      optimize,
+      loopBlendSec,
+      decimateRotationDeg,
+      decimatePositionMm,
+      decimateExpression,
+      outPath,
+      includeBase64,
+      clientId,
+    }) => {
+      const result = await bridge.dispatch(
+        'animation.exportVrma',
+        {
+          ...(clipId ? { clipId } : {}),
+          includeLayers,
+          includeLookExpressions,
+          ...(optimize !== undefined ? { optimize } : {}),
+          ...(loopBlendSec !== undefined ? { loopBlendSec } : {}),
+          ...(decimateRotationDeg !== undefined ? { decimateRotationDeg } : {}),
+          ...(decimatePositionMm !== undefined ? { decimatePositionMm } : {}),
+          ...(decimateExpression !== undefined ? { decimateExpression } : {}),
+        },
+        { clientId, timeoutMs: 60_000 },
+      );
+
+      if (!result.ok) {
+        return formatJsonToolResult(result);
+      }
+
+      const exported = result.data as {
+        clipId: string;
+        name: string;
+        fileName: string;
+        byteLength: number;
+        stats?: unknown;
+        base64: string;
+      };
+      let writtenPath: string | undefined;
+
+      if (outPath) {
+        const bytes = Buffer.from(exported.base64, 'base64');
+        const writeRes = await writeLocalVrmaFile(outPath, bytes);
+        if (!writeRes.ok) {
+          return formatJsonToolResult(
+            errorResult('animation.exportVrma', 'FILE_ERROR', writeRes.message, {
+              hint: writeRes.hint,
+            }),
+          );
+        }
+        writtenPath = writeRes.resolvedPath;
+      }
+
+      return formatJsonToolResult(
+        okResult('animation.exportVrma', {
+          clipId: exported.clipId,
+          name: exported.name,
+          fileName: exported.fileName,
+          byteLength: exported.byteLength,
+          ...(exported.stats ? { stats: exported.stats } : {}),
+          ...(writtenPath ? { outPath: writtenPath } : {}),
+          ...(includeBase64 || !outPath ? { base64: exported.base64 } : {}),
+        }),
+      );
+    },
+  );
+
+  server.registerTool(
+    'animation_control',
+    {
+      title: 'Control Animation Playback & Blending',
+      description:
+        'Control animation playback, rest-pose deselect ("stop", keeps loaded clips), timeline scrubbing, deterministic stepping, speed/loop, crossfade between clips, turning normal or additive layers on/off without removing clips, and renaming saved clips ("rename"). Playback, scrubbing, stepping, crossfading, and enabling layers require an open VRM model (returns NO_MODEL_LOADED otherwise).',
+      inputSchema: {
+        action: z
+          .enum(['play', 'pause', 'stop', 'scrub', 'step', 'configure', 'crossfade', 'layer', 'rename'])
+          .describe(
+            'Playback or library action: "play", "pause", "stop" (deselect animation and return to rest pose without removing clips), "scrub", "step", "configure", "crossfade", "layer", or "rename".',
+          ),
+        name: z
+          .string()
+          .trim()
+          .min(1)
+          .max(160)
+          .optional()
+          .describe('New display name for the animation clip (required for action="rename").'),
+        clipId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            'Target clipId (required for crossfade and enabling a layer; optional for play, scrub, and disabling all layers when enabled=false).',
+          ),
+        clearLayers: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe('For action="stop", also turn off all active layers so the avatar returns fully to rest pose (default true).'),
+        restart: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe('For action="play", restart clip from t=0.'),
+        timeSec: z
+          .number()
+          .finite()
+          .min(0)
+          .max(3600)
+          .optional()
+          .describe('For action="scrub", target playback time in seconds.'),
+        frames: z
+          .number()
+          .int()
+          .min(-600)
+          .max(600)
+          .optional()
+          .describe('For action="step", signed frame count (positive steps forward with spring bones; negative steps backward).'),
+        dt: z
+          .number()
+          .finite()
+          .min(0.001)
+          .max(0.1)
+          .optional()
+          .describe('For action="step", fixed timestep in seconds per frame (default 1/60s).'),
+        speed: z
+          .number()
+          .finite()
+          .min(0.1)
+          .max(4)
+          .optional()
+          .describe('For action="configure", playback speed multiplier (0.1..4).'),
+        loop: z
+          .boolean()
+          .optional()
+          .describe('For action="configure", whether playback loops.'),
+        durationSec: z
+          .number()
+          .finite()
+          .min(0.05)
+          .max(5)
+          .optional()
+          .default(0.35)
+          .describe('For action="crossfade", crossfade duration in seconds (0.05..5).'),
+        enabled: z
+          .boolean()
+          .optional()
+          .describe('For action="layer", enable or turn off layering this clip without deleting it.'),
+        weight: z
+          .number()
+          .finite()
+          .min(0)
+          .max(1)
+          .optional()
+          .default(1)
+          .describe('For action="layer", blend weight (0..1).'),
+        additive: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe('For action="layer", apply clip as an additive layer instead of normal blend.'),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({
+      action,
+      name,
+      clipId,
+      clearLayers,
+      restart,
+      timeSec,
+      frames,
+      dt,
+      speed,
+      loop,
+      durationSec,
+      enabled,
+      weight,
+      additive,
+      clientId,
+    }) => {
+      switch (action) {
+        case 'play':
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'animation.play',
+              { ...(clipId ? { clipId } : {}), restart },
+              { clientId },
+            ),
+          );
+        case 'pause':
+          return formatJsonToolResult(await bridge.dispatch('animation.pause', {}, { clientId }));
+        case 'stop':
+          return formatJsonToolResult(
+            await bridge.dispatch('animation.stop', { clearLayers }, { clientId }),
+          );
+        case 'scrub':
+          if (timeSec === undefined) {
+            return formatJsonToolResult(
+              errorResult('animation.scrub', 'VALIDATION_ERROR', 'Argument "timeSec" is required for scrub.'),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'animation.scrub',
+              { timeSec, ...(clipId ? { clipId } : {}) },
+              { clientId },
+            ),
+          );
+        case 'step':
+          if (frames === undefined || frames === 0) {
+            return formatJsonToolResult(
+              errorResult(
+                'animation.step',
+                'VALIDATION_ERROR',
+                'Non-zero integer "frames" is required for step.',
+              ),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'animation.step',
+              { frames, ...(dt !== undefined ? { dt } : {}) },
+              { clientId },
+            ),
+          );
+        case 'configure':
+          if (speed === undefined && loop === undefined) {
+            return formatJsonToolResult(
+              errorResult(
+                'animation.configure',
+                'VALIDATION_ERROR',
+                'Provide "speed" and/or "loop" for configure.',
+              ),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'animation.configure',
+              { ...(speed !== undefined ? { speed } : {}), ...(loop !== undefined ? { loop } : {}) },
+              { clientId },
+            ),
+          );
+        case 'crossfade':
+          if (!clipId) {
+            return formatJsonToolResult(
+              errorResult('animation.crossfade', 'VALIDATION_ERROR', 'Argument "clipId" is required for crossfade.'),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch('animation.crossfade', { clipId, durationSec }, { clientId }),
+          );
+        case 'layer':
+          if (enabled === undefined) {
+            return formatJsonToolResult(
+              errorResult(
+                'animation.layer',
+                'VALIDATION_ERROR',
+                'Argument "enabled" is required for layer.',
+              ),
+            );
+          }
+          if (enabled && !clipId) {
+            return formatJsonToolResult(
+              errorResult(
+                'animation.layer',
+                'VALIDATION_ERROR',
+                'Argument "clipId" is required when enabling a layer.',
+              ),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'animation.layer',
+              { ...(clipId ? { clipId } : {}), enabled, weight, additive },
+              { clientId },
+            ),
+          );
+        case 'rename':
+          if (!clipId || !name) {
+            return formatJsonToolResult(
+              errorResult(
+                'animation.rename',
+                'VALIDATION_ERROR',
+                'Both "clipId" and "name" are required for rename.',
+              ),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch('animation.rename', { clipId, name }, { clientId }),
+          );
+      }
+    },
+  );
+
+  // ---------------------------------------------------------------------------
+  // TIME & VIEWPORT tools
+  // ---------------------------------------------------------------------------
+
+  server.registerTool(
+    'time_control',
+    {
+      title: 'Control Simulation Time',
+      description:
+        'Pause, resume, or deterministically step an exact number of simulation frames with a fixed timestep dt (default 1/60s). Stepping advances active animations and VRM spring bones (hair and cloth) deterministically and holds the resulting frame.',
+      inputSchema: {
+        action: z.enum(['pause', 'resume', 'step']).describe('"pause", "resume", or "step".'),
+        frames: z
+          .number()
+          .int()
+          .min(1)
+          .max(600)
+          .optional()
+          .default(1)
+          .describe('Number of fixed-timestep frames to advance when action is "step" (1..600).'),
+        dt: z
+          .number()
+          .finite()
+          .min(0.001)
+          .max(0.1)
+          .optional()
+          .describe('Fixed timestep in seconds per frame when action is "step" (default 0.016667 = 1/60s).'),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({ action, frames, dt, clientId }) => {
+      if (action === 'pause') {
+        return formatJsonToolResult(await bridge.dispatch('time.pause', {}, { clientId }));
+      }
+      if (action === 'resume') {
+        return formatJsonToolResult(await bridge.dispatch('time.resume', {}, { clientId }));
+      }
+      return formatJsonToolResult(
+        await bridge.dispatch(
+          'time.step',
+          { frames, ...(dt !== undefined ? { dt } : {}) },
+          { clientId },
+        ),
+      );
+    },
+  );
+
+  server.registerTool(
+    'reference_media',
+    {
+      title: 'Reference Video / Pose Overlay',
+      description:
+        'Attach, configure, inspect, or clear a timeline-synced reference video (.mp4/.webm/.mov) or pose image (.png/.jpg/.webp) in the viewport. Supports Split (side-by-side), PiP (corner), and Ghost (translucent overlay) modes. When visible, viewport_screenshot automatically composites the reference frame alongside the 3D avatar for single-image visual comparison.',
+      inputSchema: {
+        action: z
+          .enum(['load', 'configure', 'clear', 'get'])
+          .describe('"load" a local file or URL, "configure" overlay layout/sync, "clear" to remove, or "get" current state.'),
+        source: z
+          .enum(['file', 'url'])
+          .optional()
+          .describe('For action="load": "file" (local video/image path on this machine) or "url" (http/https URL).'),
+        path: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Local filesystem path when action="load" and source="file".'),
+        url: z
+          .string()
+          .url()
+          .optional()
+          .describe('HTTP(S) media URL when action="load" and source="url".'),
+        kind: z
+          .enum(['video', 'image'])
+          .optional()
+          .describe('Required when action="load" and source="url" ("video" or "image").'),
+        name: z
+          .string()
+          .trim()
+          .min(1)
+          .max(255)
+          .optional()
+          .describe('Optional display label for the reference media.'),
+        visible: z.boolean().optional().describe('Show or hide the loaded reference overlay.'),
+        mode: z
+          .enum(['split', 'pip', 'ghost'])
+          .optional()
+          .describe('Display mode: "split" (side-by-side), "pip" (corner card), or "ghost" (translucent overlay).'),
+        opacity: z
+          .number()
+          .finite()
+          .min(0.1)
+          .max(1)
+          .optional()
+          .describe('Opacity in ghost mode (0.1..1, default 0.45).'),
+        pipCorner: z
+          .enum(['top-left', 'top-right', 'bottom-left', 'bottom-right'])
+          .optional()
+          .describe('Corner placement for PiP mode.'),
+        pipScale: z
+          .number()
+          .finite()
+          .min(0.16)
+          .max(0.85)
+          .optional()
+          .describe('Width ratio of PiP window (0.16..0.85, default 0.32).'),
+        pipHeightRatio: z
+          .number()
+          .finite()
+          .min(0.16)
+          .max(0.85)
+          .nullable()
+          .optional()
+          .describe('Optional explicit height ratio of PiP window (0.16..0.85), or null for auto aspect ratio.'),
+        pipX: z
+          .number()
+          .finite()
+          .min(0)
+          .max(1)
+          .nullable()
+          .optional()
+          .describe('Normalized horizontal position (0..1) of the floating PiP window, or null to snap to pipCorner.'),
+        pipY: z
+          .number()
+          .finite()
+          .min(0)
+          .max(1)
+          .nullable()
+          .optional()
+          .describe('Normalized vertical position (0..1) of the floating PiP window, or null to snap to pipCorner.'),
+        pipOpacity: z
+          .number()
+          .finite()
+          .min(0.2)
+          .max(1)
+          .optional()
+          .describe('Opacity of the floating PiP window (0.2..1, default 1).'),
+        zoom: z
+          .number()
+          .finite()
+          .min(1)
+          .max(4)
+          .optional()
+          .describe('Media zoom factor inside the reference window (1..4, default 1).'),
+        panX: z
+          .number()
+          .finite()
+          .min(-1)
+          .max(1)
+          .optional()
+          .describe('Horizontal pan offset (-1..1) when zoomed in.'),
+        panY: z
+          .number()
+          .finite()
+          .min(-1)
+          .max(1)
+          .optional()
+          .describe('Vertical pan offset (-1..1) when zoomed in.'),
+        mirror: z.boolean().optional().describe('Horizontally flip the reference media.'),
+        syncEnabled: z
+          .boolean()
+          .optional()
+          .describe('Lock reference video playback & scrubbing to the animation timeline (default true).'),
+        offsetSec: z
+          .number()
+          .finite()
+          .min(-3600)
+          .max(3600)
+          .optional()
+          .describe('Video timing offset in seconds: videoTime = animationTime + offsetSec.'),
+        muted: z.boolean().optional().describe('Mute reference video audio (default true).'),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({
+      action,
+      source,
+      path: filePath,
+      url,
+      kind,
+      name,
+      visible,
+      mode,
+      opacity,
+      pipCorner,
+      pipScale,
+      pipHeightRatio,
+      pipX,
+      pipY,
+      pipOpacity,
+      zoom,
+      panX,
+      panY,
+      mirror,
+      syncEnabled,
+      offsetSec,
+      muted,
+      clientId,
+    }) => {
+      if (action === 'get') {
+        return formatJsonToolResult(await bridge.dispatch('reference.getState', {}, { clientId }));
+      }
+      if (action === 'clear') {
+        return formatJsonToolResult(await bridge.dispatch('reference.clear', {}, { clientId }));
+      }
+      if (action === 'configure') {
+        const patch: Record<string, unknown> = {
+          ...(visible !== undefined ? { visible } : {}),
+          ...(mode !== undefined ? { mode } : {}),
+          ...(opacity !== undefined ? { opacity } : {}),
+          ...(pipCorner !== undefined ? { pipCorner } : {}),
+          ...(pipScale !== undefined ? { pipScale } : {}),
+          ...(pipHeightRatio !== undefined ? { pipHeightRatio } : {}),
+          ...(pipX !== undefined ? { pipX } : {}),
+          ...(pipY !== undefined ? { pipY } : {}),
+          ...(pipOpacity !== undefined ? { pipOpacity } : {}),
+          ...(zoom !== undefined ? { zoom } : {}),
+          ...(panX !== undefined ? { panX } : {}),
+          ...(panY !== undefined ? { panY } : {}),
+          ...(mirror !== undefined ? { mirror } : {}),
+          ...(syncEnabled !== undefined ? { syncEnabled } : {}),
+          ...(offsetSec !== undefined ? { offsetSec } : {}),
+          ...(muted !== undefined ? { muted } : {}),
+        };
+        if (Object.keys(patch).length === 0) {
+          return formatJsonToolResult(
+            errorResult(
+              'reference.configure',
+              'VALIDATION_ERROR',
+              'Provide at least one setting (mode, visible, opacity, offsetSec, syncEnabled, mirror, muted, pipCorner, pipScale, pipHeightRatio, pipX, pipY, pipOpacity, zoom, panX, panY).',
+            ),
+          );
+        }
+        return formatJsonToolResult(
+          await bridge.dispatch('reference.configure', patch, { clientId }),
+        );
+      }
+
+      // action === 'load'
+      const resolvedSource = source ?? (filePath ? 'file' : url ? 'url' : undefined);
+      if (resolvedSource === 'file') {
+        if (!filePath) {
+          return formatJsonToolResult(
+            errorResult('reference.load', 'VALIDATION_ERROR', 'Argument "path" is required when source="file".'),
+          );
+        }
+        return formatJsonToolResult(
+          await bridge.loadLocalReferenceMediaFile(filePath, {
+            clientId,
+            mode,
+            opacity,
+            pipCorner,
+            pipScale,
+            pipHeightRatio,
+            pipX,
+            pipY,
+            pipOpacity,
+            zoom,
+            panX,
+            panY,
+            mirror,
+            syncEnabled,
+            offsetSec,
+            muted,
+          }),
+        );
+      }
+      if (resolvedSource === 'url') {
+        if (!url) {
+          return formatJsonToolResult(
+            errorResult('reference.load', 'VALIDATION_ERROR', 'Argument "url" is required when source="url".'),
+          );
+        }
+        const inferredKind =
+          kind ??
+          (/\.(mp4|webm|mov|ogv)(\?.*)?$/i.test(url) ? 'video' : 'image');
+        const displayName =
+          name ||
+          (() => {
+            try {
+              const pathname = new URL(url).pathname;
+              return pathname.split('/').filter(Boolean).pop() || 'Reference';
+            } catch {
+              return 'Reference';
+            }
+          })();
+        return formatJsonToolResult(
+          await bridge.dispatch(
+            'reference.load',
+            {
+              url,
+              kind: inferredKind,
+              name: displayName,
+              isObjectUrl: false,
+              ...(visible !== undefined ? { visible } : {}),
+              ...(mode !== undefined ? { mode } : {}),
+              ...(opacity !== undefined ? { opacity } : {}),
+              ...(pipCorner !== undefined ? { pipCorner } : {}),
+              ...(pipScale !== undefined ? { pipScale } : {}),
+              ...(pipHeightRatio !== undefined ? { pipHeightRatio } : {}),
+              ...(pipX !== undefined ? { pipX } : {}),
+              ...(pipY !== undefined ? { pipY } : {}),
+              ...(pipOpacity !== undefined ? { pipOpacity } : {}),
+              ...(zoom !== undefined ? { zoom } : {}),
+              ...(panX !== undefined ? { panX } : {}),
+              ...(panY !== undefined ? { panY } : {}),
+              ...(mirror !== undefined ? { mirror } : {}),
+              ...(syncEnabled !== undefined ? { syncEnabled } : {}),
+              ...(offsetSec !== undefined ? { offsetSec } : {}),
+              ...(muted !== undefined ? { muted } : {}),
+            },
+            { clientId },
+          ),
+        );
+      }
+
+      return formatJsonToolResult(
+        errorResult(
+          'reference.load',
+          'VALIDATION_ERROR',
+          'Provide "path" (local video/image) or "url" when action="load".',
+        ),
+      );
+    },
+  );
+
+  server.registerTool(
+    'viewport_screenshot',
+    {
+      title: 'Take Viewport Screenshot',
+      description:
+        'Capture a live screenshot from the currently open VRM Playground viewport (PC or phone) and return it as an image you can inspect directly, plus image metadata. When a reference video or pose image is loaded and visible, it is composited according to the active Split, PiP, or Ghost mode by default (set includeReference=false for raw 3D only).',
+      inputSchema: {
+        maxWidth: z
+          .number()
+          .int()
+          .min(128)
+          .max(2048)
+          .optional()
+          .default(1024)
+          .describe('Maximum output image width in pixels (128..2048, default 1024).'),
+        format: z
+          .enum(['jpeg', 'png', 'webp'])
+          .optional()
+          .default('jpeg')
+          .describe('Output image format (default "jpeg").'),
+        quality: z
+          .number()
+          .finite()
+          .min(0.1)
+          .max(1)
+          .optional()
+          .default(0.85)
+          .describe('Compression quality for jpeg/webp (0.1..1, default 0.85).'),
+        includeReference: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe('Composite the active visible reference video/image with the 3D viewport (default true).'),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({ maxWidth, format, quality, includeReference, clientId }) => {
+      const result = await bridge.dispatch(
+        'viewport.screenshot',
+        { maxWidth, format, quality, includeReference },
+        { clientId },
+      );
+
+      if (!result.ok) {
+        return formatJsonToolResult(result);
+      }
+
+      const shot = result.data as ScreenshotResult;
+      return {
+        content: [
+          {
+            type: 'image' as const,
+            data: shot.base64,
+            mimeType: shot.mimeType,
+          },
+          {
+            type: 'text' as const,
+            text: JSON.stringify(
+              {
+                ok: true,
+                contractVersion: COMMAND_CONTRACT_VERSION,
+                mimeType: shot.mimeType,
+                width: shot.width,
+                height: shot.height,
+                byteLength: shot.byteLength,
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    },
+  );
+
+  return server;
+}
