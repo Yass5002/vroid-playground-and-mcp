@@ -66,6 +66,8 @@ export function AppShell() {
   const bridgeStatus = useBenchStore((s) => s.bridgeStatus);
   const bridgeError = useBenchStore((s) => s.bridgeError);
   const bridgeMcpUrl = useBenchStore((s) => s.bridgeMcpUrl);
+  const bridgeMode = useBenchStore((s) => s.bridgeMode);
+  const localBridgeAvailable = useBenchStore((s) => s.localBridgeAvailable);
   const [connectOpen, setConnectOpen] = useState(false);
 
   const [pairDialogOpen, setPairDialogOpen] = useState(false);
@@ -1275,13 +1277,18 @@ export function AppShell() {
               · Pair
             </button>
           ) : null}
-          {bridgeMcpUrl ? (
+          {bridgeMcpUrl || bridgeMode ? (
             <button
               type="button"
               onClick={() => setConnectOpen(true)}
-              className="ml-1 flex min-h-[36px] items-center rounded-md bg-[#1c6e69] px-3 text-xs font-medium whitespace-nowrap text-white hover:bg-[#175c58] dark:bg-[#4b9e99] dark:text-[#121616] dark:hover:bg-[#5cb0ab]"
+              className="ml-1 flex min-h-[36px] items-center gap-1.5 rounded-md bg-[#1c6e69] px-3 text-xs font-medium whitespace-nowrap text-white hover:bg-[#175c58] dark:bg-[#4b9e99] dark:text-[#121616] dark:hover:bg-[#5cb0ab]"
             >
-              Connect AI
+              <span>Connect AI</span>
+              {bridgeMode ? (
+                <span className="rounded bg-black/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide">
+                  {bridgeMode}
+                </span>
+              ) : null}
             </button>
           ) : null}
         </div>
@@ -1404,7 +1411,15 @@ export function AppShell() {
         onExportVrma={handleExportVrma}
       />
 
-      {connectOpen && <ConnectAiModal mcpUrl={bridgeMcpUrl} onClose={() => setConnectOpen(false)} />}
+      {connectOpen && (
+        <ConnectAiModal
+          mcpUrl={bridgeMcpUrl}
+          bridgeMode={bridgeMode}
+          localBridgeAvailable={localBridgeAvailable}
+          onRecheckLocal={() => bridgeRef.current?.recheckLocalBridge() ?? Promise.resolve(false)}
+          onClose={() => setConnectOpen(false)}
+        />
+      )}
 
       {/* Compact pairing prompt shown only if a LAN device opens without the QR ?pair= code */}
       {pairDialogOpen && (

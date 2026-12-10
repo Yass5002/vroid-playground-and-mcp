@@ -93,6 +93,8 @@ interface BenchState {
   bridgeStatus: BridgeConnectionStatus;
   bridgeError: string | null;
   bridgeMcpUrl: string | null;
+  bridgeMode: 'local' | 'cloud' | null;
+  localBridgeAvailable: boolean;
   referenceMedia: ReferenceMediaState | null;
 
   setTheme: (theme: ThemeMode) => void;
@@ -126,6 +128,8 @@ interface BenchState {
   setWebglUnavailable: (unavailable: boolean) => void;
   setBridgeStatus: (status: BridgeConnectionStatus, error?: string | null) => void;
   setBridgeMcpUrl: (url: string | null) => void;
+  setBridgeMode: (mode: 'local' | 'cloud' | null) => void;
+  setLocalBridgeAvailable: (available: boolean) => void;
   setReferenceMedia: (media: ReferenceMediaState | null) => void;
   patchReferenceMedia: (patch: ReferenceMediaPatch) => void;
   clearReferenceMedia: () => void;
@@ -173,6 +177,8 @@ export const useBenchStore = create<BenchState>((set) => ({
   bridgeStatus: 'unavailable',
   bridgeError: null,
   bridgeMcpUrl: null,
+  bridgeMode: null,
+  localBridgeAvailable: false,
   referenceMedia: null,
 
   setTheme: (theme) => {
@@ -256,6 +262,8 @@ export const useBenchStore = create<BenchState>((set) => ({
   setWebglUnavailable: (webglUnavailable) => set({ webglUnavailable }),
   setBridgeStatus: (bridgeStatus, bridgeError = null) => set({ bridgeStatus, bridgeError }),
   setBridgeMcpUrl: (bridgeMcpUrl) => set({ bridgeMcpUrl }),
+  setBridgeMode: (bridgeMode) => set({ bridgeMode }),
+  setLocalBridgeAvailable: (localBridgeAvailable) => set({ localBridgeAvailable }),
   setReferenceMedia: (media) =>
     set((state) => {
       const prev = state.referenceMedia;

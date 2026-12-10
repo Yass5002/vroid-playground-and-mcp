@@ -9,3 +9,4 @@ coverage/
 dev-dist/
 .wrangler/
 .dev.vars
+npm-pkg/

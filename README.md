@@ -78,7 +78,24 @@ Example MCP client config (Cursor, Claude Code, Gemini CLI, etc.):
 }
 ```
 
-### Option 2: Standard Local `stdio` (Claude Desktop, Cursor, Gemini CLI, etc.)
+### Option 2: Standalone `npx` package (easiest local setup, full file access)
+
+Run the standalone bridge + stdio MCP server directly without cloning:
+
+```json
+{
+  "mcpServers": {
+    "vrm-playground": {
+      "command": "npx",
+      "args": ["-y", "vrm-playground-mcp"]
+    }
+  }
+}
+```
+
+Or run `npx -y vrm-playground-mcp --no-stdio` and open https://vroid.wtf.mom (or `http://localhost:3000`): the hosted page automatically detects the local bridge on `127.0.0.1:3000` and switches to local mode (full `file` paths, `outPath` exports, zero limits). Build the npm package locally with `npm run build:cli` (outputs `npm-pkg/`).
+
+### Option 3: Local `stdio` from this repo (Claude Desktop, Cursor, Gemini CLI, etc.)
 
 ```json
 {
@@ -154,8 +171,8 @@ npm run smoke:phase3
 
 Runs fully hosted with no pairing and no accounts:
 
-1. Open the site. The tab connects anonymously and gets a private 128-bit session id (kept in `localStorage`).
-2. Click **Connect AI**. It shows a copy-ready prompt containing `https://<domain>/mcp/<sessionId>` and instructions for the agent.
+1. Open the site. If a local bridge is running on `127.0.0.1:3000`, the page connects to it automatically; otherwise it connects anonymously to a private 128-bit cloud session (kept in `localStorage`).
+2. Click **Connect AI**. Choose **Cloud (anywhere)** for the remote `https://<domain>/mcp/<sessionId>` prompt, or **This device (full)** for the local `npx -y vrm-playground-mcp` prompt.
 3. Paste the prompt into any MCP-capable agent, on any machine. It controls that tab only.
 
 How it works: `worker/index.ts` serves `dist/` as static assets and routes `/ws` and `/mcp/<sessionId>` to one Durable Object per session (`worker/BridgeDO.ts`), the hosted equivalent of `server/bridge.ts`. The session id in the URL is the only secret, so treat the prompt as private. Clearing site data creates a new session (new URL).

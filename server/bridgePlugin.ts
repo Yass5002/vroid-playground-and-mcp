@@ -79,6 +79,7 @@ function isInitializeMessage(body: unknown): boolean {
 export interface VrmBridgePluginHandle {
   plugin: Plugin;
   getPairingToken: () => string;
+  hub: VrmBridgeHub;
 }
 
 export function createVrmBridgePlugin(): VrmBridgePluginHandle {
@@ -479,5 +480,6 @@ export function createVrmBridgePlugin(): VrmBridgePluginHandle {
   return {
     plugin,
     getPairingToken: () => hub.pairingToken,
+    hub,
   };
 }

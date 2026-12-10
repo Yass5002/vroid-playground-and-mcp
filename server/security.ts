@@ -51,8 +51,19 @@ function isLocalHostname(hostHeader: string | undefined): boolean {
   return false;
 }
 
+/** Extra web origins allowed to drive the local bridge (the hosted page). Comma-separated override. */
+export const ALLOWED_WEB_ORIGINS = (process.env.VRM_BENCH_ALLOWED_ORIGINS ?? 'https://vroid.wtf.mom')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+export function isAllowedWebOrigin(originHeader: string | undefined): boolean {
+  return Boolean(originHeader) && ALLOWED_WEB_ORIGINS.includes(originHeader!);
+}
+
 function isTrustedOrigin(originHeader: string | undefined): boolean {
   if (!originHeader) return true; // Non-browser local clients (curl, MCP SDK, stdio proxy)
+  if (isAllowedWebOrigin(originHeader)) return true;
   try {
     const parsed = new URL(originHeader);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;

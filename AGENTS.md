@@ -7,7 +7,7 @@ VRM Playground: offline-first Three.js test bench for VRM 0.x/1.0. UI and MCP sh
 
 ## Commands
 - `npm run dev` - Vite on :3000 with the bridge middleware (prints pairing code and QR)
-- `npm run build` / `npm run preview`
+- `npm run build` / `npm run preview` / `npm run build:cli` (builds `npm-pkg/`)
 - `npm run lint` - `tsc --noEmit`; run before finishing any change
 - `npm run mcp` - stdio MCP proxy (needs dev server running; `VRM_BENCH_URL` overrides the URL)
 - `npm run smoke:phase2|3|4|5` and `smoke:retarget` - need `npm run dev` running AND a browser tab open/paired
@@ -20,7 +20,7 @@ VRM Playground: offline-first Three.js test bench for VRM 0.x/1.0. UI and MCP sh
 - `src/engine/VrmBenchEngine.ts` - imperative Three.js/VRM engine (no React Three Fiber). Also `animationLoader.ts`, `lookParameters.ts`, `poseTelemetry.ts`.
 - `src/core/retarget/` - FBX parser -> `SourceMotion` IR -> rig profiles -> retarget engine -> VRMA bake/export.
 - `src/ui/` - React shell, state in Zustand (`src/core/store.ts`).
-- `server/bridge.ts` (WS hub), `bridgePlugin.ts` (Vite middleware, `/mcp`, reference-media API), `mcpServer.ts` (tool registry), `security.ts` (loopback/origin/pairing/file allowlist), `mcp-stdio.ts`.
+- `server/bridge.ts` (WS hub), `server/cli.ts` (standalone `vrm-playground-mcp` CLI with CORS for `vroid.wtf.mom`), `bridgePlugin.ts` (Vite middleware, `/mcp`, reference-media API), `mcpServer.ts` (tool registry), `security.ts` (loopback/origin/pairing/file allowlist), `mcp-stdio.ts`.
 
 - `worker/` - hosted Cloudflare deployment: `index.ts` routing (`/ws`, `/mcp/<sessionId>`), `BridgeDO.ts` one Durable Object per anonymous session, bridge + stateless MCP. No pairing or secrets; the unguessable session id in the MCP URL is the credential. `src/ui/ConnectAiModal.tsx` builds the copy-paste agent prompt (keep its tool list in sync with `mcpServer.ts`). Deploy with `npm run deploy` (needs Cloudflare auth). It implements `BridgeDispatchClient`, so new MCP tools work in both bridges; file-path features must degrade gracefully on the Worker.
 

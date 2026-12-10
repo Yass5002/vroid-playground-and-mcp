@@ -2,6 +2,7 @@ import type { BenchCommandExecutor } from './commandExecutor';
 import { useBenchStore } from './store';
 
 const SESSION_KEY = 'vrm-playground-session';
+const LOCAL_BRIDGE_ORIGIN = 'http://127.0.0.1:3000';
 
 interface BridgeStatusResponse {
   available?: boolean;
@@ -39,6 +40,7 @@ export class BenchBridgeClient {
   private reconnectTimer: number | null = null;
   private reconnectAttempt = 0;
   private hosted = false;
+  private localOrigin = '';
 
   constructor(executor: BenchCommandExecutor) {
     this.executor = executor;
@@ -61,23 +63,27 @@ export class BenchBridgeClient {
     }
 
     if (status.hosted) {
-      // Hosted: no pairing. The server issues a private session id on first connect.
-      this.hosted = true;
-      try {
-        this.token = window.localStorage.getItem(SESSION_KEY) ?? '';
-      } catch {
-        this.token = '';
-      }
-      this.connectSocket();
+      // Hosted: prefer a local bridge on 127.0.0.1:3000 if running (full file access),
+      // otherwise connect anonymously to the cloud Durable Object session.
+      const switched = await this.tryConnectLocalOrigin();
+      if (this.disposed || switched) return;
+
+      this.connectCloudSession();
       return;
     }
 
+    this.localOrigin = '';
+    this.hosted = false;
+    useBenchStore.getState().setBridgeMode('local');
+    useBenchStore.getState().setLocalBridgeAvailable(true);
+
     if (!this.token) {
       if (!status.requiresPairing) {
-        const localToken = await this.fetchLocalPairToken();
+        const localToken = await this.fetchLocalPairToken('');
         if (this.disposed) return;
         if (localToken) {
           this.token = localToken;
+          useBenchStore.getState().setBridgeMcpUrl(`${window.location.origin}/mcp`);
         }
       }
     }
@@ -105,21 +111,74 @@ export class BenchBridgeClient {
     this.connectSocket();
   }
 
-  private async probeBridgeStatus(): Promise<BridgeStatusResponse | null> {
+  public async recheckLocalBridge(): Promise<boolean> {
+    if (this.disposed) return false;
+    this.clearReconnectTimer();
+    this.closeSocketOnly();
+    const ok = await this.tryConnectLocalOrigin();
+    if (!ok && !this.disposed) {
+      this.connectCloudSession();
+    }
+    return ok;
+  }
+
+  public useCloudBridge(): void {
+    if (this.disposed) return;
+    this.clearReconnectTimer();
+    this.closeSocketOnly();
+    this.connectCloudSession();
+  }
+
+  private connectCloudSession(): void {
+    this.localOrigin = '';
+    this.hosted = true;
+    useBenchStore.getState().setLocalBridgeAvailable(false);
+    useBenchStore.getState().setBridgeMode('cloud');
     try {
-      const response = await fetch('/api/bridge/status', { cache: 'no-store' });
+      this.token = window.localStorage.getItem(SESSION_KEY) ?? '';
+    } catch {
+      this.token = '';
+    }
+    this.connectSocket();
+  }
+
+  private async tryConnectLocalOrigin(): Promise<boolean> {
+    const localStatus = await this.probeBridgeStatus(LOCAL_BRIDGE_ORIGIN, 1200);
+    if (this.disposed || !localStatus?.available || localStatus.hosted) return false;
+    const localToken = await this.fetchLocalPairToken(LOCAL_BRIDGE_ORIGIN);
+    if (this.disposed || !localToken) return false;
+    this.localOrigin = LOCAL_BRIDGE_ORIGIN;
+    this.hosted = false;
+    this.token = localToken;
+    useBenchStore.getState().setLocalBridgeAvailable(true);
+    useBenchStore.getState().setBridgeMode('local');
+    useBenchStore.getState().setBridgeMcpUrl(`${LOCAL_BRIDGE_ORIGIN}/mcp`);
+    this.connectSocket();
+    return true;
+  }
+
+  private async probeBridgeStatus(origin = '', timeoutMs = 4000): Promise<BridgeStatusResponse | null> {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const response = await fetch(`${origin}/api/bridge/status`, {
+        cache: 'no-store',
+        signal: controller?.signal,
+      });
       if (!response.ok) return null;
       const contentType = response.headers.get('content-type') ?? '';
       if (!contentType.includes('application/json')) return null;
       return (await response.json()) as BridgeStatusResponse;
     } catch {
       return null;
+    } finally {
+      if (timer !== null) window.clearTimeout(timer);
     }
   }
 
-  private async fetchLocalPairToken(): Promise<string | null> {
+  private async fetchLocalPairToken(origin = ''): Promise<string | null> {
     try {
-      const response = await fetch('/api/bridge/local-pair', { cache: 'no-store' });
+      const response = await fetch(`${origin}/api/bridge/local-pair`, { cache: 'no-store' });
       if (!response.ok) return null;
       const payload = (await response.json()) as { token?: unknown };
       return typeof payload.token === 'string' && payload.token.length > 0 ? payload.token : null;
@@ -134,9 +193,11 @@ export class BenchBridgeClient {
     useBenchStore.getState().setBridgeStatus('connecting');
     this.welcomed = false;
 
-    const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsBase = this.localOrigin
+      ? this.localOrigin.replace(/^http/, 'ws')
+      : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`;
     const wsParam = this.hosted ? 's' : 'pair';
-    const wsUrl = `${wsProtocol}//${window.location.host}/ws?${wsParam}=${encodeURIComponent(this.token ?? '')}`;
+    const wsUrl = `${wsBase}/ws?${wsParam}=${encodeURIComponent(this.token ?? '')}`;
 
     let ws: WebSocket;
     try {
@@ -215,6 +276,11 @@ export class BenchBridgeClient {
       if (this.disposed || this.socket !== ws) return;
       this.socket = null;
 
+      if (!this.welcomed && this.localOrigin) {
+        // Local bridge rejected or vanished -> fall back to cloud session
+        this.connectCloudSession();
+        return;
+      }
       if (!this.welcomed && this.hosted) {
         useBenchStore.getState().setBridgeStatus('unavailable');
         this.reconnectTimer = window.setTimeout(() => {
@@ -248,9 +314,13 @@ export class BenchBridgeClient {
   }
 
   private async reconnectAfterDrop(): Promise<void> {
-    const status = await this.probeBridgeStatus();
+    const status = await this.probeBridgeStatus(this.localOrigin);
     if (this.disposed) return;
     if (!status?.available) {
+      if (this.localOrigin) {
+        this.connectCloudSession();
+        return;
+      }
       useBenchStore.getState().setBridgeStatus('unavailable');
       return;
     }
@@ -260,7 +330,7 @@ export class BenchBridgeClient {
     }
     if (!status.requiresPairing) {
       // Dev server may have restarted with a fresh in-memory pairing token on localhost
-      const freshLocal = await this.fetchLocalPairToken();
+      const freshLocal = await this.fetchLocalPairToken(this.localOrigin);
       if (freshLocal) {
         this.token = freshLocal;
       }
