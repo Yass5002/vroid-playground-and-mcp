@@ -1,9 +1,12 @@
 import type { BenchCommandExecutor } from './commandExecutor';
 import { useBenchStore } from './store';
 
+const SESSION_KEY = 'vrm-playground-session';
+
 interface BridgeStatusResponse {
   available?: boolean;
   requiresPairing?: boolean;
+  hosted?: boolean;
   aiConnected?: boolean;
 }
 
@@ -35,6 +38,7 @@ export class BenchBridgeClient {
   private welcomed = false;
   private reconnectTimer: number | null = null;
   private reconnectAttempt = 0;
+  private hosted = false;
 
   constructor(executor: BenchCommandExecutor) {
     this.executor = executor;
@@ -53,6 +57,18 @@ export class BenchBridgeClient {
 
     if (!status?.available) {
       useBenchStore.getState().setBridgeStatus('unavailable');
+      return;
+    }
+
+    if (status.hosted) {
+      // Hosted: no pairing. The server issues a private session id on first connect.
+      this.hosted = true;
+      try {
+        this.token = window.localStorage.getItem(SESSION_KEY) ?? '';
+      } catch {
+        this.token = '';
+      }
+      this.connectSocket();
       return;
     }
 
@@ -113,13 +129,14 @@ export class BenchBridgeClient {
   }
 
   private connectSocket(): void {
-    if (this.disposed || !this.token) return;
+    if (this.disposed || (!this.token && !this.hosted)) return;
 
     useBenchStore.getState().setBridgeStatus('connecting');
     this.welcomed = false;
 
     const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${wsProtocol}//${window.location.host}/ws?pair=${encodeURIComponent(this.token)}`;
+    const wsParam = this.hosted ? 's' : 'pair';
+    const wsUrl = `${wsProtocol}//${window.location.host}/ws?${wsParam}=${encodeURIComponent(this.token ?? '')}`;
 
     let ws: WebSocket;
     try {
@@ -157,6 +174,17 @@ export class BenchBridgeClient {
 
       if (msg.type === 'bridge:welcome' || msg.type === 'bridge:status') {
         this.welcomed = true;
+        if (msg.type === 'bridge:welcome' && typeof msg.mcpUrl === 'string') {
+          useBenchStore.getState().setBridgeMcpUrl(msg.mcpUrl);
+          if (typeof msg.sessionId === 'string') {
+            this.token = msg.sessionId;
+            try {
+              window.localStorage.setItem(SESSION_KEY, msg.sessionId);
+            } catch {
+              // Storage unavailable; session lasts until the tab closes
+            }
+          }
+        }
         const aiConnected = Boolean(msg.aiConnected);
         useBenchStore.getState().setBridgeStatus(aiConnected ? 'ai_connected' : 'paired');
         return;
@@ -187,6 +215,13 @@ export class BenchBridgeClient {
       if (this.disposed || this.socket !== ws) return;
       this.socket = null;
 
+      if (!this.welcomed && this.hosted) {
+        useBenchStore.getState().setBridgeStatus('unavailable');
+        this.reconnectTimer = window.setTimeout(() => {
+          if (!this.disposed) this.connectSocket();
+        }, 5000);
+        return;
+      }
       if (!this.welcomed) {
         // Rejected before welcome -> pairing code invalid or expired
         this.token = null;
@@ -217,6 +252,10 @@ export class BenchBridgeClient {
     if (this.disposed) return;
     if (!status?.available) {
       useBenchStore.getState().setBridgeStatus('unavailable');
+      return;
+    }
+    if (this.hosted) {
+      this.connectSocket();
       return;
     }
     if (!status.requiresPairing) {

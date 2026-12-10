@@ -21,6 +21,7 @@ import { BottomSheet } from './BottomSheet';
 import { CommandPalette, type PaletteAction } from './CommandPalette';
 import { ControlContents } from './ControlContents';
 import { DesktopTimeline } from './DesktopTimeline';
+import { ConnectAiModal } from './ConnectAiModal';
 import { ModelInfoModal } from './ModelInfoModal';
 import { PoseTelemetryModal } from './PoseTelemetryModal';
 import { RetargetModal, type RetargetExportOptions } from './RetargetModal';
@@ -64,6 +65,8 @@ export function AppShell() {
   const setShortcutsOpen = useBenchStore((s) => s.setShortcutsOpen);
   const bridgeStatus = useBenchStore((s) => s.bridgeStatus);
   const bridgeError = useBenchStore((s) => s.bridgeError);
+  const bridgeMcpUrl = useBenchStore((s) => s.bridgeMcpUrl);
+  const [connectOpen, setConnectOpen] = useState(false);
 
   const [pairDialogOpen, setPairDialogOpen] = useState(false);
   const [pairCodeInput, setPairCodeInput] = useState('');
@@ -1272,6 +1275,15 @@ export function AppShell() {
               · Pair
             </button>
           ) : null}
+          {bridgeMcpUrl ? (
+            <button
+              type="button"
+              onClick={() => setConnectOpen(true)}
+              className="ml-1 flex min-h-[36px] items-center rounded-md bg-[#1c6e69] px-3 text-xs font-medium whitespace-nowrap text-white hover:bg-[#175c58] dark:bg-[#4b9e99] dark:text-[#121616] dark:hover:bg-[#5cb0ab]"
+            >
+              Connect AI
+            </button>
+          ) : null}
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
@@ -1391,6 +1403,8 @@ export function AppShell() {
         onResetConfig={handleResetRetargetConfig}
         onExportVrma={handleExportVrma}
       />
+
+      {connectOpen && <ConnectAiModal mcpUrl={bridgeMcpUrl} onClose={() => setConnectOpen(false)} />}
 
       {/* Compact pairing prompt shown only if a LAN device opens without the QR ?pair= code */}
       {pairDialogOpen && (

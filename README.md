@@ -152,19 +152,17 @@ npm run smoke:phase3
 
 ## Hosted deployment (Cloudflare Workers)
 
-The same app runs fully hosted at a custom domain with working MCP:
+Runs fully hosted with no pairing and no accounts:
 
-- `worker/index.ts` serves the built app (`dist/`) as Workers static assets and routes `/ws`, `/mcp`, `/api/bridge/status` to one Durable Object (`worker/BridgeDO.ts`), which is the hosted equivalent of `server/bridge.ts`.
-- Browser tabs pair over `/ws?pair=<VRM_BENCH_TOKEN>` (the code you type on the pairing prompt).
-- MCP clients use Streamable HTTP at `https://<your-domain>/mcp` with header `Authorization: Bearer <MCP_TOKEN>` (stateless; reuses `createBenchMcpServer`).
-- Not available when hosted: tools that read or write server-side file paths (`file` sources, `outPath`, local reference media). Use `url` or base64 sources instead.
-- Deploy: set `routes` in `wrangler.jsonc`, then `npx wrangler secret put VRM_BENCH_TOKEN` and `MCP_TOKEN`, then `npm run deploy`.
+1. Open the site. The tab connects anonymously and gets a private 128-bit session id (kept in `localStorage`).
+2. Click **Connect AI**. It shows a copy-ready prompt containing `https://<domain>/mcp/<sessionId>` and instructions for the agent.
+3. Paste the prompt into any MCP-capable agent, on any machine. It controls that tab only.
 
-MCP client config example:
+How it works: `worker/index.ts` serves `dist/` as static assets and routes `/ws` and `/mcp/<sessionId>` to one Durable Object per session (`worker/BridgeDO.ts`), the hosted equivalent of `server/bridge.ts`. The session id in the URL is the only secret, so treat the prompt as private. Clearing site data creates a new session (new URL).
 
-```json
-{ "mcpServers": { "vrm-playground": { "url": "https://<your-domain>/mcp", "headers": { "Authorization": "Bearer <MCP_TOKEN>" } } } }
-```
+Not available when hosted: tools that touch server-side file paths (`file` sources, `outPath`, local reference media). Use `url` sources, inline JSON animations, or load files in the page.
+
+Deploy: set `routes` in `wrangler.jsonc`, then `npm run deploy` (needs Cloudflare auth). No secrets are required.
 
 ## Offline and PWA
 

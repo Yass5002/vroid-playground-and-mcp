@@ -92,6 +92,7 @@ interface BenchState {
   webglUnavailable: boolean;
   bridgeStatus: BridgeConnectionStatus;
   bridgeError: string | null;
+  bridgeMcpUrl: string | null;
   referenceMedia: ReferenceMediaState | null;
 
   setTheme: (theme: ThemeMode) => void;
@@ -124,6 +125,7 @@ interface BenchState {
   setShortcutsOpen: (open: boolean) => void;
   setWebglUnavailable: (unavailable: boolean) => void;
   setBridgeStatus: (status: BridgeConnectionStatus, error?: string | null) => void;
+  setBridgeMcpUrl: (url: string | null) => void;
   setReferenceMedia: (media: ReferenceMediaState | null) => void;
   patchReferenceMedia: (patch: ReferenceMediaPatch) => void;
   clearReferenceMedia: () => void;
@@ -170,6 +172,7 @@ export const useBenchStore = create<BenchState>((set) => ({
   webglUnavailable: false,
   bridgeStatus: 'unavailable',
   bridgeError: null,
+  bridgeMcpUrl: null,
   referenceMedia: null,
 
   setTheme: (theme) => {
@@ -252,6 +255,7 @@ export const useBenchStore = create<BenchState>((set) => ({
   setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
   setWebglUnavailable: (webglUnavailable) => set({ webglUnavailable }),
   setBridgeStatus: (bridgeStatus, bridgeError = null) => set({ bridgeStatus, bridgeError }),
+  setBridgeMcpUrl: (bridgeMcpUrl) => set({ bridgeMcpUrl }),
   setReferenceMedia: (media) =>
     set((state) => {
       const prev = state.referenceMedia;

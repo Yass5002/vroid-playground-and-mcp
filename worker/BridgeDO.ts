@@ -16,10 +16,6 @@ import { createBenchMcpServer } from '../server/mcpServer';
 export interface Env {
   ASSETS: Fetcher;
   BRIDGE: DurableObjectNamespace<BridgeDO>;
-  /** Pairing code a browser tab must present on /ws (short, typed on a phone). */
-  VRM_BENCH_TOKEN: string;
-  /** Bearer token an MCP client must present on /mcp. */
-  MCP_TOKEN: string;
 }
 
 interface InternalClient extends ConnectedClientInfo {
@@ -36,31 +32,22 @@ interface PendingCommand {
 
 const AI_ACTIVITY_TTL_MS = 60_000;
 const REMOTE_FILE_HINT =
-  'This is the hosted bridge: it has no local filesystem. Use a url or base64 buffer source, or open the app on a browser and load the file there.';
+  'This is the hosted bridge: it has no local filesystem. Use a url source (or inline json for animations), or load the file in the open page yourself.';
 
 /**
- * One Durable Object instance holds every paired browser tab and serves the MCP endpoint,
- * so MCP tool calls are relayed to a live tab exactly like the local Node bridge does.
+ * One Durable Object per session (the session id is an unguessable 128-bit token that is part of
+ * the MCP URL). It holds that session's browser tabs and serves its MCP endpoint, so MCP tool
+ * calls are relayed to the user's own live tab exactly like the local Node bridge does.
  */
 export class BridgeDO extends DurableObject<Env> implements BridgeDispatchClient {
   private readonly clients = new Map<string, InternalClient>();
   private readonly pending = new Map<string, PendingCommand>();
   private lastAiActivityMs = 0;
-  private failures = new Map<string, { count: number; until: number }>();
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === '/ws') return this.handleWs(request, url);
-    if (url.pathname === '/mcp') return this.handleMcp(request);
-    if (url.pathname === '/api/bridge/status') {
-      return Response.json({
-        available: true,
-        contractVersion: COMMAND_CONTRACT_VERSION,
-        requiresPairing: true,
-        clientCount: this.clients.size,
-        aiConnected: this.isAiConnected(),
-      });
-    }
+    if (url.pathname.startsWith('/mcp/')) return this.handleMcp(request);
     return new Response('Not found', { status: 404 });
   }
 
@@ -69,29 +56,16 @@ export class BridgeDO extends DurableObject<Env> implements BridgeDispatchClient
     if (request.headers.get('Upgrade') !== 'websocket') {
       return new Response('Expected WebSocket upgrade', { status: 426 });
     }
-    const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
-    const now = Date.now();
-    const fail = this.failures.get(ip);
-    if (fail && fail.count >= 12 && fail.until > now) {
-      return new Response('Too many attempts', { status: 429 });
-    }
-    const candidate = (url.searchParams.get('pair') ?? '').trim().toUpperCase();
-    const expected = (this.env.VRM_BENCH_TOKEN ?? '').trim().toUpperCase();
-    if (!expected || !timingSafeEqual(candidate, expected)) {
-      const next = fail && fail.until > now ? fail.count + 1 : 1;
-      this.failures.set(ip, { count: next, until: now + 60_000 });
-      return new Response('Unauthorized', { status: 401 });
-    }
-    this.failures.delete(ip);
-
+    if (this.clients.size >= 8) return new Response('Too many tabs for this session', { status: 429 });
+    const sessionId = url.searchParams.get('s') ?? '';
     const pair = new WebSocketPair();
     const [clientSide, socket] = [pair[0], pair[1]];
     socket.accept();
-    this.registerClient(socket, request.headers.get('user-agent') ?? '');
+    this.registerClient(socket, request.headers.get('user-agent') ?? '', sessionId, `${url.origin}/mcp/${sessionId}`);
     return new Response(null, { status: 101, webSocket: clientSide });
   }
 
-  private registerClient(socket: WebSocket, userAgent: string): void {
+  private registerClient(socket: WebSocket, userAgent: string, sessionId: string, mcpUrl: string): void {
     const clientId = `page-${crypto.randomUUID().slice(0, 8)}`;
     const nowIso = new Date().toISOString();
     const client: InternalClient = {
@@ -111,6 +85,8 @@ export class BridgeDO extends DurableObject<Env> implements BridgeDispatchClient
       contractVersion: COMMAND_CONTRACT_VERSION,
       paired: true,
       aiConnected: this.isAiConnected(),
+      sessionId,
+      mcpUrl,
     });
 
     socket.addEventListener('message', (event) => {
@@ -197,15 +173,6 @@ export class BridgeDO extends DurableObject<Env> implements BridgeDispatchClient
 
   // ----------------------------------------------------------------------- MCP
   private async handleMcp(request: Request): Promise<Response> {
-    const auth = request.headers.get('authorization') ?? '';
-    const expected = this.env.MCP_TOKEN ?? '';
-    const given = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-    if (!expected || !timingSafeEqual(given, expected)) {
-      return new Response(JSON.stringify({ error: 'Unauthorized: Bearer token required.' }), {
-        status: 401,
-        headers: { 'content-type': 'application/json', 'www-authenticate': 'Bearer' },
-      });
-    }
     // Stateless: a fresh server+transport per request; tab state lives in this DO.
     const server = createBenchMcpServer(this);
     const transport = new WebStandardStreamableHTTPServerTransport({
@@ -254,7 +221,7 @@ export class BridgeDO extends DurableObject<Env> implements BridgeDispatchClient
         options?.clientId
           ? `Connected browser page "${options.clientId}" was not found.`
           : 'No VRM Playground browser tab is currently connected.',
-        { hint: 'Open https://vroid.wtf.mom/ on your phone or PC and enter the pairing code.' },
+        { hint: 'Ask the user to keep the VRM Playground page open (it shows the connect prompt for this exact session URL).' },
       );
     }
     const requestId = crypto.randomUUID();
@@ -296,14 +263,4 @@ export class BridgeDO extends DurableObject<Env> implements BridgeDispatchClient
       hint: REMOTE_FILE_HINT,
     });
   }
-}
-
-function timingSafeEqual(a: string, b: string): boolean {
-  const enc = new TextEncoder();
-  const x = enc.encode(a);
-  const y = enc.encode(b);
-  if (x.length !== y.length || x.length === 0) return false;
-  let diff = 0;
-  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
-  return diff === 0;
 }
