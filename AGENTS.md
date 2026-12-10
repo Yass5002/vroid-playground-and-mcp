@@ -3,7 +3,7 @@
 Guide for AI agents working in this repo. Read `CONTEXT.md` (principles) and `TASKS.md` (phase log) first.
 
 ## What this is
-VRM Playground: offline-first Three.js test bench for VRM 0.x/1.0. UI and MCP share one command layer. Single npm package (a `bun.lock` also exists).
+VRM Playground: offline-first Three.js test bench for VRM 0.x/1.0. UI and MCP share one command layer. Single npm package (`package-lock.json`).
 
 ## Commands
 - `npm run dev` - Vite on :3000 with the bridge middleware (prints pairing code and QR)
@@ -21,6 +21,8 @@ VRM Playground: offline-first Three.js test bench for VRM 0.x/1.0. UI and MCP sh
 - `src/core/retarget/` - FBX parser -> `SourceMotion` IR -> rig profiles -> retarget engine -> VRMA bake/export.
 - `src/ui/` - React shell, state in Zustand (`src/core/store.ts`).
 - `server/bridge.ts` (WS hub), `bridgePlugin.ts` (Vite middleware, `/mcp`, reference-media API), `mcpServer.ts` (tool registry), `security.ts` (loopback/origin/pairing/file allowlist), `mcp-stdio.ts`.
+
+- `worker/` - hosted Cloudflare deployment: `index.ts` routing, `BridgeDO.ts` Durable Object bridge + stateless MCP. Secrets `VRM_BENCH_TOKEN` (browser pairing) and `MCP_TOKEN` (MCP bearer). Deploy with `npm run deploy` (needs Cloudflare auth). It implements `BridgeDispatchClient`, so new MCP tools in `mcpServer.ts` work in both bridges; file-path features must degrade gracefully on the Worker.
 
 ## Adding a feature (keep both doors equal)
 1. Add/extend the schema in `src/core/commands.ts`.

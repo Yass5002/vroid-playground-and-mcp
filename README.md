@@ -150,12 +150,28 @@ npm run smoke:phase3
 - `VRM_BENCH_MODELS_DIR` — Restrict local `model_load` / `animation_load` (`source: "file"`) to files inside a specific directory.
 - `VRM_BENCH_URL` — Override the local bridge URL used by `npm run mcp` (defaults to `http://127.0.0.1:3000`).
 
+## Hosted deployment (Cloudflare Workers)
+
+The same app runs fully hosted at a custom domain with working MCP:
+
+- `worker/index.ts` serves the built app (`dist/`) as Workers static assets and routes `/ws`, `/mcp`, `/api/bridge/status` to one Durable Object (`worker/BridgeDO.ts`), which is the hosted equivalent of `server/bridge.ts`.
+- Browser tabs pair over `/ws?pair=<VRM_BENCH_TOKEN>` (the code you type on the pairing prompt).
+- MCP clients use Streamable HTTP at `https://<your-domain>/mcp` with header `Authorization: Bearer <MCP_TOKEN>` (stateless; reuses `createBenchMcpServer`).
+- Not available when hosted: tools that read or write server-side file paths (`file` sources, `outPath`, local reference media). Use `url` or base64 sources instead.
+- Deploy: set `routes` in `wrangler.jsonc`, then `npx wrangler secret put VRM_BENCH_TOKEN` and `MCP_TOKEN`, then `npm run deploy`.
+
+MCP client config example:
+
+```json
+{ "mcpServers": { "vrm-playground": { "url": "https://<your-domain>/mcp", "headers": { "Authorization": "Bearer <MCP_TOKEN>" } } } }
+```
+
 ## Offline and PWA
 
 - Three.js, three-vrm, UI and fonts (IBM Plex Sans/Mono) are bundled; no CDN dependencies. A service worker precaches the app after first load.
 - Local `.vrm` files never leave your machine. **Try sample** downloads the configured sample VRM once and caches it in IndexedDB.
 - Service workers and install need HTTPS (or `localhost`). For phone testing: `npx cloudflared tunnel --url http://localhost:3000`, `tailscale serve 3000`, or deploy `dist/` (`npm run build`) to a static HTTPS host.
-- A static deploy is viewer-only; it has no bridge, so no MCP.
+- A plain static deploy (without the Worker) is viewer-only; it has no bridge, so no MCP.
 
 ## Status
 

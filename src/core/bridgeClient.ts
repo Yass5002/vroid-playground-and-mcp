@@ -79,7 +79,7 @@ export class BenchBridgeClient {
     if (!cleaned) {
       useBenchStore
         .getState()
-        .setBridgeStatus('pairing_required', 'Enter the 6-character code from the terminal.');
+        .setBridgeStatus('pairing_required', 'Enter the pairing code.');
       return;
     }
     this.token = cleaned;
@@ -192,7 +192,7 @@ export class BenchBridgeClient {
         this.token = null;
         useBenchStore
           .getState()
-          .setBridgeStatus('pairing_required', 'Pairing code was rejected. Check the terminal code.');
+          .setBridgeStatus('pairing_required', 'Pairing code was rejected. Check the code and try again.');
         return;
       }
 
