@@ -198,23 +198,23 @@ const LEFT_HAND_PRESET_EULERS: Record<
     LittleDistal: [0, 0, -22],
   },
   heart: {
-    // Half-heart C-shape: upper four fingers arch together smoothly downward,
-    // thumb angles downward and slightly forward to form the lower point of the heart.
-    ThumbMetacarpal: [16, -6, -24],
-    ThumbProximal: [8, 4, -18],
-    ThumbDistal: [4, 6, -12],
-    IndexProximal: [0, -2, -32],
-    IndexIntermediate: [0, 0, -48],
-    IndexDistal: [0, 0, -30],
-    MiddleProximal: [0, 0, -34],
-    MiddleIntermediate: [0, 0, -50],
-    MiddleDistal: [0, 0, -30],
-    RingProximal: [0, 1, -38],
-    RingIntermediate: [0, 0, -52],
-    RingDistal: [0, 0, -32],
-    LittleProximal: [0, 2, -42],
-    LittleIntermediate: [0, 0, -54],
-    LittleDistal: [0, 0, -34],
+    // Half-heart C-shape: upper four fingers arch up then curve down smoothly to meet
+    // at the top cleft, while the abducted thumb drops cleanly downward into the lower V.
+    ThumbMetacarpal: [10, 2, -46],
+    ThumbProximal: [0, 4, -22],
+    ThumbDistal: [0, 0, -14],
+    IndexProximal: [0, -2, -20],
+    IndexIntermediate: [0, 0, -46],
+    IndexDistal: [0, 0, -44],
+    MiddleProximal: [0, 0, -22],
+    MiddleIntermediate: [0, 0, -48],
+    MiddleDistal: [0, 0, -46],
+    RingProximal: [0, 2, -24],
+    RingIntermediate: [0, 0, -50],
+    RingDistal: [0, 0, -48],
+    LittleProximal: [0, 4, -26],
+    LittleIntermediate: [0, 0, -52],
+    LittleDistal: [0, 0, -50],
   },
 };
 
@@ -235,6 +235,32 @@ function getPresetBoneQuat(
   );
   out.setFromEuler(euler).normalize();
   if (out.w < 0) out.set(-out.x, -out.y, -out.z, -out.w);
+  return out;
+}
+
+/**
+ * Returns canonical VRM 1.0 local Euler XYZ angles (degrees) for all 15 finger bones
+ * of the requested hand preset.
+ */
+export function getHandPresetCanonicalEulers(
+  side: 'left' | 'right' | 'both',
+  preset: ActiveHandPresetId,
+  strength = 1,
+): Partial<Record<VrmHumanBoneName, [number, number, number]>> {
+  const s = Math.max(0, Math.min(1, strength));
+  const out: Partial<Record<VrmHumanBoneName, [number, number, number]>> = {};
+  const sides: Array<'left' | 'right'> = side === 'both' ? ['left', 'right'] : [side];
+  for (const curSide of sides) {
+    for (const suffix of FINGER_SUFFIXES) {
+      const [rx, ry, rz] = LEFT_HAND_PRESET_EULERS[preset][suffix];
+      const boneName = `${curSide}${suffix}` as VrmHumanBoneName;
+      out[boneName] = [
+        Math.round(rx * s * 10) / 10,
+        Math.round((curSide === 'left' ? ry : -ry) * s * 10) / 10,
+        Math.round((curSide === 'left' ? rz : -rz) * s * 10) / 10,
+      ];
+    }
+  }
   return out;
 }
 

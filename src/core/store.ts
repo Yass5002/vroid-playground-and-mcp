@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { DEFAULT_INSPECT_SETTINGS } from './inspectUtils';
 import { computeLibraryStats } from './libraryStorage';
 import { getStoredSampleUrl, setStoredSampleUrl } from './sampleCache';
 import {
@@ -6,10 +7,14 @@ import {
   EMPTY_ANIMATION_STATE,
   EMPTY_LIBRARY_STATS,
   EMPTY_LOOK_STATE,
+  EMPTY_POSE_SCULPT_STATE,
   type AnimationState,
   type AvatarTransform,
   type BridgeConnectionStatus,
+  type CameraPreset,
+  type CameraProjection,
   type DprPreset,
+  type InspectSettings,
   type LibraryStats,
   type LoadedModelInfo,
   type LoadStatus,
@@ -17,6 +22,7 @@ import {
   type ModelLibraryItem,
   type ParameterPresetRecord,
   type PerformanceStats,
+  type PoseSculptState,
   type ReferenceMediaPatch,
   type ReferenceMediaState,
   type SheetTab,
@@ -26,6 +32,7 @@ import {
 
 const THEME_STORAGE_KEY = 'vrm-playground.theme';
 const SIDEBAR_WIDTH_STORAGE_KEY = 'vrm-playground.sidebarWidth';
+const INSPECT_STORAGE_KEY = 'vrm-playground.inspect';
 
 export const DESKTOP_SIDEBAR_MIN_WIDTH = 240;
 export const DESKTOP_SIDEBAR_MAX_WIDTH = 480;
@@ -60,8 +67,55 @@ function getInitialSidebarWidth(): number {
   return DESKTOP_SIDEBAR_DEFAULT_WIDTH;
 }
 
+function getInitialInspectSettings(): InspectSettings {
+  try {
+    const raw = window.localStorage.getItem(INSPECT_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<InspectSettings>;
+      return {
+        canvasMode: parsed.canvasMode === 'studio' ? 'studio' : 'inspect',
+        showGrid: typeof parsed.showGrid === 'boolean' ? parsed.showGrid : DEFAULT_INSPECT_SETTINGS.showGrid,
+        gridSizeM:
+          typeof parsed.gridSizeM === 'number' && Number.isFinite(parsed.gridSizeM)
+            ? Math.max(2, Math.min(24, Math.round(parsed.gridSizeM)))
+            : DEFAULT_INSPECT_SETTINGS.gridSizeM,
+        unit: parsed.unit === 'cm' || parsed.unit === 'mm' ? parsed.unit : 'm',
+        showBoneMarkers:
+          typeof parsed.showBoneMarkers === 'boolean'
+            ? parsed.showBoneMarkers
+            : DEFAULT_INSPECT_SETTINGS.showBoneMarkers,
+        showHeightRuler:
+          typeof parsed.showHeightRuler === 'boolean'
+            ? parsed.showHeightRuler
+            : DEFAULT_INSPECT_SETTINGS.showHeightRuler,
+        showMeasurements:
+          typeof parsed.showMeasurements === 'boolean'
+            ? parsed.showMeasurements
+            : DEFAULT_INSPECT_SETTINGS.showMeasurements,
+        showHud:
+          typeof parsed.showHud === 'boolean' ? parsed.showHud : DEFAULT_INSPECT_SETTINGS.showHud,
+      };
+    }
+  } catch {
+    // Use default Inspect settings
+  }
+  return { ...DEFAULT_INSPECT_SETTINGS };
+}
+
+function saveInspectSettings(settings: InspectSettings): void {
+  try {
+    window.localStorage.setItem(INSPECT_STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 interface BenchState {
   theme: ThemeMode;
+  inspect: InspectSettings;
+  cameraPreset: CameraPreset | 'custom';
+  cameraProjection: CameraProjection;
+  poseCardOpen: boolean;
   activeModelId: string | null;
   model: LoadedModelInfo | null;
   models: ModelLibraryItem[];
@@ -76,6 +130,8 @@ interface BenchState {
   infoModelId: string | null;
   retargetClipId: string | null;
   poseModalOpen: boolean;
+  sculptModalOpen: boolean;
+  poseSculpt: PoseSculptState;
   activeTab: SheetTab;
   transformMode: TransformMode;
   avatarTransform: AvatarTransform;
@@ -99,6 +155,10 @@ interface BenchState {
 
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
+  setInspectSettings: (patch: Partial<InspectSettings>) => void;
+  resetInspectSettings: () => void;
+  setCameraMeta: (preset: CameraPreset | 'custom', projection: CameraProjection) => void;
+  setPoseCardOpen: (open: boolean) => void;
   setModel: (model: LoadedModelInfo | null) => void;
   setModelLibrary: (models: ModelLibraryItem[], activeModelId: string | null) => void;
   setLibraryNotice: (notice: string | null) => void;
@@ -111,6 +171,8 @@ interface BenchState {
   setInfoModelId: (modelId: string | null) => void;
   setRetargetClipId: (clipId: string | null) => void;
   setPoseModalOpen: (open: boolean) => void;
+  setSculptModalOpen: (open: boolean) => void;
+  setPoseSculpt: (poseSculpt: PoseSculptState) => void;
   setActiveTab: (tab: SheetTab) => void;
   setTransformMode: (mode: TransformMode) => void;
   setAvatarTransform: (transform: AvatarTransform) => void;
@@ -137,6 +199,10 @@ interface BenchState {
 
 export const useBenchStore = create<BenchState>((set) => ({
   theme: getInitialTheme(),
+  inspect: getInitialInspectSettings(),
+  cameraPreset: 'perspective',
+  cameraProjection: 'perspective',
+  poseCardOpen: false,
   activeModelId: null,
   model: null,
   models: [],
@@ -151,6 +217,8 @@ export const useBenchStore = create<BenchState>((set) => ({
   infoModelId: null,
   retargetClipId: null,
   poseModalOpen: false,
+  sculptModalOpen: false,
+  poseSculpt: { ...EMPTY_POSE_SCULPT_STATE, bones: {}, modifiedBones: [], presentBones: [] },
   activeTab: 'model',
   transformMode: 'view',
   avatarTransform: {
@@ -199,6 +267,26 @@ export const useBenchStore = create<BenchState>((set) => ({
       }
       return { theme: next };
     }),
+  setInspectSettings: (patch) =>
+    set((state) => {
+      const next: InspectSettings = {
+        ...state.inspect,
+        ...patch,
+        gridSizeM:
+          patch.gridSizeM !== undefined
+            ? Math.max(2, Math.min(24, Math.round(patch.gridSizeM)))
+            : state.inspect.gridSizeM,
+      };
+      saveInspectSettings(next);
+      return { inspect: next };
+    }),
+  resetInspectSettings: () => {
+    const next = { ...DEFAULT_INSPECT_SETTINGS };
+    saveInspectSettings(next);
+    set({ inspect: next });
+  },
+  setCameraMeta: (cameraPreset, cameraProjection) => set({ cameraPreset, cameraProjection }),
+  setPoseCardOpen: (poseCardOpen) => set({ poseCardOpen }),
   setModel: (model) =>
     set((state) => {
       const activeModelId = model?.id ?? null;
@@ -234,6 +322,8 @@ export const useBenchStore = create<BenchState>((set) => ({
   setInfoModelId: (infoModelId) => set({ infoModelId }),
   setRetargetClipId: (retargetClipId) => set({ retargetClipId }),
   setPoseModalOpen: (poseModalOpen) => set({ poseModalOpen }),
+  setSculptModalOpen: (sculptModalOpen) => set({ sculptModalOpen }),
+  setPoseSculpt: (poseSculpt) => set({ poseSculpt }),
   setActiveTab: (activeTab) => set({ activeTab }),
   setTransformMode: (transformMode) => set({ transformMode }),
   setAvatarTransform: (avatarTransform) => set({ avatarTransform }),

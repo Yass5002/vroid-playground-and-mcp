@@ -129,6 +129,21 @@ export class BenchBridgeClient {
     this.connectCloudSession();
   }
 
+  public regenerateCloudSession(): void {
+    if (this.disposed) return;
+    try {
+      window.localStorage.removeItem(SESSION_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    this.token = '';
+    this.reconnectAttempt = 0;
+    useBenchStore.getState().setBridgeMcpUrl(null);
+    this.clearReconnectTimer();
+    this.closeSocketOnly();
+    this.connectCloudSession();
+  }
+
   private connectCloudSession(): void {
     this.localOrigin = '';
     this.hosted = true;

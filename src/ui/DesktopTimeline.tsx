@@ -61,7 +61,7 @@ export function DesktopTimeline({
           onClick={() => (animation.playing ? onPause() : onPlay())}
           aria-label={animation.playing ? 'Pause' : 'Play'}
           title={animation.playing ? 'Pause (Space)' : 'Play (Space)'}
-          className="flex h-8 min-w-[74px] items-center justify-center gap-1.5 rounded-md bg-[#1c6e69] px-2.5 text-xs font-medium text-white transition-colors hover:bg-[#175c58] active:bg-[#134e4a] dark:bg-[#4b9e99] dark:text-[#121616] dark:hover:bg-[#5cb0ab]"
+          className="flex h-8 min-w-[74px] items-center justify-center gap-1.5 rounded-md bg-[#196661] px-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#145450] active:bg-[#104441] dark:bg-[#5cc2bc] dark:text-[#0b1313] dark:hover:bg-[#70d1cb]"
         >
           {animation.playing ? (
             <>

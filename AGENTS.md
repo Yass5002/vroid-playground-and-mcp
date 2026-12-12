@@ -27,8 +27,11 @@ VRM Playground: offline-first Three.js test bench for VRM 0.x/1.0. UI and MCP sh
 ## Adding a feature (keep both doors equal)
 1. Add/extend the schema in `src/core/commands.ts`.
 2. Handle it in `commandExecutor.ts` (and engine if needed).
-3. Expose it as an MCP tool in `server/mcpServer.ts` and in the UI.
-4. Add or extend a smoke script; run `npm run lint`.
+3. Expose it as an MCP tool in `server/mcpServer.ts` (sync `src/ui/ConnectAiModal.tsx` prompts too) and in the UI.
+4. Add or extend a smoke/math test script; run `npm run lint`.
+
+## Pose Sculpting & Retargeting
+- `pose_sculpt` (`pose.sculptStart|Get|Set|Mirror|Reset|Stamp|Exit`) freezes any frame, edits canonical VRM 1.0 local bone rotations live (zero re-bake lag), mirrors L↔R, and stamps body-masked `poseKeyframes` into `RetargetConfig` (Stage 6c) with smooth SLERP fade-in/out and full `.vrma` export parity.
 
 ## Rules and gotchas
 - Local-only bridge: MCP is bound to loopback and requires pairing; do not weaken `security.ts`. `VRM_BENCH_TOKEN` fixes the pairing code, `VRM_BENCH_MODELS_DIR` restricts server-side file loads.

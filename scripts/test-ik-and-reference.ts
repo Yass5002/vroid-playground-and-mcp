@@ -17,6 +17,8 @@ import {
   FINGER_BONE_NAMES,
   buildVrmaFromRetargetedMotion,
   createHandTargetFromTemplate,
+  getMirroredBoneName,
+  mirrorCanonicalEulerDeg,
   normalizeRetargetConfig,
   retargetSourceMotion,
   retargetedMotionToVrmAnimation,
@@ -24,6 +26,7 @@ import {
   type RetargetedMotion,
   type VrmHumanBoneName,
 } from '../src/core/retarget';
+import { buildPoseSculptPresetBones } from '../src/engine/poseSculptPresets';
 import { COMMAND_SCHEMAS } from '../src/core/commands';
 import { validateLocalReferenceMediaFile } from '../server/security';
 
@@ -752,6 +755,252 @@ async function main(): Promise<void> {
         lWristTotalDeg <= 56.0 &&
         lElbowX > 0.12,
       `midDetour=${detourMm.toFixed(1)}mm, elbowBreakZ=${lElbowBreakDeg.toFixed(2)}°, wristTwistX=${lWristTwistDeg.toFixed(1)}°, wristTotal=${lWristTotalDeg.toFixed(1)}°, lElbowOutX=${(lElbowX * 100).toFixed(1)}cm`,
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // TEST 9: Masked Pose Keyframe Stamping + Smooth SLERP + VRMA Round-Trip
+  // -------------------------------------------------------------------------
+  {
+    const heartPreset = buildPoseSculptPresetBones('heartHands');
+    const stampedMotion = retargetSourceMotion(
+      source,
+      normalizeRetargetConfig({
+        grounding: { mode: 'off', removeDrift: false, footOffsetMm: 0, antiSkate: 0 },
+        cleanup: noDecimateCleanup,
+        poseKeyframes: [
+          {
+            id: 'pk-heart-1',
+            label: 'Two-hand heart',
+            mask: 'armsAndHands',
+            startSec: 0.4,
+            endSec: 1.4,
+            fadeInSec: 0.2,
+            fadeOutSec: 0.2,
+            strength: 1,
+            ease: 'smoothstep',
+            bones: {
+              ...heartPreset,
+              // Include a leg bone to verify 'armsAndHands' mask strictly ignores legs
+              leftUpperLeg: [60, 20, -15],
+            },
+            enabled: true,
+          },
+        ],
+      }),
+      targetHints,
+    );
+
+    const plateauFrame = 27; // t = 0.9s (inside [0.6s..1.2s] plateau)
+    const outsideFrame = 3; // t = 0.1s (outside window)
+    const blendFrame = 15; // t = 0.5s (halfway through fadeIn [0.4..0.6])
+
+    const getBoneQuat = (m: RetargetedMotion, bone: VrmHumanBoneName, frame: number) => {
+      const b = m.bones.find((x) => x.vrmBone === bone);
+      if (!b) return null;
+      return new THREE.Quaternion(
+        b.rotations[frame * 4],
+        b.rotations[frame * 4 + 1],
+        b.rotations[frame * 4 + 2],
+        b.rotations[frame * 4 + 3],
+      ).normalize();
+    };
+
+    const targetLeftArmQ = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(
+        (heartPreset.leftUpperArm![0] * Math.PI) / 180,
+        (heartPreset.leftUpperArm![1] * Math.PI) / 180,
+        (heartPreset.leftUpperArm![2] * Math.PI) / 180,
+        'XYZ',
+      ),
+    );
+    const actualLeftArmPlateau = getBoneQuat(stampedMotion, 'leftUpperArm', plateauFrame)!;
+    const plateauErrDeg = (actualLeftArmPlateau.angleTo(targetLeftArmQ) * 180) / Math.PI;
+
+    const baseLeftArmOut = getBoneQuat(baselineMotion, 'leftUpperArm', outsideFrame)!;
+    const actualLeftArmOut = getBoneQuat(stampedMotion, 'leftUpperArm', outsideFrame)!;
+    const outsideErrDeg = (actualLeftArmOut.angleTo(baseLeftArmOut) * 180) / Math.PI;
+
+    const baseLeftLegPlateau = getBoneQuat(baselineMotion, 'leftUpperLeg', plateauFrame)!;
+    const actualLeftLegPlateau = getBoneQuat(stampedMotion, 'leftUpperLeg', plateauFrame)!;
+    const legLeakDeg = (actualLeftLegPlateau.angleTo(baseLeftLegPlateau) * 180) / Math.PI;
+
+    const baseLeftArmMid = getBoneQuat(baselineMotion, 'leftUpperArm', blendFrame)!;
+    const expectedMid = baseLeftArmMid.clone().slerp(targetLeftArmQ, 0.5);
+    const actualMid = getBoneQuat(stampedMotion, 'leftUpperArm', blendFrame)!;
+    const blendMidErrDeg = (actualMid.angleTo(expectedMid) * 180) / Math.PI;
+
+    const hasCreatedFingers =
+      stampedMotion.bones.some((b) => b.vrmBone === 'leftIndexProximal') &&
+      stampedMotion.bones.some((b) => b.vrmBone === 'rightThumbDistal');
+    const stampedGlb = buildVrmaFromRetargetedMotion(stampedMotion);
+
+    check(
+      'poseKeyframe.maskedStampAndSmoothBlend',
+      stampedMotion.activePoseKeyframes === 1 &&
+        assertNoNaN(stampedMotion) &&
+        plateauErrDeg < 0.1 &&
+        outsideErrDeg < 0.01 &&
+        legLeakDeg < 0.01 &&
+        blendMidErrDeg < 0.5 &&
+        hasCreatedFingers &&
+        stampedGlb.byteLength > 1000,
+      `plateauErr=${plateauErrDeg.toFixed(3)}°, outsideErr=${outsideErrDeg.toFixed(3)}°, legLeak=${legLeakDeg.toFixed(3)}°, midBlendErr=${blendMidErrDeg.toFixed(3)}°, fingers=${hasCreatedFingers}, glb=${stampedGlb.byteLength}B`,
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // TEST 10: Pose Sculpt Command Schemas & Mirror Symmetry Math
+  // -------------------------------------------------------------------------
+  {
+    const sStart = COMMAND_SCHEMAS['pose.sculptStart'].safeParse({
+      timeSec: 10.94,
+      mask: 'armsAndHands',
+    });
+    const sGet = COMMAND_SCHEMAS['pose.sculptGet'].safeParse({});
+    const sSet = COMMAND_SCHEMAS['pose.sculptSet'].safeParse({
+      bones: { leftUpperArm: [-8, -32, -50], leftHand: [22, -14, 26] },
+      mirror: 'leftToRight',
+      handPreset: { hand: 'both', preset: 'heart', strength: 1 },
+      sculptPreset: 'heartHands',
+    });
+    const sMirror = COMMAND_SCHEMAS['pose.sculptMirror'].safeParse({ direction: 'leftToRight' });
+    const sReset = COMMAND_SCHEMAS['pose.sculptReset'].safeParse({
+      bones: ['leftUpperArm'],
+    });
+    const sStamp = COMMAND_SCHEMAS['pose.sculptStamp'].safeParse({
+      startSec: 10.6,
+      endSec: 11.45,
+      fadeInSec: 0.22,
+      fadeOutSec: 0.22,
+      mask: 'armsAndHands',
+      label: 'Two-hand heart',
+    });
+    const sExit = COMMAND_SCHEMAS['pose.sculptExit'].safeParse({});
+    const badSet = COMMAND_SCHEMAS['pose.sculptSet'].safeParse({
+      bones: { leftUpperArm: [400, 0, 0] },
+    });
+
+    const sampleDeg: [number, number, number] = [-14, -32, -58];
+    const mirroredDeg = mirrorCanonicalEulerDeg(sampleDeg);
+    const roundTripDeg = mirrorCanonicalEulerDeg(mirroredDeg);
+    const mirrorRoundTripOk =
+      roundTripDeg[0] === sampleDeg[0] &&
+      roundTripDeg[1] === sampleDeg[1] &&
+      roundTripDeg[2] === sampleDeg[2] &&
+      mirroredDeg[0] === sampleDeg[0] &&
+      mirroredDeg[1] === -sampleDeg[1] &&
+      mirroredDeg[2] === -sampleDeg[2] &&
+      getMirroredBoneName('leftIndexProximal') === 'rightIndexProximal' &&
+      getMirroredBoneName('rightHand') === 'leftHand';
+
+    check(
+      'poseSculpt.schemasAndMirrorSymmetry',
+      sStart.success &&
+        sGet.success &&
+        sSet.success &&
+        sMirror.success &&
+        sReset.success &&
+        sStamp.success &&
+        sExit.success &&
+        !badSet.success &&
+        mirrorRoundTripOk,
+      `all7Schemas=${sStart.success && sGet.success && sSet.success && sMirror.success && sReset.success && sStamp.success && sExit.success}, rejectOutOfRange=${!badSet.success}, mirrorSymmetry=${mirrorRoundTripOk}`,
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // TEST 11: 3D Forward Kinematics Geometry Check for rig-adaptive 'heartHands'
+  // -------------------------------------------------------------------------
+  {
+    const stdDims = { shX: 0.06, uaX: 0.11, laX: 0.27, hdX: 0.25, handLen: 0.16 };
+    const heartBones = buildPoseSculptPresetBones('heartHands', stdDims);
+    const fkPos = new Map<string, { pos: THREE.Vector3; quat: THREE.Quaternion }>();
+    const chain: Array<{ name: string; parent: string | null; off: [number, number, number] }> = [
+      { name: 'hips', parent: null, off: [0, 0.92, 0] },
+      { name: 'spine', parent: 'hips', off: [0, 0.1, 0] },
+      { name: 'chest', parent: 'spine', off: [0, 0.14, 0] },
+      { name: 'upperChest', parent: 'chest', off: [0, 0.14, 0] },
+      { name: 'leftShoulder', parent: 'upperChest', off: [0.06, 0.08, 0] },
+      { name: 'leftUpperArm', parent: 'leftShoulder', off: [0.11, 0, 0] },
+      { name: 'leftLowerArm', parent: 'leftUpperArm', off: [0.27, 0, 0] },
+      { name: 'leftHand', parent: 'leftLowerArm', off: [0.25, 0, 0] },
+      { name: 'leftIndexProximal', parent: 'leftHand', off: [0.082, 0.01, 0.022] },
+      { name: 'leftIndexIntermediate', parent: 'leftIndexProximal', off: [0.036, 0, 0] },
+      { name: 'leftIndexDistal', parent: 'leftIndexIntermediate', off: [0.024, 0, 0] },
+      { name: 'leftIndexTip', parent: 'leftIndexDistal', off: [0.02, 0, 0] },
+      { name: 'leftThumbMetacarpal', parent: 'leftHand', off: [0.026, -0.014, 0.024] },
+      { name: 'leftThumbProximal', parent: 'leftThumbMetacarpal', off: [0.032, 0, 0.008] },
+      { name: 'leftThumbDistal', parent: 'leftThumbProximal', off: [0.028, 0, 0] },
+      { name: 'leftThumbTip', parent: 'leftThumbDistal', off: [0.024, 0, 0] },
+      { name: 'rightShoulder', parent: 'upperChest', off: [-0.06, 0.08, 0] },
+      { name: 'rightUpperArm', parent: 'rightShoulder', off: [-0.11, 0, 0] },
+      { name: 'rightLowerArm', parent: 'rightUpperArm', off: [-0.27, 0, 0] },
+      { name: 'rightHand', parent: 'rightLowerArm', off: [-0.25, 0, 0] },
+      { name: 'rightIndexProximal', parent: 'rightHand', off: [-0.082, 0.01, 0.022] },
+      { name: 'rightIndexIntermediate', parent: 'rightIndexProximal', off: [-0.036, 0, 0] },
+      { name: 'rightIndexDistal', parent: 'rightIndexIntermediate', off: [-0.024, 0, 0] },
+      { name: 'rightIndexTip', parent: 'rightIndexDistal', off: [-0.02, 0, 0] },
+      { name: 'rightThumbMetacarpal', parent: 'rightHand', off: [-0.026, -0.014, 0.024] },
+      { name: 'rightThumbProximal', parent: 'rightThumbMetacarpal', off: [-0.032, 0, 0.008] },
+      { name: 'rightThumbDistal', parent: 'rightThumbProximal', off: [-0.028, 0, 0] },
+      { name: 'rightThumbTip', parent: 'rightThumbDistal', off: [-0.024, 0, 0] },
+    ];
+
+    for (const node of chain) {
+      const deg = heartBones[node.name as VrmHumanBoneName];
+      const localQ = deg
+        ? new THREE.Quaternion().setFromEuler(
+            new THREE.Euler(
+              (deg[0] * Math.PI) / 180,
+              (deg[1] * Math.PI) / 180,
+              (deg[2] * Math.PI) / 180,
+              'XYZ',
+            ),
+          )
+        : new THREE.Quaternion();
+      if (!node.parent) {
+        fkPos.set(node.name, { pos: new THREE.Vector3(...node.off), quat: localQ });
+      } else {
+        const p = fkPos.get(node.parent)!;
+        const pos = new THREE.Vector3(...node.off).applyQuaternion(p.quat).add(p.pos);
+        const quat = p.quat.clone().multiply(localQ).normalize();
+        fkPos.set(node.name, { pos, quat });
+      }
+    }
+
+    const chest = fkPos.get('chest')!.pos;
+    const lWrist = fkPos.get('leftHand')!.pos;
+    const rWrist = fkPos.get('rightHand')!.pos;
+    const lElbow = fkPos.get('leftLowerArm')!.pos;
+    const lIdxTip = fkPos.get('leftIndexTip')!.pos;
+    const rIdxTip = fkPos.get('rightIndexTip')!.pos;
+    const lThumbTip = fkPos.get('leftThumbTip')!.pos;
+    const rThumbTip = fkPos.get('rightThumbTip')!.pos;
+
+    const wristSpreadCm = lWrist.distanceTo(rWrist) * 100;
+    const chestClearanceCm = (0.5 * (lWrist.z + rWrist.z) - chest.z) * 100;
+    const wristHeightRelChestCm = (0.5 * (lWrist.y + rWrist.y) - chest.y) * 100;
+    const symErrCm = Math.abs(lWrist.y - rWrist.y) * 100;
+    const idxGapCm = lIdxTip.distanceTo(rIdxTip) * 100;
+    const thumbGapCm = lThumbTip.distanceTo(rThumbTip) * 100;
+    const idxAboveThumbCm = (0.5 * (lIdxTip.y + rIdxTip.y) - 0.5 * (lThumbTip.y + rThumbTip.y)) * 100;
+    const nonCrossing = lIdxTip.x > 0 && rIdxTip.x < 0 && lThumbTip.x > 0 && rThumbTip.x < 0;
+
+    check(
+      'poseSculpt.heartHandsFkGeometry',
+      nonCrossing &&
+        wristSpreadCm >= 16 &&
+        wristSpreadCm <= 25 &&
+        chestClearanceCm >= 18 &&
+        wristHeightRelChestCm >= -4 &&
+        wristHeightRelChestCm <= 15 &&
+        symErrCm < 0.5 &&
+        lElbow.x > chest.x + 0.12 &&
+        idxGapCm < 6 &&
+        thumbGapCm < 6 &&
+        idxAboveThumbCm > 4,
+      `nonCross=${nonCrossing}, wristSpread=${wristSpreadCm.toFixed(1)}cm, chestClearZ=${chestClearanceCm.toFixed(1)}cm, wristRelY=${wristHeightRelChestCm.toFixed(1)}cm, idxTipGap=${idxGapCm.toFixed(1)}cm, thumbTipGap=${thumbGapCm.toFixed(1)}cm, idxAboveThumb=${idxAboveThumbCm.toFixed(1)}cm`,
     );
   }
 

@@ -7,14 +7,21 @@ import {
   clearCachedSamples,
   getCachedSample,
   useBenchStore,
+  type ActiveHandPresetId,
   type AnimationRetargetSummary,
+  type CameraPreset,
+  type CameraProjection,
   type ClipDiagnosticsReport,
   type DprPreset,
+  type InspectSettings,
   type LookParameterSection,
+  type PoseKeyframeMask,
+  type PoseSculptPresetId,
   type PoseTelemetry,
   type ReferenceMediaMode,
   type ReferenceMediaPatch,
   type RetargetConfig,
+  type VrmHumanBoneName,
 } from '../core';
 import { VrmBenchEngine } from '../engine';
 import { BottomSheet } from './BottomSheet';
@@ -23,7 +30,7 @@ import { ControlContents } from './ControlContents';
 import { DesktopTimeline } from './DesktopTimeline';
 import { ConnectAiModal } from './ConnectAiModal';
 import { ModelInfoModal } from './ModelInfoModal';
-import { PoseTelemetryModal } from './PoseTelemetryModal';
+import { PoseSculptModal } from './PoseSculptModal';
 import { RetargetModal, type RetargetExportOptions } from './RetargetModal';
 import { ShortcutsModal } from './ShortcutsModal';
 import { SidePanel } from './SidePanel';
@@ -51,14 +58,19 @@ export function AppShell() {
   const setInfoModelId = useBenchStore((s) => s.setInfoModelId);
   const retargetClipId = useBenchStore((s) => s.retargetClipId);
   const setRetargetClipId = useBenchStore((s) => s.setRetargetClipId);
-  const poseModalOpen = useBenchStore((s) => s.poseModalOpen);
-  const setPoseModalOpen = useBenchStore((s) => s.setPoseModalOpen);
+  const poseCardOpen = useBenchStore((s) => s.poseCardOpen);
+  const setPoseCardOpen = useBenchStore((s) => s.setPoseCardOpen);
+  const sculptModalOpen = useBenchStore((s) => s.sculptModalOpen);
+  const setSculptModalOpen = useBenchStore((s) => s.setSculptModalOpen);
+  const poseSculpt = useBenchStore((s) => s.poseSculpt);
+  const inspect = useBenchStore((s) => s.inspect);
   const showFps = useBenchStore((s) => s.showFps);
   const toggleFps = useBenchStore((s) => s.toggleFps);
   const sampleUrl = useBenchStore((s) => s.sampleUrl);
   const desktopPanelOpen = useBenchStore((s) => s.desktopPanelOpen);
   const setDesktopPanelOpen = useBenchStore((s) => s.setDesktopPanelOpen);
   const desktopPanelWidth = useBenchStore((s) => s.desktopPanelWidth);
+  const sheetOpen = useBenchStore((s) => s.sheetOpen);
   const paletteOpen = useBenchStore((s) => s.paletteOpen);
   const setPaletteOpen = useBenchStore((s) => s.setPaletteOpen);
   const shortcutsOpen = useBenchStore((s) => s.shortcutsOpen);
@@ -79,6 +91,7 @@ export function AppShell() {
   const [poseTelemetry, setPoseTelemetry] = useState<PoseTelemetry | null>(null);
   const [poseError, setPoseError] = useState<string | null>(null);
   const [poseIncludeAllBones, setPoseIncludeAllBones] = useState(false);
+  const [sculptError, setSculptError] = useState<string | null>(null);
 
   const isOnline = useOnlineStatus();
   const hasDesktopTimeline = Boolean(
@@ -126,31 +139,43 @@ export function AppShell() {
     executorRef.current = executor;
 
     try {
-      const engine = new VrmBenchEngine(container, useBenchStore.getState().theme, {
-        onTransformChange: (transform) => {
-          useBenchStore.getState().setAvatarTransform(transform);
+      const initialState = useBenchStore.getState();
+      const engine = new VrmBenchEngine(
+        container,
+        initialState.theme,
+        {
+          onTransformChange: (transform) => {
+            useBenchStore.getState().setAvatarTransform(transform);
+          },
+          onAnimationChange: (animState) => {
+            useBenchStore.getState().setAnimation(animState);
+          },
+          onLookChange: (lookState) => {
+            useBenchStore.getState().setLook(lookState);
+          },
+          onPoseSculptChange: (sculptState) => {
+            useBenchStore.getState().setPoseSculpt(sculptState);
+          },
+          onCameraMetaChange: (preset, projection) => {
+            useBenchStore.getState().setCameraMeta(preset, projection);
+          },
+          onPerfUpdate: (stats) => {
+            useBenchStore.getState().setPerf(stats);
+          },
+          onContextLost: () => {
+            useBenchStore.getState().setLoadStatus({
+              phase: 'error',
+              error: '3D view paused. Reload to restore.',
+            });
+          },
+          onContextRestored: () => {
+            useBenchStore.getState().setLoadStatus({ phase: 'idle' });
+          },
         },
-        onAnimationChange: (animState) => {
-          useBenchStore.getState().setAnimation(animState);
-        },
-        onLookChange: (lookState) => {
-          useBenchStore.getState().setLook(lookState);
-        },
-        onPerfUpdate: (stats) => {
-          useBenchStore.getState().setPerf(stats);
-        },
-        onContextLost: () => {
-          useBenchStore.getState().setLoadStatus({
-            phase: 'error',
-            error: '3D view paused. Reload to restore.',
-          });
-        },
-        onContextRestored: () => {
-          useBenchStore.getState().setLoadStatus({ phase: 'idle' });
-        },
-      });
+        initialState.inspect,
+      );
       engineRef.current = engine;
-      engine.setDprPreset(useBenchStore.getState().dprPreset);
+      engine.setDprPreset(initialState.dprPreset);
       useBenchStore.getState().setLook(engine.getLookState());
       setEngineReady(true);
       void executor.hydrateFromLibrary();
@@ -187,6 +212,22 @@ export function AppShell() {
     referenceMedia?.visible,
     handleViewportResize,
   ]);
+
+  // Keep avatar centered in unobscured area when the mobile bottom sheet is open
+  useEffect(() => {
+    const updateMobileInset = () => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      if (window.innerWidth < 768 && useBenchStore.getState().sheetOpen) {
+        engine.setViewportInset({ bottom: Math.round(window.innerHeight * 0.42), right: 0 });
+      } else {
+        engine.setViewportInset({ bottom: 0, right: 0 });
+      }
+    };
+    updateMobileInset();
+    window.addEventListener('resize', updateMobileInset);
+    return () => window.removeEventListener('resize', updateMobileInset);
+  }, [sheetOpen, engineReady]);
 
   const handleOpenFilePicker = useCallback(() => {
     const input = fileInputRef.current;
@@ -656,20 +697,116 @@ export function AppShell() {
   }, [poseIncludeAllBones]);
 
   const handleOpenPose = useCallback(() => {
-    setPoseModalOpen(true);
-    void refreshPoseTelemetry();
-  }, [refreshPoseTelemetry, setPoseModalOpen]);
+    const store = useBenchStore.getState();
+    const nextOpen = !store.poseCardOpen;
+    store.setPoseCardOpen(nextOpen);
+    if (nextOpen) {
+      store.setActiveTab('animation');
+      store.setDesktopPanelOpen(true);
+      if (window.innerWidth < 768) {
+        store.setSheetOpen(true);
+      }
+      void refreshPoseTelemetry();
+    }
+  }, [refreshPoseTelemetry]);
+
+  const handleOpenSculpt = useCallback(
+    (opts?: { timeSec?: number; clipId?: string; mask?: PoseKeyframeMask }) => {
+      setSculptError(null);
+      setRetargetClipId(null);
+      void executorRef.current
+        ?.execute('pose.sculptStart', opts ?? {}, { source: 'human' })
+        .then((res) => {
+          if (!res) return;
+          if (res.ok) {
+            setSculptModalOpen(true);
+          } else {
+            setSculptError(res.error.message);
+          }
+        });
+    },
+    [setRetargetClipId, setSculptModalOpen],
+  );
+
+  const handleSculptSetBones = useCallback(
+    (opts: {
+      bones?: Partial<Record<VrmHumanBoneName, [number, number, number]>>;
+      handPreset?: { hand: 'left' | 'right' | 'both'; preset: ActiveHandPresetId; strength?: number };
+      sculptPreset?: PoseSculptPresetId;
+      mask?: PoseKeyframeMask;
+    }) => {
+      void executorRef.current
+        ?.execute('pose.sculptSet', opts, { source: 'human' })
+        .then((res) => {
+          if (res && !res.ok) setSculptError(res.error.message);
+          else setSculptError(null);
+        });
+    },
+    [],
+  );
+
+  const handleSculptMirror = useCallback((direction: 'leftToRight' | 'rightToLeft') => {
+    void executorRef.current
+      ?.execute('pose.sculptMirror', { direction }, { source: 'human' })
+      .then((res) => {
+        if (res && !res.ok) setSculptError(res.error.message);
+        else setSculptError(null);
+      });
+  }, []);
+
+  const handleSculptReset = useCallback((bones?: VrmHumanBoneName[]) => {
+    void executorRef.current
+      ?.execute('pose.sculptReset', bones ? { bones } : {}, { source: 'human' })
+      .then((res) => {
+        if (res && !res.ok) setSculptError(res.error.message);
+        else setSculptError(null);
+      });
+  }, []);
+
+  const handleSculptStamp = useCallback(
+    (opts: {
+      startSec: number;
+      endSec: number;
+      fadeInSec: number;
+      fadeOutSec: number;
+      mask: PoseKeyframeMask;
+      label?: string;
+      exitAfterStamp?: boolean;
+    }) => {
+      void executorRef.current
+        ?.execute('pose.sculptStamp', opts, { source: 'human' })
+        .then((res) => {
+          if (!res) return;
+          if (res.ok) {
+            setSculptError(null);
+            const payload = res.data as { retarget?: AnimationRetargetSummary };
+            if (payload.retarget && retargetClipId === payload.retarget.clipId) {
+              setRetargetSummary(payload.retarget);
+            }
+          } else {
+            setSculptError(res.error.message);
+          }
+        });
+    },
+    [retargetClipId],
+  );
+
+  const handleCloseSculpt = useCallback(() => {
+    setSculptModalOpen(false);
+    setSculptError(null);
+    void executorRef.current?.execute('pose.sculptExit', { restoreFrame: true }, { source: 'human' });
+  }, [setSculptModalOpen]);
 
   useEffect(() => {
-    if (!poseModalOpen) return;
+    if (!poseCardOpen) return;
     if (!activeModelId) {
-      setPoseModalOpen(false);
+      setPoseCardOpen(false);
       setPoseTelemetry(null);
       return;
     }
     void refreshPoseTelemetry();
   }, [
-    poseModalOpen,
+    poseCardOpen,
     activeModelId,
     animation.activeClipId,
     animation.timeSec,
@@ -678,16 +815,16 @@ export function AppShell() {
     retargetSummary,
     poseIncludeAllBones,
     refreshPoseTelemetry,
-    setPoseModalOpen,
+    setPoseCardOpen,
   ]);
 
   useEffect(() => {
-    if (!poseModalOpen || !activeModelId || !animation.playing) return;
+    if (!poseCardOpen || !activeModelId || !animation.playing) return;
     const id = window.setInterval(() => {
       void refreshPoseTelemetry();
     }, 200);
     return () => window.clearInterval(id);
-  }, [poseModalOpen, activeModelId, animation.playing, refreshPoseTelemetry]);
+  }, [poseCardOpen, activeModelId, animation.playing, refreshPoseTelemetry]);
 
   useEffect(() => {
     if (!retargetClipId) {
@@ -710,6 +847,26 @@ export function AppShell() {
 
   const handleFrameAvatar = useCallback(() => {
     void executorRef.current?.execute('camera.frame', { instant: false }, { source: 'human' });
+  }, []);
+
+  const handleCameraPreset = useCallback((preset: CameraPreset) => {
+    void executorRef.current?.execute(
+      'camera.preset',
+      { preset, instant: false },
+      { source: 'human' },
+    );
+  }, []);
+
+  const handleCameraProjection = useCallback((projection: CameraProjection) => {
+    void executorRef.current?.execute(
+      'camera.set',
+      { projection, instant: true },
+      { source: 'human' },
+    );
+  }, []);
+
+  const handleUpdateInspect = useCallback((patch: Partial<InspectSettings>) => {
+    void executorRef.current?.execute('scene.setInspectSettings', patch, { source: 'human' });
   }, []);
 
   const handleCycleModel = useCallback(
@@ -977,14 +1134,64 @@ export function AppShell() {
       });
     }
 
-    items.push({
-      id: 'reset-view',
-      label: 'Reset view',
-      group: 'View',
-      shortcut: 'R',
-      keywords: 'camera origin avatar',
-      run: handleReset,
-    });
+    items.push(
+      {
+        id: 'reset-view',
+        label: 'Reset view',
+        group: 'View',
+        shortcut: 'R',
+        keywords: 'camera origin avatar',
+        run: handleReset,
+      },
+      {
+        id: 'camera-front',
+        label: 'Camera: Front (Ortho)',
+        group: 'View',
+        keywords: 'front orthographic preset camera',
+        run: () => handleCameraPreset('front'),
+      },
+      {
+        id: 'camera-side',
+        label: 'Camera: Side (Ortho)',
+        group: 'View',
+        keywords: 'side profile orthographic preset camera',
+        run: () => handleCameraPreset('side'),
+      },
+      {
+        id: 'camera-top',
+        label: 'Camera: Top (Ortho)',
+        group: 'View',
+        keywords: 'top overhead orthographic preset camera',
+        run: () => handleCameraPreset('top'),
+      },
+      {
+        id: 'camera-perspective',
+        label: 'Camera: 3/4 Perspective',
+        group: 'View',
+        keywords: 'perspective 3/4 preset camera',
+        run: () => handleCameraPreset('perspective'),
+      },
+      {
+        id: 'camera-face',
+        label: 'Camera: Face close-up',
+        group: 'View',
+        keywords: 'face head portrait close-up preset camera',
+        run: () => handleCameraPreset('face'),
+      },
+      {
+        id: 'toggle-canvas-mode',
+        label:
+          inspect.canvasMode === 'inspect'
+            ? 'Canvas: Switch to Studio mode'
+            : 'Canvas: Switch to Inspect mode',
+        group: 'View',
+        keywords: 'inspect studio neutral gray flat lighting background',
+        run: () =>
+          handleUpdateInspect({
+            canvasMode: inspect.canvasMode === 'inspect' ? 'studio' : 'inspect',
+          }),
+      },
+    );
 
     if (model && animation.activeClipId) {
       items.push({
@@ -1153,6 +1360,7 @@ export function AppShell() {
     animation.loop,
     animation.playing,
     desktopPanelOpen,
+    handleCameraPreset,
     handleClearReference,
     handleConfigureAnimation,
     handleConfigureReference,
@@ -1174,6 +1382,8 @@ export function AppShell() {
     handleStopAnimation,
     handleToggleReferenceVisible,
     handleUnloadModel,
+    handleUpdateInspect,
+    inspect.canvasMode,
     look.changedCount,
     model,
     models,
@@ -1225,6 +1435,15 @@ export function AppShell() {
       onOpenRetarget={handleOpenRetarget}
       onExportVrma={(clipId) => handleExportVrma(clipId)}
       onOpenPose={handleOpenPose}
+      poseTelemetry={poseTelemetry}
+      poseError={poseError}
+      poseIncludeAllBones={poseIncludeAllBones}
+      onTogglePoseAllBones={setPoseIncludeAllBones}
+      onRefreshPose={() => void refreshPoseTelemetry()}
+      onOpenSculpt={() => handleOpenSculpt()}
+      onCameraPreset={handleCameraPreset}
+      onCameraProjection={handleCameraProjection}
+      onUpdateInspect={handleUpdateInspect}
       onClearStorage={() => void handleClearStorage()}
       onDprPreset={handleDprPreset}
       onDismissError={handleDismissError}
@@ -1281,11 +1500,11 @@ export function AppShell() {
             <button
               type="button"
               onClick={() => setConnectOpen(true)}
-              className="ml-1 flex min-h-[36px] items-center gap-1.5 rounded-md bg-[#1c6e69] px-3 text-xs font-medium whitespace-nowrap text-white hover:bg-[#175c58] dark:bg-[#4b9e99] dark:text-[#121616] dark:hover:bg-[#5cb0ab]"
+              className="ml-1 flex min-h-[36px] items-center gap-1.5 rounded-md bg-[#196661] px-3 text-xs font-semibold whitespace-nowrap text-white hover:bg-[#145450] dark:bg-[#5cc2bc] dark:text-[#0b1313] dark:hover:bg-[#70d1cb]"
             >
               <span>Connect AI</span>
               {bridgeMode ? (
-                <span className="rounded bg-black/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide">
+                <span className="rounded bg-black/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide">
                   {bridgeMode}
                 </span>
               ) : null}
@@ -1384,14 +1603,16 @@ export function AppShell() {
         libraryItem={infoModelItem}
         onClose={() => setInfoModelId(null)}
       />
-      <PoseTelemetryModal
-        open={poseModalOpen}
-        telemetry={poseTelemetry}
-        error={poseError}
-        includeAllBones={poseIncludeAllBones}
-        onToggleAllBones={setPoseIncludeAllBones}
-        onRefresh={() => void refreshPoseTelemetry()}
-        onClose={() => setPoseModalOpen(false)}
+      <PoseSculptModal
+        open={sculptModalOpen}
+        sculpt={poseSculpt}
+        error={sculptError}
+        hasActiveClip={Boolean(animation.activeClipId)}
+        onSetBones={handleSculptSetBones}
+        onMirror={handleSculptMirror}
+        onReset={handleSculptReset}
+        onStamp={handleSculptStamp}
+        onClose={handleCloseSculpt}
       />
       <RetargetModal
         open={retargetClipId !== null}
@@ -1404,7 +1625,16 @@ export function AppShell() {
         }
         hasActiveModel={Boolean(model)}
         onClose={() => setRetargetClipId(null)}
-        onOpenPose={handleOpenPose}
+        onOpenPose={() => {
+          setRetargetClipId(null);
+          const store = useBenchStore.getState();
+          store.setPoseCardOpen(true);
+          store.setActiveTab('animation');
+          store.setDesktopPanelOpen(true);
+          if (window.innerWidth < 768) store.setSheetOpen(true);
+          void refreshPoseTelemetry();
+        }}
+        onOpenSculptAt={(clipId, timeSec, mask) => handleOpenSculpt({ clipId, timeSec, mask })}
         onUpdateConfig={handleUpdateRetargetConfig}
         onAutoPolish={handleAutoPolish}
         onResetConfig={handleResetRetargetConfig}
@@ -1417,6 +1647,7 @@ export function AppShell() {
           bridgeMode={bridgeMode}
           localBridgeAvailable={localBridgeAvailable}
           onRecheckLocal={() => bridgeRef.current?.recheckLocalBridge() ?? Promise.resolve(false)}
+          onRegenerateCloudSession={() => bridgeRef.current?.regenerateCloudSession()}
           onClose={() => setConnectOpen(false)}
         />
       )}
@@ -1464,7 +1695,7 @@ export function AppShell() {
             )}
             <button
               type="submit"
-              className="mt-3 flex min-h-[44px] w-full items-center justify-center rounded-md bg-[#1c6e69] px-4 text-sm font-medium text-white transition-colors hover:bg-[#175c58] dark:bg-[#4b9e99] dark:text-[#121616] dark:hover:bg-[#5cb0ab]"
+              className="mt-3 flex min-h-[44px] w-full items-center justify-center rounded-md bg-[#196661] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#145450] dark:bg-[#5cc2bc] dark:text-[#0b1313] dark:hover:bg-[#70d1cb]"
             >
               Pair
             </button>

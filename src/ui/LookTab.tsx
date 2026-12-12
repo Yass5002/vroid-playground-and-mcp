@@ -69,6 +69,101 @@ function downloadPresetJson(preset: ParameterPresetRecord): void {
   URL.revokeObjectURL(url);
 }
 
+interface DenseExpressionRowProps {
+  desc: LookParameterDescriptor;
+  onChange: (value: number) => void;
+  onReset: () => void;
+}
+
+function DenseExpressionRow({ desc, onChange, onReset }: DenseExpressionRowProps) {
+  const min = desc.min ?? 0;
+  const max = desc.max ?? 1;
+  const step = desc.step ?? 0.01;
+  const numVal = typeof desc.value === 'number' ? desc.value : Number(desc.value) || 0;
+
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+
+  const commitDraft = (raw: string) => {
+    const parsed = Number.parseFloat(raw);
+    if (Number.isFinite(parsed)) {
+      const clamped = Math.min(max, Math.max(min, parsed));
+      onChange(Number(clamped.toFixed(3)));
+    }
+    setEditing(false);
+  };
+
+  return (
+    <div
+      className={`flex min-h-[38px] items-center gap-2 rounded-md border bg-[#f7f8f6] px-2.5 py-1 md:min-h-[32px] dark:bg-[#2c3033] ${
+        desc.changed
+          ? 'border-[#196661]/60 dark:border-[#5cc2bc]/60'
+          : 'border-[#cfd3cd] dark:border-[#495055]'
+      }`}
+    >
+      <span
+        title={desc.label}
+        className="w-[74px] shrink-0 truncate text-xs text-[#1c1f1e] dark:text-[#ecefeb]"
+      >
+        {desc.label}
+      </span>
+      <input
+        type="range"
+        aria-label={desc.label}
+        min={min}
+        max={max}
+        step={step}
+        value={numVal}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="bench-range bench-range-dense min-w-0 flex-1 cursor-pointer"
+      />
+      <input
+        type="text"
+        inputMode="decimal"
+        aria-label={`${desc.label} value`}
+        value={editing ? draft : numVal.toFixed(2)}
+        onFocus={(e) => {
+          setEditing(true);
+          setDraft(numVal.toFixed(2));
+          e.currentTarget.select();
+        }}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => commitDraft(draft)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            commitDraft(draft);
+            e.currentTarget.blur();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            setEditing(false);
+            e.currentTarget.blur();
+          }
+        }}
+        className={`h-6 w-[46px] shrink-0 rounded border px-1 text-right font-mono text-[11px] tabular-nums focus:border-[#196661] focus:outline-none dark:focus:border-[#5cc2bc] ${
+          desc.changed
+            ? 'border-[#196661]/55 bg-white font-medium text-[#196661] dark:border-[#5cc2bc]/55 dark:bg-[#232629] dark:text-[#6fd1cb]'
+            : 'border-[#d4d7d1] bg-white text-[#464c49] dark:border-[#43494d] dark:bg-[#232629] dark:text-[#b4bcba]'
+        }`}
+      />
+      <button
+        type="button"
+        disabled={!desc.changed}
+        tabIndex={desc.changed ? 0 : -1}
+        onClick={onReset}
+        aria-label={`Reset ${desc.label}`}
+        title={`Reset ${desc.label}`}
+        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded text-[#464c49] hover:bg-[#e7e9e5] hover:text-[#1c1f1e] dark:text-[#b4bcba] dark:hover:bg-[#363c40] dark:hover:text-[#ecefeb] ${
+          desc.changed ? '' : 'pointer-events-none invisible'
+        }`}
+      >
+        <RotateCcw className="h-3 w-3" />
+      </button>
+    </div>
+  );
+}
+
 export function LookTab({
   onSetParameters,
   onResetParameters,
@@ -102,11 +197,11 @@ export function LookTab({
   const [presetMenu, setPresetMenu] = useState<ContextMenuState | null>(null);
 
   const solidPrimaryBtn =
-    'bg-[#1c6e69] text-white hover:bg-[#175c58] active:bg-[#134e4a] dark:bg-[#4b9e99] dark:text-[#121616] dark:hover:bg-[#5cb0ab]';
+    'bg-[#196661] text-white font-semibold hover:bg-[#145450] active:bg-[#104441] dark:bg-[#5cc2bc] dark:text-[#0b1313] dark:hover:bg-[#70d1cb]';
   const solidSecondaryBtn =
     'border border-[#cfd3cd] bg-[#f7f8f6] text-[#1c1f1e] hover:bg-[#e7e9e5] active:bg-[#dcdfda] dark:border-[#495055] dark:bg-[#2c3033] dark:text-[#ecefeb] dark:hover:bg-[#363c40] dark:active:bg-[#3f454a]';
   const solidMutedBtn =
-    'border border-[#cfd3cd] bg-[#f7f8f6] text-[#464c49] hover:bg-[#e7e9e5] hover:text-[#1c1f1e] dark:border-[#495055] dark:bg-[#2c3033] dark:text-[#b4bcba] dark:hover:bg-[#363c40] dark:hover:text-[#ecefeb]';
+    'border border-[#cfd3cd] bg-[#f7f8f6] text-[#464c49] hover:bg-[#e7e9e5] hover:text-[#1c1f1e] dark:border-[#495055] dark:bg-[#2c3033] dark:text-[#b8c1bf] dark:hover:bg-[#363c40] dark:hover:text-[#ecefeb]';
 
   const paramsBySection = useMemo(() => {
     const map = new Map<LookParameterSection, LookParameterDescriptor[]>();
@@ -396,9 +491,9 @@ export function LookTab({
           aria-label={desc.label}
           aria-checked={checked}
           onClick={() => onSetParameters({ [desc.id]: !checked })}
-          className={`flex min-h-[36px] min-w-[64px] items-center justify-center rounded-md border px-3 text-xs font-medium transition-colors md:min-h-[30px] ${
+          className={`flex min-h-[36px] min-w-[64px] items-center justify-center rounded-md border px-3 text-xs font-semibold transition-colors md:min-h-[30px] ${
             checked
-              ? 'border-[#1c6e69] bg-[#1c6e69] text-white dark:border-[#4b9e99] dark:bg-[#4b9e99] dark:text-[#121616]'
+              ? 'border-[#196661] bg-[#196661] text-white dark:border-[#5cc2bc] dark:bg-[#5cc2bc] dark:text-[#0b1313]'
               : solidMutedBtn
           }`}
         >
@@ -457,19 +552,19 @@ export function LookTab({
 
       {/* Presets section */}
       <section className="space-y-1.5">
-        <div className="sheet-row flex items-center justify-between gap-1 rounded-md border border-[#d4d7d1]/90 px-2.5 py-1.5 dark:border-[#3d4347]/90">
+        <div className="sheet-row flex items-center justify-between gap-1.5 rounded-md border border-[#d4d7d1]/90 px-2.5 py-1.5 dark:border-[#3d4347]/90">
           <button
             type="button"
             onClick={() => toggleSection('presets')}
             aria-expanded={Boolean(openSections.presets)}
-            className="flex min-h-[36px] min-w-0 flex-1 items-center gap-1.5 text-left md:min-h-[30px]"
+            className="flex min-h-[36px] min-w-0 shrink-0 items-center gap-1.5 text-left md:min-h-[30px]"
           >
             {openSections.presets ? (
               <ChevronDown className="sheet-muted h-3.5 w-3.5 shrink-0" />
             ) : (
               <ChevronRight className="sheet-muted h-3.5 w-3.5 shrink-0" />
             )}
-            <span className="truncate text-xs font-semibold text-[#1c1f1e] dark:text-[#ecefeb]">
+            <span className="whitespace-nowrap text-xs font-semibold text-[#1c1f1e] dark:text-[#ecefeb]">
               Presets{presets.length > 0 ? ` (${presets.length})` : ''}
             </span>
           </button>
@@ -488,16 +583,16 @@ export function LookTab({
                   ? `Reset all (${look.changedCount} changed)`
                   : 'All parameters at default'
               }
-              className={`flex h-9 min-w-[62px] items-center justify-center gap-1 rounded-md border px-2 text-xs font-medium whitespace-nowrap transition-colors md:h-7 ${
+              className={`flex h-9 items-center justify-center gap-1 rounded-md border px-1.5 text-xs font-medium whitespace-nowrap transition-colors md:h-7 ${
                 look.changedCount > 0
-                  ? 'border-[#1c6e69]/65 bg-[#f7f8f6] text-[#1c6e69] hover:bg-[#e7e9e5] dark:border-[#52aaa5]/65 dark:bg-[#2c3033] dark:text-[#52aaa5] dark:hover:bg-[#363c40]'
+                  ? 'border-[#196661]/65 bg-[#f7f8f6] text-[#196661] hover:bg-[#e7e9e5] dark:border-[#5cc2bc]/65 dark:bg-[#2c3033] dark:text-[#6fd1cb] dark:hover:bg-[#363c40]'
                   : 'cursor-not-allowed border-[#cfd3cd] bg-[#f7f8f6] text-[#5c625f] opacity-40 dark:border-[#495055] dark:bg-[#2c3033] dark:text-[#989e9b]'
               }`}
             >
               <RotateCcw className="h-3.5 w-3.5 shrink-0" />
-              <span className="font-mono tabular-nums">
-                {look.changedCount > 0 ? look.changedCount : 'Reset'}
-              </span>
+              {look.changedCount > 0 && (
+                <span className="font-mono text-[11px] tabular-nums">{look.changedCount}</span>
+              )}
             </button>
             <button
               type="button"
@@ -507,9 +602,9 @@ export function LookTab({
               }}
               aria-label="Save preset"
               title="Save preset"
-              className={`flex h-9 items-center gap-1 rounded-md px-2 text-xs font-medium md:h-7 ${solidSecondaryBtn}`}
+              className={`flex h-9 items-center gap-1 rounded-md px-2 text-xs font-medium whitespace-nowrap md:h-7 ${solidSecondaryBtn}`}
             >
-              <BookmarkPlus className="h-3.5 w-3.5" />
+              <BookmarkPlus className="h-3.5 w-3.5 shrink-0" />
               <span>Save</span>
             </button>
             <button
@@ -522,7 +617,7 @@ export function LookTab({
               }}
               aria-label="Import preset JSON"
               title="Import preset JSON"
-              className={`flex h-9 w-9 items-center justify-center rounded-md md:h-7 md:w-7 ${solidMutedBtn}`}
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-md md:h-7 md:w-7 ${solidMutedBtn}`}
             >
               <Upload className="h-3.5 w-3.5" />
             </button>
@@ -724,20 +819,31 @@ export function LookTab({
                 disabled={changedInSection === 0}
                 tabIndex={changedInSection > 0 ? 0 : -1}
                 onClick={() => onResetParameters({ section })}
-                aria-label={`Reset ${SECTION_LABELS[section]}`}
-                title={`Reset ${SECTION_LABELS[section]}`}
-                className={`flex h-9 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium md:h-7 ${solidMutedBtn} ${
-                  changedInSection > 0 ? '' : 'pointer-events-none invisible'
+                aria-label={`Reset all ${SECTION_LABELS[section].toLowerCase()}`}
+                title={`Reset all ${SECTION_LABELS[section].toLowerCase()}`}
+                className={`flex h-9 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium whitespace-nowrap md:h-7 ${
+                  section === 'expressions'
+                    ? changedInSection > 0
+                      ? 'border border-[#196661]/65 bg-[#f7f8f6] text-[#196661] hover:bg-[#e7e9e5] dark:border-[#5cc2bc]/65 dark:bg-[#2c3033] dark:text-[#6fd1cb] dark:hover:bg-[#363c40]'
+                      : 'cursor-not-allowed border border-[#cfd3cd] bg-[#f7f8f6] text-[#5c625f] opacity-45 dark:border-[#495055] dark:bg-[#2c3033] dark:text-[#989e9b]'
+                    : `${solidMutedBtn} ${changedInSection > 0 ? '' : 'pointer-events-none invisible'}`
                 }`}
               >
-                <RotateCcw className="h-3 w-3" />
-                <span>Reset</span>
+                <RotateCcw className="h-3 w-3 shrink-0" />
+                <span>{section === 'expressions' ? 'Reset All' : 'Reset'}</span>
               </button>
             </div>
 
             {open && section === 'expressions' && (
-              <div className="space-y-1.5">
-                {sectionParams.map((desc) => renderNumberRow(desc))}
+              <div className="space-y-1">
+                {sectionParams.map((desc) => (
+                  <DenseExpressionRow
+                    key={desc.id}
+                    desc={desc}
+                    onChange={(val) => onSetParameters({ [desc.id]: val })}
+                    onReset={() => onResetParameters({ ids: [desc.id] })}
+                  />
+                ))}
               </div>
             )}
 

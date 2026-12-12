@@ -193,6 +193,7 @@ html.dark .sheet-muted {
 /* Subtle flat scrollbar matching light and soft-charcoal themes */
 .bench-scroll {
   scrollbar-width: thin;
+  scrollbar-gutter: stable;
   scrollbar-color: #c2c6bf transparent;
 }
 
@@ -228,4 +229,18 @@ html.dark .bench-scroll::-webkit-scrollbar-thumb:hover {
   background-color: #616a70;
 }
 
+/* Compact precision range slider for dense expression rows */
+input[type="range"].bench-range-dense {
+  height: 22px;
+}
 
+input[type="range"].bench-range-dense::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+  margin-top: -5.5px;
+}
+
+input[type="range"].bench-range-dense::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+}

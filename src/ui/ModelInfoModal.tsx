@@ -1,6 +1,12 @@
 import { useEffect } from 'react';
-import { X } from 'lucide-react';
-import { formatByteSize, type LoadedModelInfo, type ModelLibraryItem, type VrmFileMetadata } from '../core';
+import { AlertTriangle, X } from 'lucide-react';
+import {
+  assessModelWeight,
+  formatByteSize,
+  type LoadedModelInfo,
+  type ModelLibraryItem,
+  type VrmFileMetadata,
+} from '../core';
 
 interface ModelInfoModalProps {
   open: boolean;
@@ -20,12 +26,24 @@ function buildMetadataRows(
   fileName: string,
   sizeBytes: number,
   vrmVersion: '0.x' | '1.0',
+  model: LoadedModelInfo | null,
 ): { general: InfoRow[]; usage: InfoRow[] } {
   const general: InfoRow[] = [
     { label: 'File', value: fileName, mono: true },
     { label: 'Size', value: formatByteSize(sizeBytes), mono: true },
     { label: 'Format', value: `VRM ${meta?.specVersion ?? vrmVersion}`, mono: true },
   ];
+
+  if (model) {
+    general.push(
+      { label: 'Height', value: `${model.height.toFixed(2)} m`, mono: true },
+      { label: 'Triangles', value: model.triangleCount.toLocaleString(), mono: true },
+      { label: 'Draw calls', value: String(model.drawCalls), mono: true },
+      { label: 'Textures (VRAM)', value: formatByteSize(model.textureMemoryBytes), mono: true },
+      { label: 'Materials', value: String(model.materialCount), mono: true },
+      { label: 'Bones / Springs', value: `${model.boneCount} / ${model.springBoneCount}`, mono: true },
+    );
+  }
 
   if (meta?.version) general.push({ label: 'Version', value: meta.version, mono: true });
   if (meta?.authors && meta.authors.length > 0) {
@@ -88,7 +106,8 @@ export function ModelInfoModal({ open, model, libraryItem, onClose }: ModelInfoM
   const vrmVersion = model?.vrmVersion ?? libraryItem?.vrmVersion ?? '1.0';
   const meta = model?.meta ?? libraryItem?.meta;
 
-  const { general, usage } = buildMetadataRows(meta, fileName, sizeBytes, vrmVersion);
+  const { general, usage } = buildMetadataRows(meta, fileName, sizeBytes, vrmVersion, model);
+  const weightWarning = assessModelWeight(model ?? { sizeBytes });
 
   return (
     <div
@@ -117,6 +136,27 @@ export function ModelInfoModal({ open, model, libraryItem, onClose }: ModelInfoM
         </div>
 
         <div className="bench-scroll max-h-[72dvh] space-y-4 overflow-y-auto p-4">
+          {weightWarning && (
+            <div
+              role="status"
+              className={`rounded-md border p-3 text-xs ${
+                weightWarning.severity === 'red'
+                  ? 'border-[#c95248] bg-[#f8e6e4] text-[#8d241d] dark:border-[#b94b43] dark:bg-[#3d2322] dark:text-[#f5a49d]'
+                  : 'border-[#c99b44] bg-[#f8f1e0] text-[#78510f] dark:border-[#9e772f] dark:bg-[#352d1d] dark:text-[#ebd08a]'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 font-semibold">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span>{weightWarning.headline}</span>
+              </div>
+              <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[11px]">
+                {weightWarning.reasons.map((reason, idx) => (
+                  <li key={idx}>{reason}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           <section className="space-y-1.5">
             <h3 className="text-[11px] font-semibold text-[#5c625f] dark:text-[#989e9b]">
               Details

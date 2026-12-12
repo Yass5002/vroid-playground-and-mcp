@@ -1,7 +1,10 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import {
+  ActiveHandPresetSchema,
+  BoneEulerRecordSchema,
   CameraPresetSchema,
+  CameraProjectionSchema,
   COMMAND_CONTRACT_VERSION,
   errorResult,
   ExternalPresetSchema,
@@ -9,8 +12,12 @@ import {
   LookParameterValueSchema,
   okResult,
   PartialVec3Schema,
+  PoseKeyframeMaskSchema,
+  PoseSculptPresetSchema,
   RetargetConfigPatchSchema,
+  ScreenshotPassSchema,
   Vec3Schema,
+  VrmHumanBoneNameSchema,
   type CommandResult,
 } from '../src/core/commands';
 import { JsonTimelineSchema } from '../src/core/jsonTimeline';
@@ -517,10 +524,15 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
     {
       title: 'Control Camera',
       description:
-        'Control the 3D viewport camera: jump to a preset ("front", "side", "face"), frame the avatar, set exact position/target/fov, or apply orbit (degrees), zoom (factor or deltaDistance), and screen-space pan (meters). Returns updated scene state.',
+        'Control the 3D viewport camera: jump to a preset ("front", "side", "top", "perspective", "face" — front/side/top default to orthographic projection), switch projection ("perspective" or "orthographic"), frame the avatar, set exact position/target/fov, or apply orbit (degrees), zoom (factor or deltaDistance), and screen-space pan (meters). Returns updated scene state.',
       inputSchema: {
-        preset: CameraPresetSchema.optional().describe('Jump to a framing preset: "front", "side", or "face".'),
-        frame: z.boolean().optional().describe('Frame the loaded avatar from the front.'),
+        preset: CameraPresetSchema.optional().describe(
+          'Jump to a framing preset: "front" (ortho), "side" (ortho), "top" (ortho), "perspective", or "face".',
+        ),
+        projection: CameraProjectionSchema.optional().describe(
+          'Optional camera projection override: "orthographic" or "perspective".',
+        ),
+        frame: z.boolean().optional().describe('Frame the loaded avatar centered in the visible viewport.'),
         position: Vec3Schema.optional().describe('Exact camera world position {x, y, z}.'),
         target: Vec3Schema.optional().describe('Exact camera look-at target {x, y, z}.'),
         fov: z.number().finite().min(10).max(120).optional().describe('Vertical field of view in degrees (10..120).'),
@@ -548,9 +560,10 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
         clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
       },
     },
-    async ({ preset, frame, position, target, fov, orbit, zoom, pan, clientId }) => {
+    async ({ preset, projection, frame, position, target, fov, orbit, zoom, pan, clientId }) => {
       const hasAction =
         Boolean(preset) ||
+        Boolean(projection) ||
         Boolean(frame) ||
         position !== undefined ||
         target !== undefined ||
@@ -564,7 +577,7 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
           errorResult(
             'camera.set',
             'VALIDATION_ERROR',
-            'Provide at least one camera action: preset, frame, position/target/fov, orbit, zoom, or pan.',
+            'Provide at least one camera action: preset, projection, frame, position/target/fov, orbit, zoom, or pan.',
           ),
         );
       }
@@ -577,17 +590,27 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
       }
 
       if (preset) {
-        lastResult = await bridge.dispatch('camera.preset', { preset, instant: true }, { clientId });
+        lastResult = await bridge.dispatch(
+          'camera.preset',
+          { preset, ...(projection ? { projection } : {}), instant: true },
+          { clientId },
+        );
         if (!lastResult.ok) return formatJsonToolResult(lastResult);
       }
 
-      if (position !== undefined || target !== undefined || fov !== undefined) {
+      if (
+        position !== undefined ||
+        target !== undefined ||
+        fov !== undefined ||
+        (projection !== undefined && !preset)
+      ) {
         lastResult = await bridge.dispatch(
           'camera.set',
           {
             ...(position ? { position } : {}),
             ...(target ? { target } : {}),
             ...(fov !== undefined ? { fov } : {}),
+            ...(projection && !preset ? { projection } : {}),
             instant: true,
           },
           { clientId },
@@ -826,7 +849,7 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
     {
       title: 'Polish & Retarget Animation',
       description:
-        'Inspect config & mapping ("get"), live-adjust non-destructive Motion Polish Studio & retarget settings ("set": bypassRaw, rootYawDeg, centerOriginXZ, inPlace, grounding { mode, removeDrift, footOffsetMm, antiSkate }, denoise { enabled, spikeThresholdDeg, smoothStrength, hipsSmoothStrength }, hands { leftPreset, rightPreset, strength, overrideExisting, windows; presets include relaxed/open/fist/point/peace/pinch/heart }, face { autoBlink, blinkIntervalSec, blinkDurationSec, expressions }, footPins [{ foot, mode: plant|airborne, startSec, endSec, lockXZ, floorYMm, ankleLevel, gravityMps2 }], handTargets [{ hand, space: chest|upperChest|head|mouth|hips|world, offsetM: [right,up,forward], spreadM, elbowSwivelDeg, palmMode, handPreset, strength, startSec, endSec }], autoTPoseAlign, hipsScaleMode/hipsScale, spineFoldMode, limbRollOffsetsDeg, boneMapOverrides, poseTweaks, and cleanup { trimStartSec, trimEndSec, loopBlendSec, decimateEnabled, decimateRotationDeg, decimatePositionMm }), run one-click diagnostic Auto-Polish ("autoPolish"), or reset to raw defaults ("reset") for .vrma, .fbx, and .json clips.',
+        'Inspect config & mapping ("get"), live-adjust non-destructive Motion Polish Studio & retarget settings ("set": bypassRaw, rootYawDeg, centerOriginXZ, inPlace, grounding { mode, removeDrift, footOffsetMm, antiSkate }, denoise { enabled, spikeThresholdDeg, smoothStrength, hipsSmoothStrength }, hands { leftPreset, rightPreset, strength, overrideExisting, windows; presets include relaxed/open/fist/point/peace/pinch/heart }, face { autoBlink, blinkIntervalSec, blinkDurationSec, expressions }, footPins [{ foot, mode: plant|airborne, startSec, endSec, lockXZ, floorYMm, ankleLevel, gravityMps2 }], handTargets [{ hand, space: chest|upperChest|head|mouth|hips|world, offsetM: [right,up,forward], spreadM, elbowSwivelDeg, palmMode, handPreset, strength, startSec, endSec }], autoTPoseAlign, hipsScaleMode/hipsScale, spineFoldMode, limbRollOffsetsDeg, boneMapOverrides, poseTweaks, poseKeyframes [{ startSec, endSec, fadeInSec, fadeOutSec, mask, strength, bones }], and cleanup { trimStartSec, trimEndSec, loopBlendSec, decimateEnabled, decimateRotationDeg, decimatePositionMm }), run one-click diagnostic Auto-Polish ("autoPolish"), or reset to raw defaults ("reset") for .vrma, .fbx, and .json clips.',
       inputSchema: {
         action: z
           .enum(['get', 'set', 'autoPolish', 'reset'])
@@ -1583,13 +1606,245 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
     },
   );
 
+  // ---------------------------------------------------------------------------
+  // POSE SCULPT tool (Freeze Frame -> Live Bone Sculpt -> Stamp Keyframe)
+  // ---------------------------------------------------------------------------
+
+  server.registerTool(
+    'pose_sculpt',
+    {
+      title: 'Freeze & Sculpt Live Pose Keyframe',
+      description:
+        'Freeze the avatar at an exact timestamp, directly sculpt any VRM normalized bone rotations live with zero clip re-bake lag (with L<->R mirroring, finger presets, and quick pose starters), verify visually with scene_get_pose + viewport_screenshot, and stamp the sculpted pose into the active animation clip with a body-part mask (e.g. armsAndHands, handsOnly, upperBody, fullBody) and smooth fade-in/fade-out blending. All bone rotations use canonical VRM 1.0 XYZ Euler degrees (auto-converted for VRM 0.x models).',
+      inputSchema: {
+        action: z
+          .enum(['start', 'get', 'set', 'mirror', 'reset', 'stamp', 'exit'])
+          .describe(
+            '"start" (freeze current frame or timeSec & snapshot all bones), "get" (read current sculpted bone Euler angles), "set" (live-update bone rotations, handPreset, or sculptPreset), "mirror" (copy left<->right across sagittal plane), "reset" (restore frozen snapshot), "stamp" (bake sculpted pose into clip poseKeyframes with smooth blend envelope), or "exit" (leave sculpt mode).',
+          ),
+        timeSec: z
+          .number()
+          .finite()
+          .min(0)
+          .max(3600)
+          .optional()
+          .describe('Timestamp in seconds to freeze on action="start".'),
+        clipId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Optional target clipId for action="start" or "stamp" (defaults to active clip).'),
+        mask: PoseKeyframeMaskSchema.optional().describe(
+          'Body mask for stamping: "armsAndHands", "handsOnly", "upperBody", "leftArm", "rightArm", "head", "legs", "fullBody", or "custom" (only modified bones).',
+        ),
+        bones: BoneEulerRecordSchema.optional().describe(
+          'Map of VRM bone name -> [rx, ry, rz] degrees in canonical VRM 1.0 XYZ Euler space (used with action="set").',
+        ),
+        relative: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe('When true on action="set", composes bones as local deltas onto current sculpted rotations.'),
+        handPreset: z
+          .object({
+            hand: z.enum(['left', 'right', 'both']).optional().default('both'),
+            preset: ActiveHandPresetSchema,
+            strength: z.number().finite().min(0).max(1).optional().default(1),
+          })
+          .optional()
+          .describe('Apply a finger pose preset ("relaxed", "open", "fist", "point", "peace", "pinch", "heart") during action="set".'),
+        sculptPreset: PoseSculptPresetSchema.optional().describe(
+          'Apply a quick starter pose ("heartHands", "prayerHands", "talkingOpen", "waveRight", "tPose") during action="set".',
+        ),
+        mirrorDirection: z
+          .enum(['leftToRight', 'rightToLeft'])
+          .optional()
+          .describe('Mirror direction for action="mirror" (or optional auto-mirror right after action="set").'),
+        boneFilter: z
+          .array(VrmHumanBoneNameSchema)
+          .max(64)
+          .optional()
+          .describe('Optional explicit bone list to mirror, reset, or stamp.'),
+        id: z
+          .string()
+          .trim()
+          .min(1)
+          .max(80)
+          .optional()
+          .describe('Optional poseKeyframe ID to upsert on action="stamp".'),
+        startSec: z
+          .number()
+          .finite()
+          .min(0)
+          .max(3600)
+          .optional()
+          .describe('Blend window start in seconds on action="stamp" (defaults to frozenTime - 0.35s).'),
+        endSec: z
+          .number()
+          .finite()
+          .min(0)
+          .max(3600)
+          .optional()
+          .describe('Blend window end in seconds on action="stamp" (defaults to frozenTime + 0.35s).'),
+        fadeInSec: z
+          .number()
+          .finite()
+          .min(0)
+          .max(30)
+          .optional()
+          .describe('Smooth ramp-in seconds inside [startSec, endSec] on action="stamp" (default 0.18).'),
+        fadeOutSec: z
+          .number()
+          .finite()
+          .min(0)
+          .max(30)
+          .optional()
+          .describe('Smooth ramp-out seconds inside [startSec, endSec] on action="stamp" (default 0.18).'),
+        strength: z
+          .number()
+          .finite()
+          .min(0)
+          .max(1)
+          .optional()
+          .describe('Peak blend weight in [0, 1] on action="stamp" (default 1.0).'),
+        ease: z
+          .enum(['smoothstep', 'linear', 'easeInOut'])
+          .optional()
+          .describe('Blend easing curve on action="stamp" (default "smoothstep").'),
+        label: z
+          .string()
+          .trim()
+          .max(60)
+          .optional()
+          .describe('Human-readable label for the stamped keyframe (e.g. "Two-hand heart").'),
+        exitAfterStamp: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe('Exit sculpt mode after stamping (default true; set false to keep tweaking).'),
+        restoreFrame: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe('Restore the underlying animation frame when exiting without stamping (default true).'),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({
+      action,
+      timeSec,
+      clipId,
+      mask,
+      bones,
+      relative,
+      handPreset,
+      sculptPreset,
+      mirrorDirection,
+      boneFilter,
+      id,
+      startSec,
+      endSec,
+      fadeInSec,
+      fadeOutSec,
+      strength,
+      ease,
+      label,
+      exitAfterStamp,
+      restoreFrame,
+      clientId,
+    }) => {
+      switch (action) {
+        case 'start':
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'pose.sculptStart',
+              {
+                ...(timeSec !== undefined ? { timeSec } : {}),
+                ...(clipId ? { clipId } : {}),
+                ...(mask ? { mask } : {}),
+              },
+              { clientId },
+            ),
+          );
+        case 'get':
+          return formatJsonToolResult(
+            await bridge.dispatch('pose.sculptGet', {}, { clientId }),
+          );
+        case 'set':
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'pose.sculptSet',
+              {
+                ...(bones ? { bones } : {}),
+                relative,
+                ...(handPreset ? { handPreset } : {}),
+                ...(sculptPreset ? { sculptPreset } : {}),
+                ...(mirrorDirection ? { mirror: mirrorDirection } : {}),
+                ...(mask ? { mask } : {}),
+              },
+              { clientId },
+            ),
+          );
+        case 'mirror':
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'pose.sculptMirror',
+              {
+                direction: mirrorDirection ?? 'leftToRight',
+                ...(boneFilter ? { bones: boneFilter } : {}),
+              },
+              { clientId },
+            ),
+          );
+        case 'reset':
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'pose.sculptReset',
+              { ...(boneFilter ? { bones: boneFilter } : {}) },
+              { clientId },
+            ),
+          );
+        case 'stamp':
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'pose.sculptStamp',
+              {
+                ...(clipId ? { clipId } : {}),
+                ...(id ? { id } : {}),
+                ...(startSec !== undefined ? { startSec } : {}),
+                ...(endSec !== undefined ? { endSec } : {}),
+                ...(fadeInSec !== undefined ? { fadeInSec } : {}),
+                ...(fadeOutSec !== undefined ? { fadeOutSec } : {}),
+                ...(mask ? { mask } : {}),
+                ...(boneFilter ? { bones: boneFilter } : {}),
+                ...(strength !== undefined ? { strength } : {}),
+                ...(ease ? { ease } : {}),
+                ...(label ? { label } : {}),
+                exitAfterStamp,
+              },
+              { clientId },
+            ),
+          );
+        case 'exit':
+          return formatJsonToolResult(
+            await bridge.dispatch('pose.sculptExit', { restoreFrame }, { clientId }),
+          );
+      }
+    },
+  );
+
   server.registerTool(
     'viewport_screenshot',
     {
       title: 'Take Viewport Screenshot',
       description:
-        'Capture a live screenshot from the currently open VRM Playground viewport (PC or phone) and return it as an image you can inspect directly, plus image metadata. When a reference video or pose image is loaded and visible, it is composited according to the active Split, PiP, or Ghost mode by default (set includeReference=false for raw 3D only).',
+        'Capture a self-describing live screenshot from the VRM Playground viewport with baked corner HUD (camera preset, units, scale bar, model, frame/time), numbered key-bone markers matching scene_get_pose IDs, and in-viewport measurements. Supports diagnostic render passes ("beauty", "wireframe", "normals", "skeleton", "clearance") framed identically so passes can be compared pixel-for-pixel.',
       inputSchema: {
+        pass: ScreenshotPassSchema.optional()
+          .default('beauty')
+          .describe(
+            'Diagnostic render pass: "beauty" (default), "wireframe", "normals", "skeleton", or "clearance" (red glow where clipping or below floor).',
+          ),
         maxWidth: z
           .number()
           .int()
@@ -1616,13 +1871,51 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
           .optional()
           .default(true)
           .describe('Composite the active visible reference video/image with the 3D viewport (default true).'),
+        includeHud: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe('Bake high-contrast corner HUD (preset, pass, model, frame/time, scale bar) into screenshot (default true).'),
+        includeMarkers: z
+          .boolean()
+          .optional()
+          .describe('Override whether numbered bone markers (matching scene_get_pose markerId) are drawn.'),
+        includeMeasurements: z
+          .boolean()
+          .optional()
+          .describe('Override whether palm-to-mouth distances and negative floor-clearance highlights are drawn.'),
+        includeHeightRuler: z
+          .boolean()
+          .optional()
+          .describe('Override whether the vertical height ruler with eye/mouth marks is shown.'),
         clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
       },
     },
-    async ({ maxWidth, format, quality, includeReference, clientId }) => {
+    async ({
+      pass,
+      maxWidth,
+      format,
+      quality,
+      includeReference,
+      includeHud,
+      includeMarkers,
+      includeMeasurements,
+      includeHeightRuler,
+      clientId,
+    }) => {
       const result = await bridge.dispatch(
         'viewport.screenshot',
-        { maxWidth, format, quality, includeReference },
+        {
+          pass,
+          maxWidth,
+          format,
+          quality,
+          includeReference,
+          includeHud,
+          ...(includeMarkers !== undefined ? { includeMarkers } : {}),
+          ...(includeMeasurements !== undefined ? { includeMeasurements } : {}),
+          ...(includeHeightRuler !== undefined ? { includeHeightRuler } : {}),
+        },
         { clientId },
       );
 
@@ -1644,6 +1937,7 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
               {
                 ok: true,
                 contractVersion: COMMAND_CONTRACT_VERSION,
+                pass: shot.pass ?? pass,
                 mimeType: shot.mimeType,
                 width: shot.width,
                 height: shot.height,

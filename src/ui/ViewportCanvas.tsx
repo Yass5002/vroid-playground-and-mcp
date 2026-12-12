@@ -48,6 +48,7 @@ export function ViewportCanvas({
   const webglUnavailable = useBenchStore((s) => s.webglUnavailable);
   const sheetOpen = useBenchStore((s) => s.sheetOpen);
   const referenceMedia = useBenchStore((s) => s.referenceMedia);
+  const canvasMode = useBenchStore((s) => s.inspect.canvasMode);
 
   const [isDraggingOver, setIsDraggingOver] = useState(false);
 
@@ -77,7 +78,9 @@ export function ViewportCanvas({
 
   return (
     <div
-      className="relative flex flex-1 overflow-hidden bg-[#ebece9] dark:bg-[#242729] select-none"
+      className={`relative flex flex-1 overflow-hidden select-none ${
+        canvasMode === 'inspect' ? 'bg-[#4A4F57]' : 'bg-[#ebece9] dark:bg-[#242729]'
+      }`}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -170,7 +173,7 @@ export function ViewportCanvas({
               <button
                 type="button"
                 onClick={onOpenFilePicker}
-                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-md bg-[#1c6e69] px-4 py-2.5 text-sm font-medium text-white transition-colors duration-150 hover:bg-[#175c58] active:bg-[#134e4a] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1c6e69] dark:bg-[#4b9e99] dark:text-[#121616] dark:hover:bg-[#5cb0ab] dark:focus-visible:outline-[#52aaa5] whitespace-nowrap"
+                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-md bg-[#196661] px-4 py-2.5 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[#145450] active:bg-[#104441] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#196661] dark:bg-[#5cc2bc] dark:text-[#0b1313] dark:hover:bg-[#70d1cb] dark:focus-visible:outline-[#5cc2bc] whitespace-nowrap"
               >
                 <FolderOpen className="h-4 w-4 shrink-0" />
                 <span>Open model</span>
@@ -273,7 +276,7 @@ export function ViewportCanvas({
                     onDismissError();
                     onOpenFilePicker();
                   }}
-                  className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-md bg-[#1c6e69] px-3 py-2 text-sm font-medium text-white hover:bg-[#175c58] dark:bg-[#4b9e99] dark:text-[#121616] dark:hover:bg-[#5cb0ab] whitespace-nowrap"
+                  className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-md bg-[#196661] px-3 py-2 text-sm font-semibold text-white hover:bg-[#145450] dark:bg-[#5cc2bc] dark:text-[#0b1313] dark:hover:bg-[#70d1cb] whitespace-nowrap"
                 >
                   <FolderOpen className="h-4 w-4 shrink-0" />
                   <span>Open file</span>

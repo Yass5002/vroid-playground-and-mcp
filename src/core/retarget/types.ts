@@ -113,6 +113,103 @@ export const FINGER_BONE_NAMES: readonly VrmHumanBoneName[] = [
   'rightLittleDistal',
 ] as const;
 
+export const POSE_KEYFRAME_MASKS = [
+  'armsAndHands',
+  'handsOnly',
+  'upperBody',
+  'leftArm',
+  'rightArm',
+  'head',
+  'legs',
+  'fullBody',
+  'custom',
+] as const;
+
+export type PoseKeyframeMask = (typeof POSE_KEYFRAME_MASKS)[number];
+
+const LEFT_FINGER_LIST = FINGER_BONE_NAMES.filter((b) => b.startsWith('left'));
+const RIGHT_FINGER_LIST = FINGER_BONE_NAMES.filter((b) => b.startsWith('right'));
+
+export function getBonesForPoseMask(mask: PoseKeyframeMask): readonly VrmHumanBoneName[] {
+  switch (mask) {
+    case 'handsOnly':
+      return ['leftHand', 'rightHand', ...FINGER_BONE_NAMES];
+    case 'armsAndHands':
+      return [
+        'leftShoulder',
+        'leftUpperArm',
+        'leftLowerArm',
+        'leftHand',
+        'rightShoulder',
+        'rightUpperArm',
+        'rightLowerArm',
+        'rightHand',
+        ...FINGER_BONE_NAMES,
+      ];
+    case 'leftArm':
+      return ['leftShoulder', 'leftUpperArm', 'leftLowerArm', 'leftHand', ...LEFT_FINGER_LIST];
+    case 'rightArm':
+      return ['rightShoulder', 'rightUpperArm', 'rightLowerArm', 'rightHand', ...RIGHT_FINGER_LIST];
+    case 'head':
+      return ['neck', 'head', 'leftEye', 'rightEye', 'jaw'];
+    case 'upperBody':
+      return [
+        'spine',
+        'chest',
+        'upperChest',
+        'neck',
+        'head',
+        'leftShoulder',
+        'leftUpperArm',
+        'leftLowerArm',
+        'leftHand',
+        'rightShoulder',
+        'rightUpperArm',
+        'rightLowerArm',
+        'rightHand',
+        ...FINGER_BONE_NAMES,
+      ];
+    case 'legs':
+      return [
+        'leftUpperLeg',
+        'leftLowerLeg',
+        'leftFoot',
+        'leftToes',
+        'rightUpperLeg',
+        'rightLowerLeg',
+        'rightFoot',
+        'rightToes',
+      ];
+    case 'fullBody':
+      return VRM_HUMAN_BONE_NAMES;
+    case 'custom':
+    default:
+      return [];
+  }
+}
+
+export function getMirroredBoneName(bone: VrmHumanBoneName): VrmHumanBoneName {
+  if (bone.startsWith('left')) {
+    return `right${bone.slice(4)}` as VrmHumanBoneName;
+  }
+  if (bone.startsWith('right')) {
+    return `left${bone.slice(5)}` as VrmHumanBoneName;
+  }
+  return bone;
+}
+
+/**
+ * Mirrors canonical VRM 1.0 XYZ Euler angles (degrees) across the sagittal (YZ) plane.
+ */
+export function mirrorCanonicalEulerDeg(
+  deg: readonly [number, number, number],
+): [number, number, number] {
+  const rx = Math.round(deg[0] * 10) / 10;
+  const ry = Math.round(-deg[1] * 10) / 10;
+  const rz = Math.round(-deg[2] * 10) / 10;
+  return [Object.is(rx, -0) ? 0 : rx, Object.is(ry, -0) ? 0 : ry, Object.is(rz, -0) ? 0 : rz];
+}
+
 export const LIMB_ROLL_BONE_KEYS = [
   'leftUpperArm',
   'leftLowerArm',
@@ -423,6 +520,27 @@ export interface PoseTweak {
   label?: string;
 }
 
+export interface PoseKeyframe {
+  id: string;
+  /** Start of the stamped pose window in seconds (clip timeline time after trim). */
+  startSec: number;
+  /** End of the stamped pose window in seconds (clip timeline time after trim). */
+  endSec: number;
+  /** Smooth ramp-in duration in seconds inside [startSec, endSec]. */
+  fadeInSec: number;
+  /** Smooth ramp-out duration in seconds inside [startSec, endSec]. */
+  fadeOutSec: number;
+  /** Body mask describing the stamped limb group. */
+  mask: PoseKeyframeMask;
+  /** Peak blend weight in [0, 1]. At 1.0, stamped bones match the sculpted pose 100% during the plateau. */
+  strength: number;
+  ease: PoseTweakEase;
+  enabled: boolean;
+  /** Absolute canonical VRM 1.0 normalized bone Euler XYZ angles in degrees `[rx, ry, rz]`. */
+  bones: Partial<Record<VrmHumanBoneName, [number, number, number]>>;
+  label?: string;
+}
+
 export type FootPinMode = 'plant' | 'airborne';
 export type FootPinTarget = 'left' | 'right' | 'both';
 
@@ -542,6 +660,8 @@ export interface RetargetConfig {
   limbRollOffsetsDeg: Partial<Record<LimbRollBoneKey, number>>;
   /** Non-destructive time-windowed bone rotation tweaks applied in clip timeline space. */
   poseTweaks: PoseTweak[];
+  /** Non-destructive stamped absolute poses with body-part masks and smooth blend envelopes. */
+  poseKeyframes: PoseKeyframe[];
   /** Analytical 2-bone leg IK foot contact pins and airborne parabolic gravity arcs. */
   footPins: FootPinConstraint[];
   /** Analytical 2-bone arm IK body-relative hand gesture targets. */
@@ -568,6 +688,7 @@ export const DEFAULT_RETARGET_CONFIG: RetargetConfig = {
   spineFoldMode: 'auto',
   limbRollOffsetsDeg: {},
   poseTweaks: [],
+  poseKeyframes: [],
   footPins: [],
   handTargets: [],
   cleanup: { ...DEFAULT_CLIP_CLEANUP_CONFIG },
@@ -675,6 +796,66 @@ export function normalizeRetargetConfig(
         space,
         ease,
         enabled,
+        ...(label ? { label } : {}),
+      });
+    }
+  }
+
+  const validMasks = new Set<string>(POSE_KEYFRAME_MASKS);
+  const poseKeyframes: PoseKeyframe[] = [];
+  if (Array.isArray(raw.poseKeyframes)) {
+    const seenKfIds = new Set<string>();
+    for (let i = 0; i < raw.poseKeyframes.length; i++) {
+      const item = raw.poseKeyframes[i];
+      if (!item || typeof item !== 'object') continue;
+      if (!item.bones || typeof item.bones !== 'object') continue;
+
+      const normalizedBones: Partial<Record<VrmHumanBoneName, [number, number, number]>> = {};
+      let boneCount = 0;
+      for (const [bName, val] of Object.entries(item.bones)) {
+        if (!validBoneSet.has(bName) || !Array.isArray(val) || val.length < 3) continue;
+        normalizedBones[bName as VrmHumanBoneName] = [
+          clampFinite(val[0], -180, 180, 0, 1),
+          clampFinite(val[1], -180, 180, 0, 1),
+          clampFinite(val[2], -180, 180, 0, 1),
+        ];
+        boneCount++;
+      }
+      if (boneCount === 0) continue;
+
+      let id =
+        typeof item.id === 'string' && item.id.trim().length > 0
+          ? item.id.trim()
+          : `pose-kf-${i + 1}`;
+      while (seenKfIds.has(id)) id = `${id}-${poseKeyframes.length + 1}`;
+      seenKfIds.add(id);
+
+      const rawStart = clampFinite(item.startSec, 0, 3600, 0, 3);
+      const rawEnd = clampFinite(item.endSec, 0, 3600, rawStart + 0.8, 3);
+      const startSec = Math.min(rawStart, rawEnd);
+      const endSec = Math.max(rawStart, rawEnd);
+      const mask: PoseKeyframeMask =
+        typeof item.mask === 'string' && validMasks.has(item.mask)
+          ? (item.mask as PoseKeyframeMask)
+          : 'custom';
+      const ease: PoseTweakEase =
+        item.ease === 'linear' || item.ease === 'easeInOut' ? item.ease : 'smoothstep';
+      const label =
+        typeof item.label === 'string' && item.label.trim().length > 0
+          ? item.label.trim().slice(0, 60)
+          : undefined;
+
+      poseKeyframes.push({
+        id,
+        startSec,
+        endSec,
+        fadeInSec: clampFinite(item.fadeInSec, 0, 30, 0.2, 3),
+        fadeOutSec: clampFinite(item.fadeOutSec, 0, 30, 0.2, 3),
+        mask,
+        strength: clampFinite(item.strength, 0, 1, 1, 2),
+        ease,
+        enabled: item.enabled !== undefined ? Boolean(item.enabled) : true,
+        bones: normalizedBones,
         ...(label ? { label } : {}),
       });
     }
@@ -1013,6 +1194,7 @@ export function normalizeRetargetConfig(
         : 'auto',
     limbRollOffsetsDeg: rollOffsets,
     poseTweaks,
+    poseKeyframes,
     footPins,
     handTargets,
     cleanup,
@@ -1042,6 +1224,7 @@ export function hasActivePolishEdits(config?: Partial<RetargetConfig> | null): b
     return true;
   }
   if (c.poseTweaks.some((t) => t.enabled)) return true;
+  if (c.poseKeyframes.some((k) => k.enabled && k.strength > 1e-3)) return true;
   if (c.footPins.some((p) => p.enabled)) return true;
   if (c.handTargets.some((t) => t.enabled && t.strength > 1e-3)) return true;
   if (
@@ -1119,6 +1302,7 @@ export interface RetargetedMotion {
   trimmed: boolean;
   loopBlendSec: number;
   activePoseTweaks: number;
+  activePoseKeyframes: number;
   activeFootPins: number;
   activeHandTargets: number;
   compression: RetargetCompressionStats;
@@ -1205,6 +1389,7 @@ export interface AnimationRetargetSummary {
     trimmed: boolean;
     loopBlendSec: number;
     activePoseTweaks: number;
+    activePoseKeyframes: number;
     activeFootPins: number;
     activeHandTargets: number;
     compression: RetargetCompressionStats;

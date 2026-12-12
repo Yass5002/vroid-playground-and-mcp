@@ -8,31 +8,46 @@ import { VRMLookAtQuaternionProxy } from '@pixiv/three-vrm-animation';
 import {
   analyzeMotionClip,
   DEFAULT_AVATAR_TRANSFORM,
+  DEFAULT_INSPECT_SETTINGS,
   DEFAULT_RETARGET_CONFIG,
   EMPTY_ANIMATION_STATE,
+  EMPTY_POSE_SCULPT_STATE,
+  getBonesForPoseMask,
+  getHandPresetCanonicalEulers,
+  getMirroredBoneName,
   hasActivePolishEdits,
+  mirrorCanonicalEulerDeg,
   normalizeRetargetConfig,
   RetargetPipelineError,
   retargetSourceMotion,
   VRM_HUMAN_BONE_NAMES,
   type ActiveAnimationLayer,
+  type ActiveHandPresetId,
   type AnimationRetargetSummary,
   type AnimationState,
   type AvatarTransform,
   type BackdropMetrics,
   type BatchPoseTelemetry,
   type CameraPreset,
+  type CameraProjection,
   type CameraState,
   type ClipDiagnosticsReport,
   type DprPreset,
+  type InspectSettings,
   type LoadedAnimationClipInfo,
   type LoadedModelInfo,
   type LookParameterSection,
   type LookState,
   type PerformanceStats,
+  type PoseKeyframe,
+  type PoseKeyframeMask,
+  type PoseSculptPresetId,
+  type PoseSculptState,
   type PoseTelemetry,
+  type PoseTweakEase,
   type ReferenceMediaState,
   type RetargetConfig,
+  type ScreenshotPass,
   type ScreenshotResult,
   type ThemeMode,
   type TimeState,
@@ -40,6 +55,7 @@ import {
   type Vec3,
   type ViewportSize,
   type VrmaExportStats,
+  type VrmHumanBoneName,
 } from '../core';
 import {
   bindAnimationSourceToVrm,
@@ -48,6 +64,15 @@ import {
   parseAnimationSource,
   type ParsedAnimationSource,
 } from './animationLoader';
+import { drawInspectOverlay2D } from './inspectOverlay';
+import {
+  createCompactOriginGizmo,
+  createPrecisionRulerGrid,
+  createVerticalHeightRuler,
+  type CompactOriginGizmo,
+  type PrecisionRulerGrid,
+  type VerticalHeightRuler,
+} from './inspectSceneHelpers';
 import {
   computeKeyLightAngles,
   extractVrmMetadata,
@@ -55,11 +80,13 @@ import {
   measureModelDebugMetrics,
   type ParameterApplyError,
 } from './lookParameters';
+import { buildPoseSculptPresetBones } from './poseSculptPresets';
 import {
   computePoseTelemetry,
   measureRestSoleBaseline,
   type RestSoleBaseline,
 } from './poseTelemetry';
+import { renderSceneForPass } from './renderPasses';
 
 export interface EngineLifecycle {
   dispose(): void;
@@ -70,10 +97,19 @@ export interface ReferenceCompositeSource {
   state: ReferenceMediaState;
 }
 
+export interface ViewportInset {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
 export interface EngineCallbacks {
   onTransformChange?: (transform: AvatarTransform) => void;
   onAnimationChange?: (state: AnimationState) => void;
   onLookChange?: (state: LookState) => void;
+  onPoseSculptChange?: (state: PoseSculptState) => void;
+  onCameraMetaChange?: (preset: CameraPreset | 'custom', projection: CameraProjection) => void;
   onPerfUpdate?: (stats: PerformanceStats) => void;
   onContextLost?: () => void;
   onContextRestored?: () => void;
@@ -107,8 +143,8 @@ interface ThemeVisuals {
   fog: number;
   gridMajor: number;
   gridMinor: number;
-  axisX: number;
-  axisZ: number;
+  rulerLine: number;
+  rulerAccent: number;
   shadowOpacity: number;
   hemiSky: number;
   hemiGround: number;
@@ -117,21 +153,31 @@ interface ThemeVisuals {
   envIntensity: number;
 }
 
-// Faithful studio calibration for both VRM MToon (BRDF_Lambert divides by PI)
-// and glTF PBR (MeshStandardMaterial):
-// - Single neutral white 3/4 key (2.55 / PI = 0.812) drives crisp authored MToon shading
-// - Subtle neutral hemisphere fill (0.42 / PI = 0.134 light, 0.36 / PI = 0.115 dark) lifts
-//   shadows gently without flooding MToon shadeColor (lit sum ~0.946 -> 1:1 faithful color)
-// - Calibrated RoomEnvironment IBL (0.18) gives PBR metals/eyes studio reflections without
-//   blowing out pale skin, white clothes, or legs
+// Neutral mid-gray Inspect mode visuals — completely decoupled from UI Light/Dark toggle
+// so white garments, dark hair, and silhouettes separate cleanly with zero cast shadows.
+const INSPECT_VISUALS = {
+  background: 0x4a4f57,
+  gridMajor: 0x9aa3b0,
+  gridMinor: 0x6f7885,
+  rulerLine: 0xd0d7e2,
+  rulerAccent: 0xf8fafc,
+  hemiSky: 0xffffff,
+  hemiGround: 0xdce0e6,
+  hemiIntensity: 1.95,
+  keyIntensity: 0.92,
+  backFillIntensity: 0.62,
+  envIntensity: 0.14,
+} as const;
+
+// Faithful studio calibration for both VRM MToon and glTF PBR (zero teal in 3D scene)
 const THEME_VISUALS: Record<ThemeMode, ThemeVisuals> = {
   light: {
     background: 0xebece9,
     fog: 0xebece9,
-    gridMajor: 0xa4aaa2,
-    gridMinor: 0xc5cac2,
-    axisX: 0xb0544d,
-    axisZ: 0x1c6e69,
+    gridMajor: 0x9ba29b,
+    gridMinor: 0xbec4bc,
+    rulerLine: 0x5c636b,
+    rulerAccent: 0x1c2024,
     shadowOpacity: 0.15,
     hemiSky: 0xffffff,
     hemiGround: 0xc2c6cc,
@@ -142,10 +188,10 @@ const THEME_VISUALS: Record<ThemeMode, ThemeVisuals> = {
   dark: {
     background: 0x242729,
     fog: 0x242729,
-    gridMajor: 0x3d4246,
-    gridMinor: 0x2f3337,
-    axisX: 0xa6625d,
-    axisZ: 0x4b9994,
+    gridMajor: 0x555c63,
+    gridMinor: 0x3a4046,
+    rulerLine: 0x9aa3b0,
+    rulerAccent: 0xf1f5f9,
     shadowOpacity: 0.28,
     hemiSky: 0xf7f9fc,
     hemiGround: 0x7a8086,
@@ -208,110 +254,6 @@ function isCoarsePointerDevice(): boolean {
   );
 }
 
-function createPrecisionGrid(visuals: ThemeVisuals): {
-  group: THREE.Group;
-  minorMat: THREE.LineBasicMaterial;
-  majorMat: THREE.LineBasicMaterial;
-  axisXMat: THREE.LineBasicMaterial;
-  axisZMat: THREE.LineBasicMaterial;
-  dispose: () => void;
-} {
-  const group = new THREE.Group();
-  group.name = 'StudioGrid';
-
-  const halfExtent = 6;
-  const minorStep = 0.5;
-  const minorPositions: number[] = [];
-  const majorPositions: number[] = [];
-  const axisXPositions: number[] = [];
-  const axisZPositions: number[] = [];
-
-  const steps = Math.round(halfExtent / minorStep);
-  for (let i = -steps; i <= steps; i++) {
-    const coord = Number((i * minorStep).toFixed(4));
-    const isOrigin = i === 0;
-    const isMajor = i % 2 === 0;
-
-    for (let j = -steps; j < steps; j++) {
-      const a = Number((j * minorStep).toFixed(4));
-      const b = Number(((j + 1) * minorStep).toFixed(4));
-
-      if (isOrigin) {
-        axisZPositions.push(0, 0.001, a, 0, 0.001, b);
-        axisXPositions.push(a, 0.001, 0, b, 0.001, 0);
-      } else {
-        const target = isMajor ? majorPositions : minorPositions;
-        target.push(coord, 0, a, coord, 0, b);
-        target.push(a, 0, coord, b, 0, coord);
-      }
-    }
-  }
-
-  const minorGeo = new THREE.BufferGeometry();
-  minorGeo.setAttribute('position', new THREE.Float32BufferAttribute(minorPositions, 3));
-  const minorMat = new THREE.LineBasicMaterial({
-    color: visuals.gridMinor,
-    transparent: true,
-    opacity: 0.45,
-    depthWrite: false,
-  });
-  const minorLines = new THREE.LineSegments(minorGeo, minorMat);
-  minorLines.renderOrder = 1;
-
-  const majorGeo = new THREE.BufferGeometry();
-  majorGeo.setAttribute('position', new THREE.Float32BufferAttribute(majorPositions, 3));
-  const majorMat = new THREE.LineBasicMaterial({
-    color: visuals.gridMajor,
-    transparent: true,
-    opacity: 0.75,
-    depthWrite: false,
-  });
-  const majorLines = new THREE.LineSegments(majorGeo, majorMat);
-  majorLines.renderOrder = 2;
-
-  const axisXGeo = new THREE.BufferGeometry();
-  axisXGeo.setAttribute('position', new THREE.Float32BufferAttribute(axisXPositions, 3));
-  const axisXMat = new THREE.LineBasicMaterial({
-    color: visuals.axisX,
-    transparent: true,
-    opacity: 0.6,
-    depthWrite: false,
-  });
-  const axisXLine = new THREE.LineSegments(axisXGeo, axisXMat);
-  axisXLine.renderOrder = 3;
-
-  const axisZGeo = new THREE.BufferGeometry();
-  axisZGeo.setAttribute('position', new THREE.Float32BufferAttribute(axisZPositions, 3));
-  const axisZMat = new THREE.LineBasicMaterial({
-    color: visuals.axisZ,
-    transparent: true,
-    opacity: 0.65,
-    depthWrite: false,
-  });
-  const axisZLine = new THREE.LineSegments(axisZGeo, axisZMat);
-  axisZLine.renderOrder = 3;
-
-  group.add(minorLines, majorLines, axisXLine, axisZLine);
-
-  return {
-    group,
-    minorMat,
-    majorMat,
-    axisXMat,
-    axisZMat,
-    dispose: () => {
-      minorGeo.dispose();
-      minorMat.dispose();
-      majorGeo.dispose();
-      majorMat.dispose();
-      axisXGeo.dispose();
-      axisXMat.dispose();
-      axisZGeo.dispose();
-      axisZMat.dispose();
-    },
-  };
-}
-
 function validateVrmBuffer(buffer: ArrayBuffer): void {
   if (buffer.byteLength < 12) {
     throw new Error('File is too small to be a valid VRM model.');
@@ -333,8 +275,18 @@ export class VrmBenchEngine implements EngineLifecycle {
   private readonly isSoftwareGl: boolean;
 
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly overlayCanvas: HTMLCanvasElement;
+  private readonly overlayCtx: CanvasRenderingContext2D | null;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
+  private readonly orthoCamera: THREE.OrthographicCamera;
+  private activeCamera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
+  private cameraProjection: CameraProjection = 'perspective';
+  private cameraPreset: CameraPreset | 'custom' = 'perspective';
+  private orthoHalfHeight = 1.15;
+  private goalOrthoHalfHeight = 1.15;
+  private viewportInset: ViewportInset = { left: 0, right: 0, top: 0, bottom: 0 };
+
   private readonly controls: OrbitControls;
   private readonly transformControls: TransformControls;
   private readonly transformHelper: THREE.Object3D;
@@ -342,9 +294,12 @@ export class VrmBenchEngine implements EngineLifecycle {
   private readonly envTexture: THREE.Texture;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly keyLight: THREE.DirectionalLight;
+  private readonly backFillLight: THREE.DirectionalLight;
   private readonly shadowPlane: THREE.Mesh;
   private readonly shadowMat: THREE.ShadowMaterial;
-  private readonly grid: ReturnType<typeof createPrecisionGrid>;
+  private readonly grid: PrecisionRulerGrid;
+  private readonly originGizmo: CompactOriginGizmo;
+  private readonly heightRuler: VerticalHeightRuler;
   private readonly avatarRoot: THREE.Group;
   private readonly lookAtTargetObj: THREE.Object3D;
   private readonly lookController: LookParameterController;
@@ -354,6 +309,7 @@ export class VrmBenchEngine implements EngineLifecycle {
   private currentModelInfo: LoadedModelInfo | null = null;
   private restSoleBaseline: RestSoleBaseline | null = null;
   private currentTheme: ThemeMode;
+  private inspectSettings: InspectSettings = { ...DEFAULT_INSPECT_SETTINGS };
   private dprPreset: DprPreset = 'auto';
   private transformMode: TransformMode = 'view';
   private isGizmoDragging = false;
@@ -383,6 +339,15 @@ export class VrmBenchEngine implements EngineLifecycle {
   private compatibilityMessage: string | null = null;
   private clipSeq = 0;
   private lastAnimEmitMs = 0;
+
+  // Live Freeze & Pose Sculpt session state (canonical VRM 1.0 XYZ Euler degrees)
+  private sculptActive = false;
+  private sculptClipId: string | null = null;
+  private sculptTimeSec = 0;
+  private sculptMask: PoseKeyframeMask = 'armsAndHands';
+  private sculptSnapshot: Partial<Record<VrmHumanBoneName, [number, number, number]>> = {};
+  private sculptCurrent: Partial<Record<VrmHumanBoneName, [number, number, number]>> = {};
+  private sculptPresentBones: VrmHumanBoneName[] = [];
 
   // Frame loop & software-WebGL pacing state
   private disposed = false;
@@ -422,14 +387,20 @@ export class VrmBenchEngine implements EngineLifecycle {
     container: HTMLElement,
     initialTheme: ThemeMode,
     callbacks: EngineCallbacks = {},
+    initialInspectSettings?: Partial<InspectSettings>,
   ) {
     this.container = container;
     this.callbacks = callbacks;
     this.currentTheme = initialTheme;
+    this.inspectSettings = {
+      ...DEFAULT_INSPECT_SETTINGS,
+      ...(initialInspectSettings ?? {}),
+    };
 
     const visuals = THEME_VISUALS[initialTheme];
     const width = Math.max(container.clientWidth, 1);
     const height = Math.max(container.clientHeight, 1);
+    const aspect = width / height;
 
     try {
       this.renderer = new THREE.WebGLRenderer({
@@ -457,33 +428,56 @@ export class VrmBenchEngine implements EngineLifecycle {
     canvas.setAttribute('aria-label', 'VRM 3D Viewport');
     container.appendChild(canvas);
 
+    // Dedicated crisp 2D canvas layered above WebGL for bone markers, rulers & measurements
+    this.overlayCanvas = document.createElement('canvas');
+    this.overlayCanvas.style.position = 'absolute';
+    this.overlayCanvas.style.inset = '0';
+    this.overlayCanvas.style.width = '100%';
+    this.overlayCanvas.style.height = '100%';
+    this.overlayCanvas.style.pointerEvents = 'none';
+    this.overlayCanvas.style.display = 'block';
+    this.overlayCanvas.setAttribute('aria-hidden', 'true');
+    container.appendChild(this.overlayCanvas);
+    this.overlayCtx = this.overlayCanvas.getContext('2d');
+
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(visuals.background);
-    this.scene.fog = new THREE.Fog(visuals.fog, 7.5, 18.0);
+    this.scene.background = new THREE.Color(INSPECT_VISUALS.background);
+    this.scene.fog = null;
 
     // Calibrated procedural studio environment for PBR metallic/eye reflections without blowing out skin/clothes
     const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     this.envTexture = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
     this.scene.environment = this.envTexture;
-    this.scene.environmentIntensity = visuals.envIntensity;
+    this.scene.environmentIntensity = INSPECT_VISUALS.envIntensity;
     pmremGenerator.dispose();
 
-    // Camera (35 deg vertical FOV avoids portrait distortion on humanoid avatars)
-    this.camera = new THREE.PerspectiveCamera(35, width / height, 0.05, 80);
-    this.camera.position.set(0.85, 1.75, 3.25);
+    // Dual camera rig: Perspective (35 deg FOV) + synchronized Orthographic
+    this.camera = new THREE.PerspectiveCamera(35, aspect, 0.05, 80);
+    this.camera.position.set(0.85, 1.55, 3.25);
 
-    // Faithful neutral studio lighting (single primary directional key + subtle hemisphere fill)
+    this.orthoCamera = new THREE.OrthographicCamera(
+      -this.orthoHalfHeight * aspect,
+      this.orthoHalfHeight * aspect,
+      this.orthoHalfHeight,
+      -this.orthoHalfHeight,
+      0.05,
+      80,
+    );
+    this.orthoCamera.position.copy(this.camera.position);
+    this.activeCamera = this.camera;
+
+    // Neutral lighting rig (calibrated dynamically for Inspect flat light vs Studio light)
     this.hemiLight = new THREE.HemisphereLight(
-      visuals.hemiSky,
-      visuals.hemiGround,
-      visuals.hemiIntensity,
+      INSPECT_VISUALS.hemiSky,
+      INSPECT_VISUALS.hemiGround,
+      INSPECT_VISUALS.hemiIntensity,
     );
     this.hemiLight.position.set(0, 8, 0);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xffffff, visuals.keyIntensity);
+    this.keyLight = new THREE.DirectionalLight(0xffffff, INSPECT_VISUALS.keyIntensity);
     this.keyLight.position.set(1.6, 2.6, 2.4);
-    this.keyLight.castShadow = !this.isSoftwareGl;
+    this.keyLight.castShadow = false;
     const shadowSize = isCoarsePointerDevice() ? 1024 : 2048;
     this.keyLight.shadow.mapSize.set(shadowSize, shadowSize);
     this.keyLight.shadow.camera.near = 0.5;
@@ -496,9 +490,20 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.keyLight.shadow.normalBias = 0.02;
     this.scene.add(this.keyLight);
 
-    // Precision grid & soft ground shadow catcher
-    this.grid = createPrecisionGrid(visuals);
+    this.backFillLight = new THREE.DirectionalLight(0xf4f7fc, INSPECT_VISUALS.backFillIntensity);
+    this.backFillLight.position.set(-1.8, 2.0, -2.6);
+    this.backFillLight.castShadow = false;
+    this.scene.add(this.backFillLight);
+
+    // Precision 10cm/1m floor ruler grid, compact RGB origin gizmo, vertical height ruler & studio shadow catcher
+    this.grid = createPrecisionRulerGrid(this.inspectSettings.gridSizeM);
     this.scene.add(this.grid.group);
+
+    this.originGizmo = createCompactOriginGizmo(0.22);
+    this.scene.add(this.originGizmo.group);
+
+    this.heightRuler = createVerticalHeightRuler();
+    this.scene.add(this.heightRuler.group);
 
     this.shadowMat = new THREE.ShadowMaterial({
       opacity: visuals.shadowOpacity,
@@ -512,6 +517,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.shadowPlane = new THREE.Mesh(shadowGeo, this.shadowMat);
     this.shadowPlane.position.y = -0.002;
     this.shadowPlane.receiveShadow = !this.isSoftwareGl;
+    this.shadowPlane.visible = false;
     this.scene.add(this.shadowPlane);
 
     // Avatar root group — whole-avatar transforms operate strictly on this node
@@ -546,7 +552,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     );
 
     // Touch + mouse OrbitControls with zoom-toward-cursor / zoom-toward-pinch
-    this.controls = new OrbitControls(this.camera, canvas);
+    this.controls = new OrbitControls(this.activeCamera, canvas);
     this.controls.target.set(0, 0.9, 0);
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.08;
@@ -567,11 +573,15 @@ export class VrmBenchEngine implements EngineLifecycle {
     };
     this.controls.addEventListener('start', () => {
       this.transitionActive = false;
+      if (this.cameraPreset !== 'custom') {
+        this.cameraPreset = 'custom';
+        this.callbacks.onCameraMetaChange?.(this.cameraPreset, this.cameraProjection);
+      }
     });
     this.controls.update();
 
     // Whole-avatar TransformControls gizmo
-    this.transformControls = new TransformControls(this.camera, canvas);
+    this.transformControls = new TransformControls(this.activeCamera, canvas);
     this.transformControls.setSpace('world');
     this.transformControls.setSize(isCoarsePointerDevice() ? 1.25 : 0.9);
     this.transformHelper = this.transformControls.getHelper();
@@ -602,12 +612,16 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.gltfLoader = new GLTFLoader();
     this.gltfLoader.register((parser) => new VRMLoaderPlugin(parser));
 
-    // Apply initial DPR cap
+    // Apply initial Inspect vs Studio canvas lighting & grid settings
+    this.applyCanvasAppearance();
+
+    // Apply initial DPR cap & size overlay canvas
     this.applyPixelRatio();
+    this.syncOverlayCanvasSize();
 
     // Pre-warm shaders on GPU
     if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
+      this.renderer.compile(this.scene, this.activeCamera);
     }
 
     // Resize, orientation & WebGL context listeners
@@ -704,21 +718,253 @@ export class VrmBenchEngine implements EngineLifecycle {
 
   public setTheme(theme: ThemeMode): void {
     this.currentTheme = theme;
-    const visuals = THEME_VISUALS[theme];
-    (this.scene.background as THREE.Color).setHex(visuals.background);
-    if (this.scene.fog instanceof THREE.Fog) {
-      this.scene.fog.color.setHex(visuals.fog);
+    // In Inspect mode, the 3D canvas is completely decoupled from UI Light/Dark toggle
+    if (this.inspectSettings.canvasMode === 'studio') {
+      this.applyCanvasAppearance();
+      this.emitLookState();
     }
-    this.grid.majorMat.color.setHex(visuals.gridMajor);
-    this.grid.minorMat.color.setHex(visuals.gridMinor);
-    this.grid.axisXMat.color.setHex(visuals.axisX);
-    this.grid.axisZMat.color.setHex(visuals.axisZ);
-    this.shadowMat.opacity = visuals.shadowOpacity;
-    this.hemiLight.color.setHex(visuals.hemiSky);
-    this.hemiLight.groundColor.setHex(visuals.hemiGround);
-    this.lookController.setThemeLightingBaseline(visuals.hemiIntensity, visuals.envIntensity);
     this.backdropForceSample = true;
-    this.emitLookState();
+  }
+
+  public getInspectSettings(): InspectSettings {
+    return { ...this.inspectSettings };
+  }
+
+  public setInspectSettings(patch: Partial<InspectSettings>): InspectSettings {
+    this.inspectSettings = {
+      ...this.inspectSettings,
+      ...patch,
+      gridSizeM:
+        patch.gridSizeM !== undefined
+          ? Math.max(2, Math.min(24, Math.round(patch.gridSizeM)))
+          : this.inspectSettings.gridSizeM,
+    };
+    this.applyCanvasAppearance();
+    this.renderLiveFrame();
+    this.backdropForceSample = true;
+    return this.getInspectSettings();
+  }
+
+  private applyCanvasAppearance(): void {
+    const isInspect = this.inspectSettings.canvasMode === 'inspect';
+    if (isInspect) {
+      (this.scene.background as THREE.Color).setHex(INSPECT_VISUALS.background);
+      this.scene.fog = null;
+      this.hemiLight.color.setHex(INSPECT_VISUALS.hemiSky);
+      this.hemiLight.groundColor.setHex(INSPECT_VISUALS.hemiGround);
+      this.hemiLight.intensity = INSPECT_VISUALS.hemiIntensity;
+      this.keyLight.intensity = INSPECT_VISUALS.keyIntensity;
+      this.keyLight.castShadow = false;
+      this.backFillLight.intensity = INSPECT_VISUALS.backFillIntensity;
+      this.scene.environmentIntensity = INSPECT_VISUALS.envIntensity;
+      this.shadowPlane.visible = false;
+      this.grid.setAppearance({
+        majorColor: INSPECT_VISUALS.gridMajor,
+        minorColor: INSPECT_VISUALS.gridMinor,
+        opacity: 0.94,
+        gridSizeM: this.inspectSettings.gridSizeM,
+      });
+    } else {
+      const visuals = THEME_VISUALS[this.currentTheme];
+      (this.scene.background as THREE.Color).setHex(visuals.background);
+      this.scene.fog = new THREE.Fog(visuals.fog, 7.5, 18.0);
+      this.hemiLight.color.setHex(visuals.hemiSky);
+      this.hemiLight.groundColor.setHex(visuals.hemiGround);
+      this.backFillLight.intensity = 0;
+      this.keyLight.castShadow = !this.isSoftwareGl;
+      this.keyLight.intensity = visuals.keyIntensity;
+      this.shadowMat.opacity = visuals.shadowOpacity;
+      this.shadowPlane.visible = true;
+      this.lookController.setThemeLightingBaseline(visuals.hemiIntensity, visuals.envIntensity);
+      this.grid.setAppearance({
+        majorColor: visuals.gridMajor,
+        minorColor: visuals.gridMinor,
+        opacity: this.currentTheme === 'dark' ? 0.85 : 0.82,
+        gridSizeM: this.inspectSettings.gridSizeM,
+      });
+    }
+
+    this.grid.setVisible(this.inspectSettings.showGrid);
+    this.originGizmo.setVisible(this.inspectSettings.showGrid || isInspect);
+    this.heightRuler.setVisible(
+      isInspect && this.inspectSettings.showHeightRuler && Boolean(this.currentVrm),
+    );
+  }
+
+  public setViewportInset(inset: Partial<ViewportInset>): void {
+    const next: ViewportInset = {
+      left: Math.max(0, Math.round(inset.left ?? 0)),
+      right: Math.max(0, Math.round(inset.right ?? 0)),
+      top: Math.max(0, Math.round(inset.top ?? 0)),
+      bottom: Math.max(0, Math.round(inset.bottom ?? 0)),
+    };
+    if (
+      next.left === this.viewportInset.left &&
+      next.right === this.viewportInset.right &&
+      next.top === this.viewportInset.top &&
+      next.bottom === this.viewportInset.bottom
+    ) {
+      return;
+    }
+    this.viewportInset = next;
+    this.updateCameraProjectionMatrices();
+    this.renderLiveFrame();
+  }
+
+  private syncOverlayCanvasSize(): void {
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    const dpr = this.currentDpr;
+    const pxW = Math.max(1, Math.round(width * dpr));
+    const pxH = Math.max(1, Math.round(height * dpr));
+    if (this.overlayCanvas.width !== pxW || this.overlayCanvas.height !== pxH) {
+      this.overlayCanvas.width = pxW;
+      this.overlayCanvas.height = pxH;
+    }
+  }
+
+  private updateCameraProjectionMatrices(): void {
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    const aspect = width / height;
+
+    this.camera.aspect = aspect;
+    this.orthoCamera.left = -this.orthoHalfHeight * aspect;
+    this.orthoCamera.right = this.orthoHalfHeight * aspect;
+    this.orthoCamera.top = this.orthoHalfHeight;
+    this.orthoCamera.bottom = -this.orthoHalfHeight;
+
+    const { left, right, top, bottom } = this.viewportInset;
+    const hasInset = left > 0 || right > 0 || top > 0 || bottom > 0;
+    if (hasInset && width - left - right >= 64 && height - top - bottom >= 64) {
+      // Shift projection center into the unobscured visible region of the canvas
+      const offsetX = (right - left) * 0.5;
+      const offsetY = (bottom - top) * 0.5;
+      this.camera.setViewOffset(width, height, offsetX, offsetY, width, height);
+      this.orthoCamera.setViewOffset(width, height, offsetX, offsetY, width, height);
+    } else {
+      this.camera.clearViewOffset();
+      this.orthoCamera.clearViewOffset();
+    }
+
+    this.camera.updateProjectionMatrix();
+    this.orthoCamera.updateProjectionMatrix();
+  }
+
+  private updateHeightRulerFromPose(pose: PoseTelemetry | null): void {
+    if (!this.currentVrm || !this.currentModelInfo) {
+      this.heightRuler.setVisible(false);
+      return;
+    }
+    const isInspect = this.inspectSettings.canvasMode === 'inspect';
+    const visible = isInspect && this.inspectSettings.showHeightRuler;
+    this.heightRuler.setVisible(visible);
+    if (!visible) return;
+
+    this.avatarRoot.updateMatrixWorld(true);
+    _box.setFromObject(this.avatarRoot);
+    const anchorX = Number.isFinite(_box.max.x)
+      ? Math.max(_box.max.x + 0.24, this.avatarRoot.position.x + 0.52)
+      : 0.6;
+    const anchorZ = this.avatarRoot.position.z;
+    const topY = Number.isFinite(_box.max.y) && _box.max.y > 0.1
+      ? _box.max.y
+      : this.currentModelInfo.height;
+
+    const visuals = isInspect ? INSPECT_VISUALS : THEME_VISUALS[this.currentTheme];
+    this.heightRuler.update({
+      anchorX,
+      anchorZ,
+      modelHeightM: topY,
+      eyeHeightM: pose?.face ? pose.face.eyesCenter.y : null,
+      mouthHeightM: pose?.face ? pose.face.mouth.y : null,
+      lineColor: visuals.rulerLine,
+      accentColor: visuals.rulerAccent,
+    });
+  }
+
+  private sampleLivePoseFast(): PoseTelemetry | null {
+    if (!this.currentVrm || !this.currentModelInfo) return null;
+    const activeRecord = this.activeClipId ? this.clips.get(this.activeClipId) ?? null : null;
+    return computePoseTelemetry({
+      vrm: this.currentVrm,
+      modelId: this.currentModelInfo.id,
+      modelName: this.currentModelInfo.title,
+      vrmVersion: this.currentModelInfo.vrmVersion,
+      avatarHeight: this.currentModelInfo.height,
+      cameraPosition: this.activeCamera.position,
+      restSoleBaseline: this.restSoleBaseline,
+      activeClipId: activeRecord?.id ?? null,
+      activeClipName: activeRecord?.info.name ?? null,
+      timeSec: this.activeClipId ? this.getCurrentClipTime() : 0,
+      duration: activeRecord?.info.duration ?? 0,
+      includeAllBones: false,
+      includeRotations: false,
+    });
+  }
+
+  private renderLiveOverlay(pose: PoseTelemetry | null): void {
+    const ctx = this.overlayCtx;
+    if (!ctx) return;
+    this.syncOverlayCanvasSize();
+    const pxW = this.overlayCanvas.width;
+    const pxH = this.overlayCanvas.height;
+    ctx.clearRect(0, 0, pxW, pxH);
+
+    const isInspect = this.inspectSettings.canvasMode === 'inspect';
+    const showOrigin = this.originGizmo.group.visible;
+    const showRuler = isInspect && this.inspectSettings.showHeightRuler && Boolean(this.currentVrm);
+    const showMarkers = isInspect && this.inspectSettings.showBoneMarkers && Boolean(pose);
+    const showMeas = isInspect && this.inspectSettings.showMeasurements && Boolean(pose);
+    if (!showOrigin && !showRuler && !showMarkers && !showMeas) return;
+
+    const dpr = this.currentDpr;
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    const cssW = pxW / dpr;
+    const cssH = pxH / dpr;
+    const activeRec = this.activeClipId ? this.clips.get(this.activeClipId) ?? null : null;
+
+    drawInspectOverlay2D({
+      ctx,
+      rect: { x: 0, y: 0, width: cssW, height: cssH },
+      fontScale: 1,
+      camera: this.activeCamera,
+      target: this.controls.target,
+      pose,
+      heightRuler: showRuler ? this.heightRuler.getState() : null,
+      originTips: showOrigin ? this.originGizmo.getTipWorldPositions() : null,
+      unit: this.inspectSettings.unit,
+      showOriginLabels: showOrigin,
+      showHeightRulerLabels: showRuler,
+      showBoneMarkers: showMarkers,
+      showMeasurements: showMeas,
+      // Keep HUD baked into screenshots (off live canvas so top-left stays clean for human viewing)
+      showHud: false,
+      hudMeta: {
+        preset: this.cameraPreset,
+        projection: this.cameraProjection,
+        pass: 'beauty',
+        modelName: this.currentModelInfo?.title ?? null,
+        frame: this.frameCount,
+        timeSec: this.activeClipId ? this.getCurrentClipTime() : this.simTimeSec,
+        clipName: activeRec?.info.name ?? null,
+      },
+    });
+    ctx.restore();
+  }
+
+  private renderLiveFrame(): void {
+    const needPose =
+      Boolean(this.currentVrm) &&
+      this.inspectSettings.canvasMode === 'inspect' &&
+      (this.inspectSettings.showBoneMarkers ||
+        this.inspectSettings.showHeightRuler ||
+        this.inspectSettings.showMeasurements);
+    const pose = needPose ? this.sampleLivePoseFast() : null;
+    this.updateHeightRulerFromPose(pose);
+    this.renderer.render(this.scene, this.activeCamera);
+    this.renderLiveOverlay(pose);
   }
 
   public setBackdropProbe(probe: BackdropProbeConfig | null): void {
@@ -841,11 +1087,11 @@ export class VrmBenchEngine implements EngineLifecycle {
     if (this.disposed) return;
     const width = Math.max(this.container.clientWidth, 1);
     const height = Math.max(this.container.clientHeight, 1);
-    this.camera.aspect = width / height;
-    this.camera.updateProjectionMatrix();
     this.applyPixelRatio();
     this.renderer.setSize(width, height, false);
-    this.renderer.render(this.scene, this.camera);
+    this.updateCameraProjectionMatrices();
+    this.syncOverlayCanvasSize();
+    this.renderLiveFrame();
   }
 
   public async loadVrmFromBuffer(
@@ -976,9 +1222,9 @@ export class VrmBenchEngine implements EngineLifecycle {
     // Carry over animation selection & layers onto the newly active model
     this.rebindAnimationsForCurrentVrm(prevActiveClipId, prevPlaying, prevTimeSec, prevLayers, info.title);
 
-    // Frame the newly loaded avatar from the front
-    this.setCameraPreset('front', instantFrame);
-    this.renderer.render(this.scene, this.camera);
+    // Frame the newly loaded avatar cleanly in perspective view
+    this.setCameraPreset('perspective', instantFrame);
+    this.renderLiveFrame();
 
     return info;
   }
@@ -1174,6 +1420,7 @@ export class VrmBenchEngine implements EngineLifecycle {
   public unloadModel(resetView = true, instantFrame = false): void {
     // Clearing the viewport returns animation selection to None while keeping all imported clips in the library.
     // (Direct model switching uses loadVrm -> disposeActiveVrmOnly so active animations still carry over between models.)
+    this.clearPoseSculptSession(false);
     this.activeClipId = null;
     this.activeAction = null;
     this.animPlaying = false;
@@ -1189,9 +1436,9 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.emitLookState();
 
     if (resetView) {
-      this.setCameraPreset('front', instantFrame);
+      this.setCameraPreset('perspective', instantFrame);
     }
-    this.renderer.render(this.scene, this.camera);
+    this.renderLiveFrame();
   }
 
   private resetVrmPoseAndExpressions(): void {
@@ -1539,7 +1786,7 @@ export class VrmBenchEngine implements EngineLifecycle {
           // Evaluate t=0 pose immediately so frame 0 is rendered deterministically
           this.mixer.update(0);
           this.currentVrm.update(0);
-          this.renderer.render(this.scene, this.camera);
+          this.renderLiveFrame();
         } else {
           // Valid animation file, but does not fit the currently active model -> rest pose + clear message
           this.compatibilityMessage =
@@ -1551,7 +1798,7 @@ export class VrmBenchEngine implements EngineLifecycle {
           this.animPlaying = false;
           this.resumeAnimOnModelLoad = false;
           this.resetVrmPoseAndExpressions();
-          this.renderer.render(this.scene, this.camera);
+          this.renderLiveFrame();
         }
       } else {
         // No model open — keep imported clip in the library with None selected until a model is open
@@ -1575,7 +1822,7 @@ export class VrmBenchEngine implements EngineLifecycle {
 
     if (all || (!clipId && this.clips.size <= 1)) {
       this.clearAllAnimations(true);
-      this.renderer.render(this.scene, this.camera);
+      this.renderLiveFrame();
       this.emitAnimationState();
       return this.getAnimationState();
     }
@@ -1617,7 +1864,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     // Re-evaluate remaining active tracks from a clean rest pose so no stale bone transforms remain
     this.reevaluateActiveAnimations();
 
-    this.renderer.render(this.scene, this.camera);
+    this.renderLiveFrame();
     this.emitAnimationState();
     return this.getAnimationState();
   }
@@ -1687,6 +1934,7 @@ export class VrmBenchEngine implements EngineLifecycle {
         trimmed: retargeted.trimmed,
         loopBlendSec: retargeted.loopBlendSec,
         activePoseTweaks: retargeted.activePoseTweaks,
+        activePoseKeyframes: retargeted.activePoseKeyframes,
         activeFootPins: retargeted.activeFootPins,
         activeHandTargets: retargeted.activeHandTargets,
         compression: { ...retargeted.compression },
@@ -1786,6 +2034,8 @@ export class VrmBenchEngine implements EngineLifecycle {
               : prevConfig.limbRollOffsetsDeg,
           poseTweaks:
             patch?.poseTweaks !== undefined ? patch.poseTweaks : prevConfig.poseTweaks,
+          poseKeyframes:
+            patch?.poseKeyframes !== undefined ? patch.poseKeyframes : prevConfig.poseKeyframes,
           grounding: mergedGrounding,
           denoise:
             patch?.denoise !== undefined
@@ -1917,7 +2167,7 @@ export class VrmBenchEngine implements EngineLifecycle {
 
         this.mixer.update(0);
         this.currentVrm.update(0);
-        this.renderer.render(this.scene, this.camera);
+        this.renderLiveFrame();
       } else {
         const retargeted = retargetSourceMotion(record.source.sourceMotion, nextConfig, null);
         record.source.mappingReport = retargeted.mappingReport;
@@ -1967,7 +2217,7 @@ export class VrmBenchEngine implements EngineLifecycle {
         modelName: this.currentModelInfo!.title,
         vrmVersion: this.currentModelInfo!.vrmVersion,
         avatarHeight: this.currentModelInfo!.height,
-        cameraPosition: this.camera.position,
+        cameraPosition: this.activeCamera.position,
         restSoleBaseline: this.restSoleBaseline,
         activeClipId: activeRecord?.id ?? null,
         activeClipName: activeRecord?.info.name ?? null,
@@ -2002,12 +2252,471 @@ export class VrmBenchEngine implements EngineLifecycle {
 
     if (options?.timeSec !== undefined && this.activeClipId) {
       this.scrubAnimation(options.timeSec);
-    } else if (this.mixer) {
+    } else if (this.mixer && !this.sculptActive) {
       this.mixer.update(0);
       this.currentVrm.update(0);
     }
 
     return sampleCurrent();
+  }
+
+  private roundDeg1(n: number): number {
+    if (!Number.isFinite(n)) return 0;
+    const r = Math.round(n * 10) / 10;
+    return Object.is(r, -0) ? 0 : r;
+  }
+
+  private readCanonicalBoneEulerDeg(bone: VrmHumanBoneName): [number, number, number] | null {
+    if (!this.currentVrm?.humanoid) return null;
+    const node = this.currentVrm.humanoid.getNormalizedBoneNode(bone);
+    if (!node) return null;
+    const isVrm0 = this.currentVrm.meta?.metaVersion === '0';
+    const q = node.quaternion.clone().normalize();
+    if (isVrm0) {
+      q.set(-q.x, q.y, -q.z, q.w);
+    }
+    const euler = new THREE.Euler().setFromQuaternion(q, 'XYZ');
+    return [
+      this.roundDeg1(THREE.MathUtils.radToDeg(euler.x)),
+      this.roundDeg1(THREE.MathUtils.radToDeg(euler.y)),
+      this.roundDeg1(THREE.MathUtils.radToDeg(euler.z)),
+    ];
+  }
+
+  private writeCanonicalBoneEulerDeg(
+    bone: VrmHumanBoneName,
+    deg: readonly [number, number, number],
+  ): boolean {
+    if (!this.currentVrm?.humanoid) return false;
+    const node = this.currentVrm.humanoid.getNormalizedBoneNode(bone);
+    if (!node) return false;
+    const isVrm0 = this.currentVrm.meta?.metaVersion === '0';
+    const euler = new THREE.Euler(
+      THREE.MathUtils.degToRad(deg[0]),
+      THREE.MathUtils.degToRad(deg[1]),
+      THREE.MathUtils.degToRad(deg[2]),
+      'XYZ',
+    );
+    const q = new THREE.Quaternion().setFromEuler(euler).normalize();
+    if (isVrm0) {
+      q.set(-q.x, q.y, -q.z, q.w);
+    }
+    node.quaternion.copy(q);
+    return true;
+  }
+
+  private computeModifiedSculptBones(): VrmHumanBoneName[] {
+    const modified: VrmHumanBoneName[] = [];
+    for (const bone of this.sculptPresentBones) {
+      const cur = this.sculptCurrent[bone];
+      const snap = this.sculptSnapshot[bone];
+      if (!cur || !snap) continue;
+      if (
+        Math.abs(cur[0] - snap[0]) > 0.15 ||
+        Math.abs(cur[1] - snap[1]) > 0.15 ||
+        Math.abs(cur[2] - snap[2]) > 0.15
+      ) {
+        modified.push(bone);
+      }
+    }
+    return modified;
+  }
+
+  private emitPoseSculptState(): void {
+    this.callbacks.onPoseSculptChange?.(this.getPoseSculptState());
+  }
+
+  private clearPoseSculptSession(emit = true): void {
+    const wasActive = this.sculptActive;
+    this.sculptActive = false;
+    this.sculptClipId = null;
+    this.sculptTimeSec = 0;
+    this.sculptSnapshot = {};
+    this.sculptCurrent = {};
+    this.sculptPresentBones = [];
+    if (emit && wasActive) {
+      this.emitPoseSculptState();
+    }
+  }
+
+  public getPoseSculptState(): PoseSculptState {
+    if (!this.sculptActive || !this.currentVrm) {
+      return {
+        ...EMPTY_POSE_SCULPT_STATE,
+        bones: {},
+        modifiedBones: [],
+        presentBones: [],
+      };
+    }
+    const rec = this.sculptClipId ? this.clips.get(this.sculptClipId) ?? null : null;
+    const bonesCopy: Partial<Record<VrmHumanBoneName, [number, number, number]>> = {};
+    for (const bone of this.sculptPresentBones) {
+      const val = this.sculptCurrent[bone];
+      if (val) {
+        bonesCopy[bone] = [val[0], val[1], val[2]];
+      }
+    }
+    return {
+      active: true,
+      clipId: rec?.id ?? this.sculptClipId,
+      clipName: rec?.info.name ?? null,
+      timeSec: Number(this.sculptTimeSec.toFixed(4)),
+      duration: rec ? Number(rec.info.duration.toFixed(4)) : 0,
+      mask: this.sculptMask,
+      bones: bonesCopy,
+      modifiedBones: this.computeModifiedSculptBones(),
+      presentBones: [...this.sculptPresentBones],
+    };
+  }
+
+  public startPoseSculpt(options?: {
+    timeSec?: number;
+    clipId?: string;
+    mask?: PoseKeyframeMask;
+  }): PoseSculptState {
+    if (!this.currentVrm || !this.currentModelInfo) {
+      throw new Error('NO_MODEL_LOADED');
+    }
+
+    const targetClipId = options?.clipId ?? this.activeClipId ?? undefined;
+    if (targetClipId && this.clips.has(targetClipId)) {
+      const targetTime =
+        options?.timeSec !== undefined
+          ? options.timeSec
+          : this.activeClipId === targetClipId
+            ? this.getCurrentClipTime()
+            : 0;
+      this.scrubAnimation(targetTime, targetClipId);
+    } else {
+      this.animPlaying = false;
+      this.resumeAnimOnModelLoad = false;
+      if (this.mixer) {
+        this.mixer.update(0);
+      }
+      this.currentVrm.update(0);
+    }
+
+    const snapshot: Partial<Record<VrmHumanBoneName, [number, number, number]>> = {};
+    const current: Partial<Record<VrmHumanBoneName, [number, number, number]>> = {};
+    const presentBones: VrmHumanBoneName[] = [];
+
+    for (const bone of VRM_HUMAN_BONE_NAMES) {
+      const deg = this.readCanonicalBoneEulerDeg(bone);
+      if (deg) {
+        snapshot[bone] = [deg[0], deg[1], deg[2]];
+        current[bone] = [deg[0], deg[1], deg[2]];
+        presentBones.push(bone);
+      }
+    }
+
+    this.sculptActive = true;
+    this.sculptClipId = this.activeClipId;
+    this.sculptTimeSec = this.activeClipId ? this.getCurrentClipTime() : 0;
+    this.sculptMask = options?.mask ?? this.sculptMask ?? 'armsAndHands';
+    this.sculptSnapshot = snapshot;
+    this.sculptCurrent = current;
+    this.sculptPresentBones = presentBones;
+
+    this.renderLiveFrame();
+    this.emitPoseSculptState();
+    this.emitAnimationState();
+    return this.getPoseSculptState();
+  }
+
+  public setPoseSculptBones(options: {
+    bones?: Partial<Record<VrmHumanBoneName, [number, number, number]>>;
+    relative?: boolean;
+    handPreset?: {
+      hand: 'left' | 'right' | 'both';
+      preset: ActiveHandPresetId;
+      strength?: number;
+    };
+    sculptPreset?: PoseSculptPresetId;
+    mirror?: 'leftToRight' | 'rightToLeft';
+    mask?: PoseKeyframeMask;
+  }): PoseSculptState {
+    if (!this.currentVrm) {
+      throw new Error('NO_MODEL_LOADED');
+    }
+    if (!this.sculptActive) {
+      this.startPoseSculpt({ mask: options.mask });
+    }
+    if (options.mask) {
+      this.sculptMask = options.mask;
+    }
+
+    const incoming: Partial<Record<VrmHumanBoneName, [number, number, number]>> = {};
+    if (options.sculptPreset) {
+      Object.assign(incoming, buildPoseSculptPresetBones(options.sculptPreset, this.currentVrm));
+    }
+    if (options.handPreset) {
+      Object.assign(
+        incoming,
+        getHandPresetCanonicalEulers(
+          options.handPreset.hand,
+          options.handPreset.preset,
+          options.handPreset.strength ?? 1,
+        ),
+      );
+    }
+    if (options.bones) {
+      for (const [bName, val] of Object.entries(options.bones) as Array<
+        [VrmHumanBoneName, [number, number, number] | undefined]
+      >) {
+        if (!val) continue;
+        incoming[bName] = [val[0], val[1], val[2]];
+      }
+    }
+
+    const applyOne = (bone: VrmHumanBoneName, deg: readonly [number, number, number]) => {
+      if (!this.currentVrm?.humanoid?.getNormalizedBoneNode(bone)) return;
+      let finalDeg: [number, number, number];
+      if (options.relative && !options.sculptPreset && !options.handPreset) {
+        const cur = this.sculptCurrent[bone] ?? this.readCanonicalBoneEulerDeg(bone) ?? [0, 0, 0];
+        const qCur = new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(
+            THREE.MathUtils.degToRad(cur[0]),
+            THREE.MathUtils.degToRad(cur[1]),
+            THREE.MathUtils.degToRad(cur[2]),
+            'XYZ',
+          ),
+        );
+        const qDelta = new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(
+            THREE.MathUtils.degToRad(deg[0]),
+            THREE.MathUtils.degToRad(deg[1]),
+            THREE.MathUtils.degToRad(deg[2]),
+            'XYZ',
+          ),
+        );
+        qCur.multiply(qDelta).normalize();
+        const e = new THREE.Euler().setFromQuaternion(qCur, 'XYZ');
+        finalDeg = [
+          this.roundDeg1(THREE.MathUtils.radToDeg(e.x)),
+          this.roundDeg1(THREE.MathUtils.radToDeg(e.y)),
+          this.roundDeg1(THREE.MathUtils.radToDeg(e.z)),
+        ];
+      } else {
+        finalDeg = [
+          this.roundDeg1(THREE.MathUtils.clamp(deg[0], -180, 180)),
+          this.roundDeg1(THREE.MathUtils.clamp(deg[1], -180, 180)),
+          this.roundDeg1(THREE.MathUtils.clamp(deg[2], -180, 180)),
+        ];
+      }
+      if (this.writeCanonicalBoneEulerDeg(bone, finalDeg)) {
+        this.sculptCurrent[bone] = finalDeg;
+      }
+    };
+
+    for (const [bName, deg] of Object.entries(incoming) as Array<
+      [VrmHumanBoneName, [number, number, number]]
+    >) {
+      applyOne(bName, deg);
+    }
+
+    if (options.mirror) {
+      this.applySculptMirrorInternal(options.mirror);
+    }
+
+    this.currentVrm.update(0);
+    this.avatarRoot.updateMatrixWorld(true);
+    this.renderLiveFrame();
+    this.emitPoseSculptState();
+    return this.getPoseSculptState();
+  }
+
+  private applySculptMirrorInternal(
+    direction: 'leftToRight' | 'rightToLeft',
+    bonesFilter?: readonly VrmHumanBoneName[],
+  ): void {
+    const srcPrefix = direction === 'leftToRight' ? 'left' : 'right';
+    const candidates = bonesFilter && bonesFilter.length > 0 ? bonesFilter : this.sculptPresentBones;
+    for (const bone of candidates) {
+      if (!bone.startsWith(srcPrefix)) continue;
+      const cur = this.sculptCurrent[bone];
+      if (!cur) continue;
+      const mirroredBone = getMirroredBoneName(bone);
+      const mirroredDeg = mirrorCanonicalEulerDeg(cur);
+      if (this.writeCanonicalBoneEulerDeg(mirroredBone, mirroredDeg)) {
+        this.sculptCurrent[mirroredBone] = mirroredDeg;
+      }
+    }
+  }
+
+  public mirrorPoseSculpt(options: {
+    direction: 'leftToRight' | 'rightToLeft';
+    bones?: VrmHumanBoneName[];
+  }): PoseSculptState {
+    if (!this.currentVrm) {
+      throw new Error('NO_MODEL_LOADED');
+    }
+    if (!this.sculptActive) {
+      this.startPoseSculpt();
+    }
+    this.applySculptMirrorInternal(options.direction, options.bones);
+    this.currentVrm.update(0);
+    this.avatarRoot.updateMatrixWorld(true);
+    this.renderLiveFrame();
+    this.emitPoseSculptState();
+    return this.getPoseSculptState();
+  }
+
+  public resetPoseSculpt(options?: { bones?: VrmHumanBoneName[] }): PoseSculptState {
+    if (!this.currentVrm) {
+      throw new Error('NO_MODEL_LOADED');
+    }
+    if (!this.sculptActive) {
+      return this.getPoseSculptState();
+    }
+    const targetBones =
+      options?.bones && options.bones.length > 0 ? options.bones : this.sculptPresentBones;
+    for (const bone of targetBones) {
+      const snap = this.sculptSnapshot[bone];
+      if (!snap) continue;
+      if (this.writeCanonicalBoneEulerDeg(bone, snap)) {
+        this.sculptCurrent[bone] = [snap[0], snap[1], snap[2]];
+      }
+    }
+    this.currentVrm.update(0);
+    this.avatarRoot.updateMatrixWorld(true);
+    this.renderLiveFrame();
+    this.emitPoseSculptState();
+    return this.getPoseSculptState();
+  }
+
+  public stampPoseSculptKeyframe(options?: {
+    clipId?: string;
+    id?: string;
+    startSec?: number;
+    endSec?: number;
+    fadeInSec?: number;
+    fadeOutSec?: number;
+    mask?: PoseKeyframeMask;
+    bones?: VrmHumanBoneName[];
+    strength?: number;
+    ease?: PoseTweakEase;
+    label?: string;
+    exitAfterStamp?: boolean;
+  }): {
+    keyframe: PoseKeyframe;
+    summary: AnimationRetargetSummary;
+    state: AnimationState;
+    poseSculpt: PoseSculptState;
+  } {
+    if (!this.currentVrm) {
+      throw new Error('NO_MODEL_LOADED');
+    }
+    if (!this.sculptActive) {
+      this.startPoseSculpt({ clipId: options?.clipId, mask: options?.mask });
+    }
+
+    const record = this.resolveClipRecord(options?.clipId ?? this.sculptClipId ?? undefined);
+    const duration = Math.max(record.info.duration, 0.1);
+    const mask: PoseKeyframeMask = options?.mask ?? this.sculptMask ?? 'armsAndHands';
+    this.sculptMask = mask;
+
+    let selectedBones: readonly VrmHumanBoneName[];
+    if (options?.bones && options.bones.length > 0) {
+      selectedBones = options.bones;
+    } else if (mask === 'custom') {
+      const modified = this.computeModifiedSculptBones();
+      selectedBones = modified.length > 0 ? modified : getBonesForPoseMask('armsAndHands');
+    } else {
+      selectedBones = getBonesForPoseMask(mask);
+    }
+
+    const stampedBones: Partial<Record<VrmHumanBoneName, [number, number, number]>> = {};
+    for (const bone of selectedBones) {
+      const deg = this.sculptCurrent[bone] ?? this.readCanonicalBoneEulerDeg(bone);
+      if (deg) {
+        stampedBones[bone] = [deg[0], deg[1], deg[2]];
+      }
+    }
+    if (Object.keys(stampedBones).length === 0) {
+      throw new Error('NO_SCULPT_BONES_MATCHED');
+    }
+
+    const centerTime = THREE.MathUtils.clamp(this.sculptTimeSec, 0, duration);
+    const startSec =
+      options?.startSec !== undefined
+        ? THREE.MathUtils.clamp(options.startSec, 0, duration)
+        : Math.max(0, Number((centerTime - 0.35).toFixed(3)));
+    const endSec =
+      options?.endSec !== undefined
+        ? THREE.MathUtils.clamp(options.endSec, startSec + 0.05, duration)
+        : Math.min(duration, Math.max(startSec + 0.12, Number((centerTime + 0.35).toFixed(3))));
+
+    const keyframeId =
+      options?.id && options.id.trim().length > 0
+        ? options.id.trim()
+        : `pose-${Math.round(centerTime * 100)}-${Date.now().toString(36).slice(-4)}`;
+
+    const keyframe: PoseKeyframe = {
+      id: keyframeId,
+      startSec: Number(startSec.toFixed(3)),
+      endSec: Number(endSec.toFixed(3)),
+      fadeInSec: options?.fadeInSec !== undefined ? options.fadeInSec : 0.18,
+      fadeOutSec: options?.fadeOutSec !== undefined ? options.fadeOutSec : 0.18,
+      mask,
+      strength: options?.strength !== undefined ? options.strength : 1,
+      ease: options?.ease ?? 'smoothstep',
+      enabled: true,
+      bones: stampedBones,
+      label: options?.label?.trim() || `Pose @ ${centerTime.toFixed(2)}s`,
+    };
+
+    const prevConfig = normalizeRetargetConfig(record.source.retargetConfig ?? DEFAULT_RETARGET_CONFIG);
+    const existingIdx = prevConfig.poseKeyframes.findIndex((k) => k.id === keyframe.id);
+    const nextKeyframes =
+      existingIdx >= 0
+        ? prevConfig.poseKeyframes.map((k, idx) => (idx === existingIdx ? keyframe : k))
+        : [...prevConfig.poseKeyframes, keyframe];
+
+    const exitAfterStamp = options?.exitAfterStamp !== false;
+    const prevFrozenTime = centerTime;
+    this.clearPoseSculptSession(false);
+
+    const { summary, state } = this.updateAnimationRetargetConfig(
+      record.id,
+      { poseKeyframes: nextKeyframes, bypassRaw: false },
+      false,
+    );
+
+    if (this.activeClipId === record.id) {
+      this.scrubAnimation(prevFrozenTime, record.id);
+    }
+
+    if (!exitAfterStamp) {
+      this.startPoseSculpt({ clipId: record.id, timeSec: prevFrozenTime, mask });
+    } else {
+      this.emitPoseSculptState();
+    }
+
+    return {
+      keyframe,
+      summary,
+      state,
+      poseSculpt: this.getPoseSculptState(),
+    };
+  }
+
+  public exitPoseSculpt(options?: { restoreFrame?: boolean }): PoseSculptState {
+    if (!this.sculptActive) {
+      return this.getPoseSculptState();
+    }
+    this.clearPoseSculptSession(false);
+    if (options?.restoreFrame !== false && this.currentVrm) {
+      if (this.activeClipId && this.activeAction && this.mixer) {
+        this.resetVrmPoseAndExpressions();
+        this.mixer.update(0);
+        this.currentVrm.update(0);
+      } else {
+        this.resetVrmPoseAndExpressions();
+      }
+      this.renderLiveFrame();
+    }
+    this.emitPoseSculptState();
+    return this.getPoseSculptState();
   }
 
   public exportAnimationVrma(
@@ -2122,7 +2831,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.resumeAnimOnModelLoad = false;
     this.savedAnimTimeSec = 0;
     this.reevaluateActiveAnimations();
-    this.renderer.render(this.scene, this.camera);
+    this.renderLiveFrame();
     this.emitAnimationState();
     return this.getAnimationState();
   }
@@ -2131,6 +2840,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     if (!this.currentVrm || !this.mixer) {
       throw new Error('NO_MODEL_LOADED');
     }
+    this.clearPoseSculptSession(true);
     const record = this.resolveClipRecord(clipId);
 
     if (!record.clip) {
@@ -2187,7 +2897,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.mixer.update(0);
     this.currentVrm.update(0);
     this.savedAnimTimeSec = this.getCurrentClipTime();
-    this.renderer.render(this.scene, this.camera);
+    this.renderLiveFrame();
     this.emitAnimationState();
     return this.getAnimationState();
   }
@@ -2205,6 +2915,7 @@ export class VrmBenchEngine implements EngineLifecycle {
    * WITHOUT removing any loaded animation clips.
    */
   public stopAnimation(clearLayers = true): AnimationState {
+    this.clearPoseSculptSession(true);
     this.compatibilityMessage = null;
     this.savedAnimTimeSec = 0;
 
@@ -2241,7 +2952,7 @@ export class VrmBenchEngine implements EngineLifecycle {
       this.reevaluateActiveAnimations();
     }
 
-    this.renderer.render(this.scene, this.camera);
+    this.renderLiveFrame();
     this.emitAnimationState();
     return this.getAnimationState();
   }
@@ -2250,6 +2961,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     if (!this.currentVrm || !this.mixer) {
       throw new Error('NO_MODEL_LOADED');
     }
+    this.clearPoseSculptSession(true);
     const record = this.resolveClipRecord(clipId);
     if (!record.clip) {
       const msg =
@@ -2306,7 +3018,7 @@ export class VrmBenchEngine implements EngineLifecycle {
 
     this.mixer.update(0);
     this.currentVrm.update(0);
-    this.renderer.render(this.scene, this.camera);
+    this.renderLiveFrame();
     this.emitAnimationState();
     return this.getAnimationState();
   }
@@ -2351,7 +3063,7 @@ export class VrmBenchEngine implements EngineLifecycle {
       }
       this.savedAnimTimeSec = this.getCurrentClipTime();
       this.controls.update();
-      this.renderer.render(this.scene, this.camera);
+      this.renderLiveFrame();
       this.emitAnimationState();
       return this.getAnimationState();
     }
@@ -2433,7 +3145,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.mixer.update(0);
     this.currentVrm.update(0);
     this.savedAnimTimeSec = this.getCurrentClipTime();
-    this.renderer.render(this.scene, this.camera);
+    this.renderLiveFrame();
     this.emitAnimationState();
     return this.getAnimationState();
   }
@@ -2475,7 +3187,7 @@ export class VrmBenchEngine implements EngineLifecycle {
         // Reset pose before re-evaluating remaining active tracks so bones/expressions
         // driven solely by the disabled layer return cleanly to rest pose.
         this.reevaluateActiveAnimations();
-        this.renderer.render(this.scene, this.camera);
+        this.renderLiveFrame();
       }
       this.emitAnimationState();
       return this.getAnimationState();
@@ -2556,7 +3268,7 @@ export class VrmBenchEngine implements EngineLifecycle {
 
     this.mixer.update(0);
     this.currentVrm.update(0);
-    this.renderer.render(this.scene, this.camera);
+    this.renderLiveFrame();
     this.emitAnimationState();
     return this.getAnimationState();
   }
@@ -2591,7 +3303,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     if (this.currentVrm) {
       this.currentVrm.update(0);
     }
-    this.renderer.render(this.scene, this.camera);
+    this.renderLiveFrame();
     const current = this.getAvatarTransform();
     this.callbacks.onTransformChange?.(current);
     return current;
@@ -2651,7 +3363,7 @@ export class VrmBenchEngine implements EngineLifecycle {
       this.currentVrm.update(0);
     }
     this.backdropForceSample = true;
-    this.renderer.render(this.scene, this.camera);
+    this.renderLiveFrame();
     const state = this.lookController.getState();
     this.callbacks.onLookChange?.(state);
     return { ok: true, state, updated: res.updated };
@@ -2666,7 +3378,7 @@ export class VrmBenchEngine implements EngineLifecycle {
       this.currentVrm.update(0);
     }
     this.backdropForceSample = true;
-    this.renderer.render(this.scene, this.camera);
+    this.renderLiveFrame();
     const state = this.lookController.getState();
     this.callbacks.onLookChange?.(state);
     return { applied, skipped, state };
@@ -2683,7 +3395,7 @@ export class VrmBenchEngine implements EngineLifecycle {
       this.currentVrm.update(0);
     }
     this.backdropForceSample = true;
-    this.renderer.render(this.scene, this.camera);
+    this.renderLiveFrame();
     const state = this.lookController.getState();
     this.callbacks.onLookChange?.(state);
     return { ok: true, state, resetIds: res.resetIds };
@@ -2703,13 +3415,70 @@ export class VrmBenchEngine implements EngineLifecycle {
     };
   }
 
+  private syncInactiveCamera(): void {
+    const other = this.activeCamera === this.camera ? this.orthoCamera : this.camera;
+    other.position.copy(this.activeCamera.position);
+    other.quaternion.copy(this.activeCamera.quaternion);
+    other.up.copy(this.activeCamera.up);
+    other.updateMatrixWorld(true);
+  }
+
+  public setCameraProjection(projection: CameraProjection, renderNow = true): CameraState {
+    if (this.cameraProjection === projection) {
+      return this.getCameraState();
+    }
+    const prevCam = this.activeCamera;
+    const dist = Math.max(prevCam.position.distanceTo(this.controls.target), 0.1);
+
+    if (projection === 'orthographic') {
+      // Match current perspective vertical framing height at target distance
+      const vFovRad = THREE.MathUtils.degToRad(this.camera.fov);
+      this.orthoHalfHeight = Math.max(0.15, dist * Math.tan(vFovRad * 0.5));
+      this.goalOrthoHalfHeight = this.orthoHalfHeight;
+      this.orthoCamera.zoom = 1;
+      this.orthoCamera.position.copy(this.camera.position);
+      this.orthoCamera.up.copy(this.camera.up);
+      this.activeCamera = this.orthoCamera;
+    } else {
+      // Match current orthographic framing back to perspective distance
+      const effectiveHalf = this.orthoHalfHeight / Math.max(this.orthoCamera.zoom, 0.05);
+      const vFovRad = THREE.MathUtils.degToRad(this.camera.fov);
+      const matchedDist = THREE.MathUtils.clamp(
+        effectiveHalf / Math.max(Math.tan(vFovRad * 0.5), 0.05),
+        this.controls.minDistance,
+        this.controls.maxDistance,
+      );
+      _offset.copy(this.orthoCamera.position).sub(this.controls.target);
+      if (_offset.lengthSq() < 1e-6) _offset.set(0, 0, 1);
+      _offset.normalize().multiplyScalar(matchedDist);
+      this.camera.position.copy(this.controls.target).add(_offset);
+      this.camera.up.copy(this.orthoCamera.up);
+      this.activeCamera = this.camera;
+    }
+
+    this.cameraProjection = projection;
+    this.updateCameraProjectionMatrices();
+    this.controls.object = this.activeCamera;
+    this.transformControls.camera = this.activeCamera;
+    this.controls.update();
+    this.callbacks.onCameraMetaChange?.(this.cameraPreset, this.cameraProjection);
+    if (renderNow) {
+      this.renderLiveFrame();
+    }
+    return this.getCameraState();
+  }
+
   public getCameraState(): CameraState {
-    const distance = this.camera.position.distanceTo(this.controls.target);
+    const distance = this.activeCamera.position.distanceTo(this.controls.target);
+    const effectiveHalf =
+      this.cameraProjection === 'orthographic'
+        ? Number((this.orthoHalfHeight / Math.max(this.orthoCamera.zoom, 0.05)).toFixed(4))
+        : undefined;
     return {
       position: {
-        x: Number(this.camera.position.x.toFixed(4)),
-        y: Number(this.camera.position.y.toFixed(4)),
-        z: Number(this.camera.position.z.toFixed(4)),
+        x: Number(this.activeCamera.position.x.toFixed(4)),
+        y: Number(this.activeCamera.position.y.toFixed(4)),
+        z: Number(this.activeCamera.position.z.toFixed(4)),
       },
       target: {
         x: Number(this.controls.target.x.toFixed(4)),
@@ -2719,8 +3488,11 @@ export class VrmBenchEngine implements EngineLifecycle {
       fov: Number(this.camera.fov.toFixed(2)),
       distance: Number(distance.toFixed(4)),
       aspect: Number(this.camera.aspect.toFixed(4)),
-      near: this.camera.near,
-      far: this.camera.far,
+      near: this.activeCamera.near,
+      far: this.activeCamera.far,
+      projection: this.cameraProjection,
+      preset: this.cameraPreset,
+      ...(effectiveHalf !== undefined ? { orthoHalfHeight: effectiveHalf } : {}),
     };
   }
 
@@ -2728,14 +3500,18 @@ export class VrmBenchEngine implements EngineLifecycle {
     position?: Vec3;
     target?: Vec3;
     fov?: number;
+    projection?: CameraProjection;
     instant?: boolean;
   }): CameraState {
     if (options.fov !== undefined) {
       this.camera.fov = THREE.MathUtils.clamp(options.fov, 10, 120);
       this.camera.updateProjectionMatrix();
     }
+    if (options.projection && options.projection !== this.cameraProjection) {
+      this.setCameraProjection(options.projection, false);
+    }
 
-    _goalPos.copy(this.camera.position);
+    _goalPos.copy(this.activeCamera.position);
     _goalTarget.copy(this.controls.target);
 
     if (options.position) {
@@ -2744,18 +3520,24 @@ export class VrmBenchEngine implements EngineLifecycle {
     if (options.target) {
       _goalTarget.set(options.target.x, options.target.y, options.target.z);
     }
+    if (options.position || options.target) {
+      this.cameraPreset = 'custom';
+      this.callbacks.onCameraMetaChange?.(this.cameraPreset, this.cameraProjection);
+    }
 
+    this.goalOrthoHalfHeight = this.orthoHalfHeight;
     const instant = options.instant !== false;
     this.startCameraTransition(instant);
     if (instant || this.isSoftwareGl) {
-      this.renderer.render(this.scene, this.camera);
+      this.renderLiveFrame();
     }
     return this.getCameraState();
   }
 
   public orbitCamera(deltaAzimuthDeg: number, deltaPolarDeg: number): CameraState {
     this.transitionActive = false;
-    _offset.copy(this.camera.position).sub(this.controls.target);
+    this.cameraPreset = 'custom';
+    _offset.copy(this.activeCamera.position).sub(this.controls.target);
     if (_offset.lengthSq() < 1e-6) {
       _offset.set(0, 0, 1);
     }
@@ -2763,18 +3545,37 @@ export class VrmBenchEngine implements EngineLifecycle {
     _spherical.theta += THREE.MathUtils.degToRad(deltaAzimuthDeg);
     _spherical.phi = THREE.MathUtils.clamp(
       _spherical.phi + THREE.MathUtils.degToRad(deltaPolarDeg),
-      0.05,
-      Math.PI * 0.94,
+      0.03,
+      Math.PI * 0.96,
     );
     _offset.setFromSpherical(_spherical);
-    this.camera.position.copy(this.controls.target).add(_offset);
+    this.activeCamera.position.copy(this.controls.target).add(_offset);
+    this.syncInactiveCamera();
     this.controls.update();
-    this.renderer.render(this.scene, this.camera);
+    this.callbacks.onCameraMetaChange?.(this.cameraPreset, this.cameraProjection);
+    this.renderLiveFrame();
     return this.getCameraState();
   }
 
   public zoomCamera(options: { factor?: number; deltaDistance?: number }): CameraState {
     this.transitionActive = false;
+    if (this.cameraProjection === 'orthographic') {
+      const currentHalf = this.orthoHalfHeight / Math.max(this.orthoCamera.zoom, 0.05);
+      let nextHalf = currentHalf;
+      if (options.factor !== undefined) {
+        nextHalf = currentHalf * options.factor;
+      } else if (options.deltaDistance !== undefined) {
+        nextHalf = currentHalf + options.deltaDistance * 0.35;
+      }
+      this.orthoHalfHeight = THREE.MathUtils.clamp(nextHalf, 0.12, 10);
+      this.goalOrthoHalfHeight = this.orthoHalfHeight;
+      this.orthoCamera.zoom = 1;
+      this.updateCameraProjectionMatrices();
+      this.controls.update();
+      this.renderLiveFrame();
+      return this.getCameraState();
+    }
+
     _offset.copy(this.camera.position).sub(this.controls.target);
     const currentDist = Math.max(_offset.length(), 0.01);
     if (_offset.lengthSq() < 1e-6) {
@@ -2792,22 +3593,26 @@ export class VrmBenchEngine implements EngineLifecycle {
 
     nextDist = THREE.MathUtils.clamp(nextDist, this.controls.minDistance, this.controls.maxDistance);
     this.camera.position.copy(this.controls.target).addScaledVector(_offset, nextDist);
+    this.syncInactiveCamera();
     this.controls.update();
-    this.renderer.render(this.scene, this.camera);
+    this.renderLiveFrame();
     return this.getCameraState();
   }
 
   public panCamera(deltaX: number, deltaY: number): CameraState {
     this.transitionActive = false;
-    this.camera.updateMatrixWorld(true);
-    _panRight.setFromMatrixColumn(this.camera.matrixWorld, 0).normalize();
-    _panUp.setFromMatrixColumn(this.camera.matrixWorld, 1).normalize();
+    this.cameraPreset = 'custom';
+    this.activeCamera.updateMatrixWorld(true);
+    _panRight.setFromMatrixColumn(this.activeCamera.matrixWorld, 0).normalize();
+    _panUp.setFromMatrixColumn(this.activeCamera.matrixWorld, 1).normalize();
 
     _offset.set(0, 0, 0).addScaledVector(_panRight, deltaX).addScaledVector(_panUp, deltaY);
-    this.camera.position.add(_offset);
+    this.activeCamera.position.add(_offset);
     this.controls.target.add(_offset);
+    this.syncInactiveCamera();
     this.controls.update();
-    this.renderer.render(this.scene, this.camera);
+    this.callbacks.onCameraMetaChange?.(this.cameraPreset, this.cameraProjection);
+    this.renderLiveFrame();
     return this.getCameraState();
   }
 
@@ -2823,7 +3628,7 @@ export class VrmBenchEngine implements EngineLifecycle {
 
   public pauseSimulation(): TimeState {
     this.simPaused = true;
-    this.renderer.render(this.scene, this.camera);
+    this.renderLiveFrame();
     return this.getTimeState();
   }
 
@@ -2840,8 +3645,11 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.simPaused = true;
 
     if (this.transitionActive) {
-      this.camera.position.copy(_goalPos);
+      this.activeCamera.position.copy(_goalPos);
       this.controls.target.copy(_goalTarget);
+      this.orthoHalfHeight = this.goalOrthoHalfHeight;
+      this.updateCameraProjectionMatrices();
+      this.syncInactiveCamera();
       this.transitionActive = false;
     }
 
@@ -2861,7 +3669,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     }
 
     this.controls.update();
-    this.renderer.render(this.scene, this.camera);
+    this.renderLiveFrame();
     if (this.clips.size > 0) {
       this.emitAnimationState();
     }
@@ -2879,23 +3687,76 @@ export class VrmBenchEngine implements EngineLifecycle {
     format?: 'jpeg' | 'png' | 'webp';
     quality?: number;
     includeReference?: boolean;
+    pass?: ScreenshotPass;
+    includeHud?: boolean;
+    includeMarkers?: boolean;
+    includeMeasurements?: boolean;
+    includeHeightRuler?: boolean;
   }): ScreenshotResult {
     const maxWidth = THREE.MathUtils.clamp(Math.round(options?.maxWidth ?? 1024), 128, 2048);
     const format = options?.format ?? 'jpeg';
     const quality = THREE.MathUtils.clamp(options?.quality ?? 0.85, 0.1, 1);
     const includeReference = options?.includeReference !== false;
+    const pass: ScreenshotPass = options?.pass ?? 'beauty';
+    const showHud = options?.includeHud ?? this.inspectSettings.showHud;
+    const showMarkers = options?.includeMarkers ?? this.inspectSettings.showBoneMarkers;
+    const showMeasurements = options?.includeMeasurements ?? this.inspectSettings.showMeasurements;
+    const showHeightRuler = options?.includeHeightRuler ?? this.inspectSettings.showHeightRuler;
     const mimeType: ScreenshotResult['mimeType'] =
       format === 'png' ? 'image/png' : format === 'webp' ? 'image/webp' : 'image/jpeg';
 
     if (this.transitionActive) {
-      this.camera.position.copy(_goalPos);
+      this.activeCamera.position.copy(_goalPos);
       this.controls.target.copy(_goalTarget);
+      this.orthoHalfHeight = this.goalOrthoHalfHeight;
+      this.updateCameraProjectionMatrices();
+      this.syncInactiveCamera();
       this.transitionActive = false;
     }
 
-    // Synchronous render in the same tick right before reading the WebGL drawing buffer
     this.controls.update();
-    this.renderer.render(this.scene, this.camera);
+
+    // Sample pose and ensure 3D height ruler matches screenshot toggle before WebGL draw
+    const pose = this.sampleLivePoseFast();
+    const prevRulerVis = this.heightRuler.group.visible;
+    if (showHeightRuler && this.currentVrm) {
+      this.avatarRoot.updateMatrixWorld(true);
+      _box.setFromObject(this.avatarRoot);
+      const anchorX = Number.isFinite(_box.max.x)
+        ? Math.max(_box.max.x + 0.24, this.avatarRoot.position.x + 0.52)
+        : 0.6;
+      const topY =
+        Number.isFinite(_box.max.y) && _box.max.y > 0.1
+          ? _box.max.y
+          : this.currentModelInfo?.height ?? 1.6;
+      const visuals =
+        this.inspectSettings.canvasMode === 'inspect'
+          ? INSPECT_VISUALS
+          : THEME_VISUALS[this.currentTheme];
+      this.heightRuler.update({
+        anchorX,
+        anchorZ: this.avatarRoot.position.z,
+        modelHeightM: topY,
+        eyeHeightM: pose?.face ? pose.face.eyesCenter.y : null,
+        mouthHeightM: pose?.face ? pose.face.mouth.y : null,
+        lineColor: visuals.rulerLine,
+        accentColor: visuals.rulerAccent,
+      });
+      this.heightRuler.setVisible(true);
+    } else {
+      this.heightRuler.setVisible(false);
+    }
+
+    // Synchronous multi-pass render right before reading the WebGL drawing buffer
+    renderSceneForPass({
+      renderer: this.renderer,
+      scene: this.scene,
+      camera: this.activeCamera,
+      avatarRoot: this.avatarRoot,
+      vrm: this.currentVrm,
+      pass,
+      hideTransformHelper: this.transformHelper,
+    });
 
     const sourceCanvas = this.renderer.domElement;
     const srcW = Math.max(sourceCanvas.width, 1);
@@ -2911,6 +3772,42 @@ export class VrmBenchEngine implements EngineLifecycle {
       }
       return el.complete && el.naturalWidth > 0 && el.naturalHeight > 0;
     })();
+
+    const activeRec = this.activeClipId ? this.clips.get(this.activeClipId) ?? null : null;
+    const showOrigin = this.originGizmo.group.visible;
+
+    const paintScreenshotOverlay = (
+      ctx: CanvasRenderingContext2D,
+      viewportRect: { x: number; y: number; width: number; height: number },
+    ) => {
+      // Scale typography slightly with output width while guaranteeing 16px+ HUD readability
+      const fontScale = THREE.MathUtils.clamp(viewportRect.width / 960, 0.9, 1.35);
+      drawInspectOverlay2D({
+        ctx,
+        rect: viewportRect,
+        fontScale,
+        camera: this.activeCamera,
+        target: this.controls.target,
+        pose,
+        heightRuler: showHeightRuler && this.currentVrm ? this.heightRuler.getState() : null,
+        originTips: showOrigin ? this.originGizmo.getTipWorldPositions() : null,
+        unit: this.inspectSettings.unit,
+        showOriginLabels: showOrigin,
+        showHeightRulerLabels: showHeightRuler && Boolean(this.currentVrm),
+        showBoneMarkers: showMarkers && Boolean(pose),
+        showMeasurements: showMeasurements && Boolean(pose),
+        showHud,
+        hudMeta: {
+          preset: this.cameraPreset,
+          projection: this.cameraProjection,
+          pass,
+          modelName: this.currentModelInfo?.title ?? null,
+          frame: this.frameCount,
+          timeSec: this.activeClipId ? this.getCurrentClipTime() : this.simTimeSec,
+          clipName: activeRec?.info.name ?? null,
+        },
+      });
+    };
 
     let targetW = srcW;
     let targetH = srcH;
@@ -2935,8 +3832,18 @@ export class VrmBenchEngine implements EngineLifecycle {
           panY,
           mirror,
         } = refSource.state;
-        const bgColor = this.currentTheme === 'dark' ? '#242729' : '#ebece9';
-        const borderColor = this.currentTheme === 'dark' ? '#3d4246' : '#c8ccc8';
+        const bgColor =
+          this.inspectSettings.canvasMode === 'inspect'
+            ? '#4a4f57'
+            : this.currentTheme === 'dark'
+              ? '#242729'
+              : '#ebece9';
+        const borderColor =
+          this.inspectSettings.canvasMode === 'inspect'
+            ? '#6c7480'
+            : this.currentTheme === 'dark'
+              ? '#3d4246'
+              : '#c8ccc8';
 
         const drawMedia = (
           ctx: CanvasRenderingContext2D,
@@ -2971,7 +3878,6 @@ export class VrmBenchEngine implements EngineLifecycle {
 
         const outCanvas = document.createElement('canvas');
         if (mode === 'split') {
-          // Side-by-side composite: Reference on left, 3D Viewport on right
           const splitH = Math.max(240, Math.min(srcH, Math.round((maxWidth * 0.5 * srcH) / srcW)));
           const rightW = Math.max(128, Math.round((srcW * splitH) / srcH));
           const leftW = Math.max(
@@ -2994,7 +3900,6 @@ export class VrmBenchEngine implements EngineLifecycle {
             ctx.fillStyle = bgColor;
             ctx.fillRect(0, 0, targetW, targetH);
 
-            // Fit reference cleanly inside left pane (object-contain)
             const fitScale = Math.min(scaledLeftW / refW, targetH / refH);
             const dw = refW * fitScale;
             const dh = refH * fitScale;
@@ -3002,12 +3907,16 @@ export class VrmBenchEngine implements EngineLifecycle {
             const dy = (targetH - dh) * 0.5;
             drawMedia(ctx, dx, dy, dw, dh, 1, true);
 
-            // Hairline divider
             ctx.fillStyle = borderColor;
             ctx.fillRect(scaledLeftW, 0, 2, targetH);
 
-            // Draw 3D viewport on right pane
             ctx.drawImage(sourceCanvas, 0, 0, srcW, srcH, scaledLeftW + 2, 0, scaledRightW, targetH);
+            paintScreenshotOverlay(ctx, {
+              x: scaledLeftW + 2,
+              y: 0,
+              width: scaledRightW,
+              height: targetH,
+            });
             dataUrl = outCanvas.toDataURL(mimeType, quality);
           }
         } else {
@@ -3028,8 +3937,10 @@ export class VrmBenchEngine implements EngineLifecycle {
               const dw = refW * fitScale;
               const dh = refH * fitScale;
               drawMedia(ctx, (targetW - dw) * 0.5, (targetH - dh) * 0.5, dw, dh, opacity, true);
+              paintScreenshotOverlay(ctx, { x: 0, y: 0, width: targetW, height: targetH });
             } else {
-              // Real floating PiP window respecting dragged position, resized width/height, opacity, and zoom/pan
+              paintScreenshotOverlay(ctx, { x: 0, y: 0, width: targetW, height: targetH });
+
               const boxW = Math.max(80, Math.round(targetW * Math.max(0.16, Math.min(0.85, pipScale))));
               let boxH: number;
               if (typeof pipHeightRatio === 'number' && Number.isFinite(pipHeightRatio)) {
@@ -3084,34 +3995,34 @@ export class VrmBenchEngine implements EngineLifecycle {
           }
         }
       } catch {
-        // Fallback to clean 3D canvas if cross-origin media taints the 2D canvas
         dataUrl = null;
       }
     }
 
     if (!dataUrl) {
-      targetW = srcW;
-      targetH = srcH;
-      if (srcW > maxWidth) {
-        targetW = maxWidth;
-        targetH = Math.max(1, Math.round((srcH * targetW) / srcW));
-        const outCanvas = document.createElement('canvas');
-        outCanvas.width = targetW;
-        outCanvas.height = targetH;
-        const ctx = outCanvas.getContext('2d');
-        if (ctx) {
-          ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = 'high';
-          ctx.drawImage(sourceCanvas, 0, 0, targetW, targetH);
-          dataUrl = outCanvas.toDataURL(mimeType, quality);
-        } else {
-          targetW = srcW;
-          targetH = srcH;
-          dataUrl = sourceCanvas.toDataURL(mimeType, quality);
-        }
+      targetW = srcW > maxWidth ? maxWidth : srcW;
+      targetH = srcW > maxWidth ? Math.max(1, Math.round((srcH * targetW) / srcW)) : srcH;
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = targetW;
+      outCanvas.height = targetH;
+      const ctx = outCanvas.getContext('2d');
+      if (ctx) {
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(sourceCanvas, 0, 0, targetW, targetH);
+        paintScreenshotOverlay(ctx, { x: 0, y: 0, width: targetW, height: targetH });
+        dataUrl = outCanvas.toDataURL(mimeType, quality);
       } else {
+        targetW = srcW;
+        targetH = srcH;
         dataUrl = sourceCanvas.toDataURL(mimeType, quality);
       }
+    }
+
+    // Restore live ruler visibility and re-render standard beauty live frame if we captured a diagnostic pass
+    this.heightRuler.setVisible(prevRulerVis);
+    if (pass !== 'beauty' || prevRulerVis !== showHeightRuler) {
+      this.renderLiveFrame();
     }
 
     const commaIndex = dataUrl.indexOf(',');
@@ -3124,33 +4035,81 @@ export class VrmBenchEngine implements EngineLifecycle {
       width: targetW,
       height: targetH,
       byteLength,
+      pass,
     };
   }
 
+  private getEffectiveVisibleAspect(): number {
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    const visW = Math.max(64, width - this.viewportInset.left - this.viewportInset.right);
+    const visH = Math.max(64, height - this.viewportInset.top - this.viewportInset.bottom);
+    return visW / visH;
+  }
+
   private computeFramingDistance(height: number, width: number, padding = 1.28): number {
+    const aspect = this.getEffectiveVisibleAspect();
     const vFov = THREE.MathUtils.degToRad(this.camera.fov);
-    const hFov = 2 * Math.atan(Math.tan(vFov / 2) * this.camera.aspect);
+    const hFov = 2 * Math.atan(Math.tan(vFov / 2) * aspect);
     const distV = (height * padding) / (2 * Math.tan(vFov / 2));
     const distH = (width * padding) / (2 * Math.tan(Math.max(hFov, 0.2) / 2));
     return Math.max(distV, distH, 0.65);
   }
 
-  public frameAvatar(instant = false): CameraState {
-    return this.setCameraPreset('front', instant);
+  private computeOrthoHalfHeight(height: number, width: number, padding = 1.22): number {
+    const aspect = this.getEffectiveVisibleAspect();
+    const halfV = (height * padding) * 0.5;
+    const halfH = ((width * padding) * 0.5) / Math.max(aspect, 0.25);
+    return Math.max(halfV, halfH, 0.2);
   }
 
-  public setCameraPreset(preset: CameraPreset, instant = false): CameraState {
+  public frameAvatar(instant = false): CameraState {
+    const preset: CameraPreset =
+      this.cameraPreset === 'custom' ? 'perspective' : this.cameraPreset;
+    return this.setCameraPreset(preset, instant, this.cameraProjection);
+  }
+
+  public setCameraPreset(
+    preset: CameraPreset,
+    instant = false,
+    projectionOverride?: CameraProjection,
+  ): CameraState {
+    // True orthographic by default for front/side/top; perspective for perspective/face
+    const targetProjection: CameraProjection =
+      projectionOverride ??
+      (preset === 'front' || preset === 'side' || preset === 'top'
+        ? 'orthographic'
+        : 'perspective');
+
+    if (this.cameraProjection !== targetProjection) {
+      this.setCameraProjection(targetProjection, false);
+    }
+    this.cameraPreset = preset;
+
     if (!this.currentVrm) {
       if (preset === 'front') {
         _goalTarget.set(0, 0.85, 0);
-        _goalPos.set(0.85, 1.75, 3.25);
+        _goalPos.set(0, 0.85, 3.6);
+        this.goalOrthoHalfHeight = 1.15;
       } else if (preset === 'side') {
         _goalTarget.set(0, 0.85, 0);
-        _goalPos.set(3.25, 1.55, 0);
-      } else {
+        _goalPos.set(3.6, 0.85, 0);
+        this.goalOrthoHalfHeight = 1.15;
+      } else if (preset === 'top') {
+        _goalTarget.set(0, 0.85, 0);
+        _goalPos.set(0, 4.4, 0.01);
+        this.goalOrthoHalfHeight = 1.15;
+      } else if (preset === 'face') {
         _goalTarget.set(0, 1.45, 0);
         _goalPos.set(0, 1.5, 1.15);
+        this.goalOrthoHalfHeight = 0.35;
+      } else {
+        _goalTarget.set(0, 0.85, 0);
+        _goalPos.set(0.85, 1.55, 3.25);
+        this.goalOrthoHalfHeight = 1.15;
       }
+      this.orthoCamera.zoom = 1;
+      this.callbacks.onCameraMetaChange?.(this.cameraPreset, this.cameraProjection);
       this.startCameraTransition(instant);
       return this.getCameraState();
     }
@@ -3165,8 +4124,7 @@ export class VrmBenchEngine implements EngineLifecycle {
       _box.getSize(_size);
     }
 
-    // Center horizontally on the humanoid hips/root so asymmetric accessories
-    // (weapons, tails, booms) never push the avatar off-center.
+    // Center horizontally on the humanoid hips/root so asymmetric accessories never push avatar off-center
     const hipsNode = this.currentVrm.humanoid?.getNormalizedBoneNode('hips');
     if (hipsNode) {
       hipsNode.getWorldPosition(_headPos);
@@ -3175,8 +4133,9 @@ export class VrmBenchEngine implements EngineLifecycle {
     }
 
     const bodyHeight = Math.max(_size.y, 0.6);
-    const bodyWidth = Math.min(Math.max(_size.x * 0.72, 0.55), bodyHeight * 0.95);
-    const bodyDepth = Math.min(Math.max(_size.z * 0.85, 0.45), bodyHeight * 0.85);
+    const bodyWidth = Math.min(Math.max(_size.x * 0.82, 0.65), bodyHeight * 1.1);
+    const bodyDepth = Math.min(Math.max(_size.z * 0.9, 0.55), bodyHeight * 0.95);
+    const midY = _box.min.y + bodyHeight * 0.5;
 
     if (preset === 'face') {
       const headNode = this.currentVrm.humanoid?.getNormalizedBoneNode('head');
@@ -3190,27 +4149,62 @@ export class VrmBenchEngine implements EngineLifecycle {
       const dist = this.computeFramingDistance(faceSpan, faceSpan * 0.9, 1.32);
       _goalTarget.copy(_headPos);
       _goalPos.set(_headPos.x, _headPos.y + 0.02, _headPos.z + dist);
+      this.goalOrthoHalfHeight = this.computeOrthoHalfHeight(faceSpan, faceSpan * 0.9, 1.32);
     } else if (preset === 'side') {
       const dist = this.computeFramingDistance(bodyHeight, bodyDepth, 1.24);
-      _goalTarget.set(_center.x, _box.min.y + bodyHeight * 0.52, _center.z);
-      _goalPos.set(_center.x + dist, _goalTarget.y + bodyHeight * 0.14, _center.z);
-    } else {
+      _goalTarget.set(_center.x, midY, _center.z);
+      _goalPos.set(
+        _center.x + dist,
+        targetProjection === 'orthographic' ? midY : midY + bodyHeight * 0.08,
+        _center.z,
+      );
+      this.goalOrthoHalfHeight = this.computeOrthoHalfHeight(bodyHeight, bodyDepth, 1.22);
+    } else if (preset === 'top') {
+      const topSpan = Math.max(bodyWidth, bodyDepth, 0.85);
+      const dist = Math.max(this.computeFramingDistance(topSpan, topSpan, 1.35), bodyHeight + 1.8);
+      _goalTarget.set(_center.x, midY, _center.z);
+      // Slight +Z offset avoids OrbitControls pole singularity while keeping avatar facing bottom of screen
+      _goalPos.set(_center.x, _box.max.y + dist, _center.z + 0.015);
+      this.goalOrthoHalfHeight = this.computeOrthoHalfHeight(topSpan, topSpan, 1.35);
+    } else if (preset === 'front') {
       const dist = this.computeFramingDistance(bodyHeight, bodyWidth, 1.24);
-      _goalTarget.set(_center.x, _box.min.y + bodyHeight * 0.52, _center.z);
-      _goalPos.set(_center.x, _goalTarget.y + bodyHeight * 0.14, _center.z + dist);
+      _goalTarget.set(_center.x, midY, _center.z);
+      _goalPos.set(
+        _center.x,
+        targetProjection === 'orthographic' ? midY : midY + bodyHeight * 0.08,
+        _center.z + dist,
+      );
+      // Include a bit of extra horizontal room for the side height ruler
+      this.goalOrthoHalfHeight = this.computeOrthoHalfHeight(bodyHeight, bodyWidth + 0.45, 1.2);
+    } else {
+      // 'perspective' — balanced slightly elevated 3/4 view
+      const dist = this.computeFramingDistance(bodyHeight, bodyWidth + 0.3, 1.24);
+      _goalTarget.set(_center.x, _box.min.y + bodyHeight * 0.51, _center.z);
+      const azim = THREE.MathUtils.degToRad(16);
+      _goalPos.set(
+        _center.x + Math.sin(azim) * dist,
+        _goalTarget.y + bodyHeight * 0.14,
+        _center.z + Math.cos(azim) * dist,
+      );
+      this.goalOrthoHalfHeight = this.computeOrthoHalfHeight(bodyHeight, bodyWidth + 0.35, 1.22);
     }
 
+    this.orthoCamera.zoom = 1;
+    this.callbacks.onCameraMetaChange?.(this.cameraPreset, this.cameraProjection);
     this.startCameraTransition(instant);
     return this.getCameraState();
   }
 
   private startCameraTransition(instant = false): void {
     if (instant || this.isSoftwareGl) {
-      this.camera.position.copy(_goalPos);
+      this.activeCamera.position.copy(_goalPos);
       this.controls.target.copy(_goalTarget);
+      this.orthoHalfHeight = this.goalOrthoHalfHeight;
+      this.updateCameraProjectionMatrices();
+      this.syncInactiveCamera();
       this.controls.update();
       this.transitionActive = false;
-      this.renderer.render(this.scene, this.camera);
+      this.renderLiveFrame();
       return;
     }
     this.transitionActive = true;
@@ -3232,20 +4226,49 @@ export class VrmBenchEngine implements EngineLifecycle {
 
       if (this.transitionActive) {
         const lambda = 11;
-        this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _goalPos.x, lambda, dt);
-        this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _goalPos.y, lambda, dt);
-        this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _goalPos.z, lambda, dt);
+        this.activeCamera.position.x = THREE.MathUtils.damp(
+          this.activeCamera.position.x,
+          _goalPos.x,
+          lambda,
+          dt,
+        );
+        this.activeCamera.position.y = THREE.MathUtils.damp(
+          this.activeCamera.position.y,
+          _goalPos.y,
+          lambda,
+          dt,
+        );
+        this.activeCamera.position.z = THREE.MathUtils.damp(
+          this.activeCamera.position.z,
+          _goalPos.z,
+          lambda,
+          dt,
+        );
 
         this.controls.target.x = THREE.MathUtils.damp(this.controls.target.x, _goalTarget.x, lambda, dt);
         this.controls.target.y = THREE.MathUtils.damp(this.controls.target.y, _goalTarget.y, lambda, dt);
         this.controls.target.z = THREE.MathUtils.damp(this.controls.target.z, _goalTarget.z, lambda, dt);
 
+        if (this.cameraProjection === 'orthographic') {
+          this.orthoHalfHeight = THREE.MathUtils.damp(
+            this.orthoHalfHeight,
+            this.goalOrthoHalfHeight,
+            lambda,
+            dt,
+          );
+          this.updateCameraProjectionMatrices();
+        }
+
         if (
-          this.camera.position.distanceToSquared(_goalPos) < 0.0001 &&
-          this.controls.target.distanceToSquared(_goalTarget) < 0.0001
+          this.activeCamera.position.distanceToSquared(_goalPos) < 0.0001 &&
+          this.controls.target.distanceToSquared(_goalTarget) < 0.0001 &&
+          Math.abs(this.orthoHalfHeight - this.goalOrthoHalfHeight) < 0.0005
         ) {
-          this.camera.position.copy(_goalPos);
+          this.activeCamera.position.copy(_goalPos);
           this.controls.target.copy(_goalTarget);
+          this.orthoHalfHeight = this.goalOrthoHalfHeight;
+          this.updateCameraProjectionMatrices();
+          this.syncInactiveCamera();
           this.transitionActive = false;
         }
       }
@@ -3276,7 +4299,7 @@ export class VrmBenchEngine implements EngineLifecycle {
         this.simTimeSec += dt;
       }
 
-      this.renderer.render(this.scene, this.camera);
+      this.renderLiveFrame();
       this.sampleBackdropBehindSheet(now);
 
       // Update FPS telemetry roughly 4 times per second without causing GC
@@ -3365,6 +4388,8 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.transformControls.dispose();
     this.controls.dispose();
     this.grid.dispose();
+    this.originGizmo.dispose();
+    this.heightRuler.dispose();
     this.shadowPlane.geometry.dispose();
     this.shadowMat.dispose();
     this.envTexture.dispose();
@@ -3372,6 +4397,9 @@ export class VrmBenchEngine implements EngineLifecycle {
 
     if (canvas.parentElement === this.container) {
       this.container.removeChild(canvas);
+    }
+    if (this.overlayCanvas.parentElement === this.container) {
+      this.container.removeChild(this.overlayCanvas);
     }
   }
 }

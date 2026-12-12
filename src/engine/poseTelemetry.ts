@@ -1,12 +1,15 @@
 import * as THREE from 'three';
 import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
 import {
+  CANONICAL_BONE_MARKERS,
+  getBoneMarkerId,
   VRM_HUMAN_BONE_NAMES,
   type FaceLandmarksTelemetry,
   type FootClearanceTelemetry,
   type HandPoseTelemetry,
   type HandToTargetMetric,
   type PoseBoneTelemetry,
+  type PoseMarkerSummary,
   type PoseTelemetry,
   type Vec3,
 } from '../core';
@@ -442,7 +445,9 @@ export function computePoseTelemetry(params: {
   for (const name of targetBones) {
     const boneName = name as VRMHumanBoneName;
     if (!getBoneWorldPos(vrm, boneName, _vD)) continue;
+    const markerId = getBoneMarkerId(boneName);
     const entry: PoseBoneTelemetry = {
+      ...(markerId !== undefined ? { markerId } : {}),
       position: toVec3(_vD),
     };
     if (params.includeRotations && getNormalizedWorldQuat(vrm, boneName, _qA)) {
@@ -452,8 +457,53 @@ export function computePoseTelemetry(params: {
         y: round2(THREE.MathUtils.radToDeg(_eulerA.y)),
         z: round2(THREE.MathUtils.radToDeg(_eulerA.z)),
       };
+      const normNode = vrm.humanoid?.getNormalizedBoneNode(boneName);
+      if (normNode) {
+        _qA.copy(normNode.quaternion);
+        if (isVrm0) {
+          _qA.set(-_qA.x, _qA.y, -_qA.z, _qA.w);
+        }
+        _eulerA.setFromQuaternion(_qA, 'XYZ');
+        entry.localRotationDeg = {
+          x: round2(THREE.MathUtils.radToDeg(_eulerA.x)),
+          y: round2(THREE.MathUtils.radToDeg(_eulerA.y)),
+          z: round2(THREE.MathUtils.radToDeg(_eulerA.z)),
+        };
+      }
     }
     bones[boneName] = entry;
+  }
+
+  // Build ordered canonical marker summary matching screenshot/viewport markers 1-to-1
+  const markers: PoseMarkerSummary[] = [];
+  for (const def of CANONICAL_BONE_MARKERS) {
+    const boneData = bones[def.bone];
+    if (!boneData) continue;
+    let floorClearanceM: number | undefined;
+    if (def.bone === 'leftFoot' || def.bone === 'leftToes') {
+      floorClearanceM = feet.leftSoleClearanceM ?? boneData.position.y;
+    } else if (def.bone === 'rightFoot' || def.bone === 'rightToes') {
+      floorClearanceM = feet.rightSoleClearanceM ?? boneData.position.y;
+    } else if (def.bone === 'leftHand' && leftHand) {
+      floorClearanceM = round4(
+        Math.min(leftHand.wrist.y, leftHand.palmCenter.y, leftHand.fingertips.y),
+      );
+    } else if (def.bone === 'rightHand' && rightHand) {
+      floorClearanceM = round4(
+        Math.min(rightHand.wrist.y, rightHand.palmCenter.y, rightHand.fingertips.y),
+      );
+    } else {
+      floorClearanceM = boneData.position.y;
+    }
+    const clipped = floorClearanceM < -0.002;
+    markers.push({
+      id: def.id,
+      bone: def.bone,
+      label: def.shortLabel,
+      position: boneData.position,
+      floorClearanceM,
+      ...(clipped ? { clipped: true } : {}),
+    });
   }
 
   const activeExpressions: Record<string, number> = {};
@@ -482,6 +532,7 @@ export function computePoseTelemetry(params: {
     },
     feet,
     bones,
+    markers,
     activeExpressions,
   };
 }

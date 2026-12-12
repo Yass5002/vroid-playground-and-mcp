@@ -108,7 +108,19 @@ function makeRecordId(prefix: 'model' | 'clip' | 'preset'): string {
 
 function yieldPaintFrame(): Promise<void> {
   if (typeof requestAnimationFrame === 'undefined') return Promise.resolve();
-  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const timer = setTimeout(done, 60);
+    requestAnimationFrame(() => {
+      clearTimeout(timer);
+      done();
+    });
+  });
 }
 
 export class BenchCommandExecutor {
@@ -135,8 +147,10 @@ export class BenchCommandExecutor {
       look: engine.getLookState(),
       presets: store.presets,
       reference: toReferenceSummary(store.referenceMedia),
+      poseSculpt: engine.getPoseSculptState(),
       viewport: engine.getViewportSize(),
       theme: store.theme,
+      inspect: engine.getInspectSettings(),
       loadStatus: store.loadStatus,
     };
   }
@@ -620,6 +634,20 @@ export class BenchCommandExecutor {
           return okResult('scene.reset', this.buildSceneState(engine));
         }
 
+        case 'scene.getInspectSettings': {
+          return okResult('scene.getInspectSettings', engine.getInspectSettings());
+        }
+
+        case 'scene.setInspectSettings': {
+          const input = parsed.data as CommandInputMap['scene.setInspectSettings'];
+          const updated = engine.setInspectSettings(input);
+          useBenchStore.getState().setInspectSettings(updated);
+          return okResult('scene.setInspectSettings', {
+            inspect: updated,
+            state: this.buildSceneState(engine),
+          });
+        }
+
         case 'model.unload': {
           // Unload clears ONLY the active model from the viewport; keeps it in the library & keeps all animations
           const input = parsed.data as CommandInputMap['model.unload'];
@@ -913,6 +941,7 @@ export class BenchCommandExecutor {
             position: input.position,
             target: input.target,
             fov: input.fov,
+            projection: input.projection,
             instant: input.instant,
           });
           return okResult('camera.set', this.buildSceneState(engine));
@@ -941,7 +970,7 @@ export class BenchCommandExecutor {
 
         case 'camera.preset': {
           const input = parsed.data as CommandInputMap['camera.preset'];
-          engine.setCameraPreset(input.preset, isAi ? true : input.instant);
+          engine.setCameraPreset(input.preset, isAi ? true : input.instant, input.projection);
           return okResult('camera.preset', this.buildSceneState(engine));
         }
 
@@ -1477,6 +1506,99 @@ export class BenchCommandExecutor {
           });
         }
 
+        case 'pose.sculptStart': {
+          const input = parsed.data as CommandInputMap['pose.sculptStart'];
+          const poseSculpt = engine.startPoseSculpt({
+            timeSec: input.timeSec,
+            clipId: input.clipId,
+            mask: input.mask,
+          });
+          useBenchStore.getState().setPoseSculpt(poseSculpt);
+          return okResult('pose.sculptStart', {
+            poseSculpt,
+            state: this.buildSceneState(engine),
+          });
+        }
+
+        case 'pose.sculptGet': {
+          const poseSculpt = engine.getPoseSculptState();
+          return okResult('pose.sculptGet', { poseSculpt });
+        }
+
+        case 'pose.sculptSet': {
+          const input = parsed.data as CommandInputMap['pose.sculptSet'];
+          const poseSculpt = engine.setPoseSculptBones({
+            bones: input.bones,
+            relative: input.relative,
+            handPreset: input.handPreset,
+            sculptPreset: input.sculptPreset,
+            mirror: input.mirror,
+            mask: input.mask,
+          });
+          useBenchStore.getState().setPoseSculpt(poseSculpt);
+          return okResult('pose.sculptSet', { poseSculpt });
+        }
+
+        case 'pose.sculptMirror': {
+          const input = parsed.data as CommandInputMap['pose.sculptMirror'];
+          const poseSculpt = engine.mirrorPoseSculpt({
+            direction: input.direction,
+            bones: input.bones,
+          });
+          useBenchStore.getState().setPoseSculpt(poseSculpt);
+          return okResult('pose.sculptMirror', { poseSculpt });
+        }
+
+        case 'pose.sculptReset': {
+          const input = parsed.data as CommandInputMap['pose.sculptReset'];
+          const poseSculpt = engine.resetPoseSculpt({
+            bones: input.bones,
+          });
+          useBenchStore.getState().setPoseSculpt(poseSculpt);
+          return okResult('pose.sculptReset', { poseSculpt });
+        }
+
+        case 'pose.sculptStamp': {
+          const input = parsed.data as CommandInputMap['pose.sculptStamp'];
+          const res = engine.stampPoseSculptKeyframe({
+            clipId: input.clipId,
+            id: input.id,
+            startSec: input.startSec,
+            endSec: input.endSec,
+            fadeInSec: input.fadeInSec,
+            fadeOutSec: input.fadeOutSec,
+            mask: input.mask,
+            bones: input.bones,
+            strength: input.strength,
+            ease: input.ease,
+            label: input.label,
+            exitAfterStamp: input.exitAfterStamp,
+          });
+          try {
+            await updateStoredAnimationRetargetConfig(res.summary.clipId, res.summary.config);
+          } catch {
+            // Non-fatal if IndexedDB unavailable
+          }
+          useBenchStore.getState().setPoseSculpt(res.poseSculpt);
+          useBenchStore.getState().setAnimationError(null);
+          return okResult('pose.sculptStamp', {
+            keyframe: res.keyframe,
+            retarget: res.summary,
+            poseSculpt: res.poseSculpt,
+            state: this.buildSceneState(engine),
+          });
+        }
+
+        case 'pose.sculptExit': {
+          const input = parsed.data as CommandInputMap['pose.sculptExit'];
+          const poseSculpt = engine.exitPoseSculpt({ restoreFrame: input.restoreFrame });
+          useBenchStore.getState().setPoseSculpt(poseSculpt);
+          return okResult('pose.sculptExit', {
+            poseSculpt,
+            state: this.buildSceneState(engine),
+          });
+        }
+
         case 'viewport.screenshot': {
           const input = parsed.data as CommandInputMap['viewport.screenshot'];
           const shot = engine.captureScreenshot({
@@ -1484,6 +1606,11 @@ export class BenchCommandExecutor {
             format: input.format,
             quality: input.quality,
             includeReference: input.includeReference,
+            pass: input.pass,
+            includeHud: input.includeHud,
+            includeMarkers: input.includeMarkers,
+            includeMeasurements: input.includeMeasurements,
+            includeHeightRuler: input.includeHeightRuler,
           });
           return okResult('viewport.screenshot', shot);
         }

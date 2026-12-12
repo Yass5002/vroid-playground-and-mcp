@@ -12,7 +12,32 @@ export interface ViewportSize {
 
 export type ThemeMode = 'light' | 'dark';
 
-export type CameraPreset = 'front' | 'side' | 'face';
+export type CanvasMode = 'inspect' | 'studio';
+
+export type DisplayUnit = 'm' | 'cm' | 'mm';
+
+export type CameraPreset = 'front' | 'side' | 'top' | 'perspective' | 'face';
+
+export type CameraProjection = 'perspective' | 'orthographic';
+
+export type ScreenshotPass = 'beauty' | 'wireframe' | 'normals' | 'skeleton' | 'clearance';
+
+export interface InspectSettings {
+  canvasMode: CanvasMode;
+  showGrid: boolean;
+  gridSizeM: number;
+  unit: DisplayUnit;
+  showBoneMarkers: boolean;
+  showHeightRuler: boolean;
+  showMeasurements: boolean;
+  showHud: boolean;
+}
+
+export interface ModelWeightWarning {
+  severity: 'amber' | 'red';
+  headline: string;
+  reasons: string[];
+}
 
 export type TransformMode = 'view' | 'translate' | 'rotate' | 'scale';
 
@@ -215,6 +240,9 @@ export interface CameraState {
   aspect: number;
   near: number;
   far: number;
+  projection: CameraProjection;
+  preset: CameraPreset | 'custom';
+  orthoHalfHeight?: number;
 }
 
 export interface TimeState {
@@ -243,8 +271,20 @@ export interface LoadStatus {
 }
 
 export interface PoseBoneTelemetry {
+  markerId?: number;
   position: Vec3;
   rotationDeg?: Vec3;
+  /** Canonical VRM 1.0 normalized local bone Euler XYZ angles in degrees. */
+  localRotationDeg?: Vec3;
+}
+
+export interface PoseMarkerSummary {
+  id: number;
+  bone: string;
+  label: string;
+  position: Vec3;
+  floorClearanceM?: number;
+  clipped?: boolean;
 }
 
 export interface FaceLandmarksTelemetry {
@@ -313,11 +353,34 @@ export interface PoseTelemetry {
   };
   feet: FootClearanceTelemetry;
   bones: Record<string, PoseBoneTelemetry>;
+  markers?: PoseMarkerSummary[];
   activeExpressions: Record<string, number>;
 }
 
 export interface BatchPoseTelemetry {
   samples: PoseTelemetry[];
+}
+
+export const POSE_SCULPT_PRESET_IDS = [
+  'heartHands',
+  'prayerHands',
+  'talkingOpen',
+  'waveRight',
+  'tPose',
+] as const;
+
+export type PoseSculptPresetId = (typeof POSE_SCULPT_PRESET_IDS)[number];
+
+export interface PoseSculptState {
+  active: boolean;
+  clipId: string | null;
+  clipName: string | null;
+  timeSec: number;
+  duration: number;
+  mask: import('./retarget/types').PoseKeyframeMask;
+  bones: Partial<Record<import('./retarget/types').VrmHumanBoneName, [number, number, number]>>;
+  modifiedBones: import('./retarget/types').VrmHumanBoneName[];
+  presentBones: import('./retarget/types').VrmHumanBoneName[];
 }
 
 export interface VrmaExportStats {
@@ -430,8 +493,10 @@ export interface SceneState {
   look: LookState;
   presets: ParameterPresetRecord[];
   reference: ReferenceMediaSummary | null;
+  poseSculpt: PoseSculptState;
   viewport: ViewportSize;
   theme: ThemeMode;
+  inspect: InspectSettings;
   loadStatus: LoadStatus;
 }
 
@@ -441,6 +506,7 @@ export interface ScreenshotResult {
   width: number;
   height: number;
   byteLength: number;
+  pass?: ScreenshotPass;
 }
 
 export type BridgeConnectionStatus =
@@ -483,6 +549,18 @@ export const EMPTY_LOOK_STATE: LookState = {
   parameters: [],
   changedCount: 0,
   changedIds: [],
+};
+
+export const EMPTY_POSE_SCULPT_STATE: PoseSculptState = {
+  active: false,
+  clipId: null,
+  clipName: null,
+  timeSec: 0,
+  duration: 0,
+  mask: 'armsAndHands',
+  bones: {},
+  modifiedBones: [],
+  presentBones: [],
 };
 
 export const APP_META = {

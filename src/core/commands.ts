@@ -1,6 +1,13 @@
 import { z } from 'zod';
 import { JsonTimelineSchema } from './jsonTimeline';
-import { HAND_PRESET_IDS, LIMB_ROLL_BONE_KEYS, VRM_HUMAN_BONE_NAMES } from './retarget/types';
+import {
+  HAND_PRESET_IDS,
+  LIMB_ROLL_BONE_KEYS,
+  POSE_KEYFRAME_MASKS,
+  VRM_HUMAN_BONE_NAMES,
+  type VrmHumanBoneName,
+} from './retarget/types';
+import { POSE_SCULPT_PRESET_IDS } from './types';
 
 export const COMMAND_CONTRACT_VERSION = '1.0.0' as const;
 
@@ -18,9 +25,40 @@ export const PartialVec3Schema = z.object({
   z: z.number().finite().min(-1000).max(1000).optional(),
 });
 
-export const CameraPresetSchema = z.enum(['front', 'side', 'face']);
+export const CameraPresetSchema = z.enum(['front', 'side', 'top', 'perspective', 'face']);
+
+export const CameraProjectionSchema = z.enum(['perspective', 'orthographic']);
+
+export const ScreenshotPassSchema = z.enum([
+  'beauty',
+  'wireframe',
+  'normals',
+  'skeleton',
+  'clearance',
+]);
+
+export const CanvasModeSchema = z.enum(['inspect', 'studio']);
+
+export const DisplayUnitSchema = z.enum(['m', 'cm', 'mm']);
 
 export const SceneGetStateInputSchema = z.object({}).optional().default({});
+
+export const SceneGetInspectSettingsInputSchema = z.object({}).optional().default({});
+
+export const SceneSetInspectSettingsInputSchema = z
+  .object({
+    canvasMode: CanvasModeSchema.optional(),
+    showGrid: z.boolean().optional(),
+    gridSizeM: z.number().finite().min(2).max(24).optional(),
+    unit: DisplayUnitSchema.optional(),
+    showBoneMarkers: z.boolean().optional(),
+    showHeightRuler: z.boolean().optional(),
+    showMeasurements: z.boolean().optional(),
+    showHud: z.boolean().optional(),
+  })
+  .refine((d) => Object.values(d).some((v) => v !== undefined), {
+    message: 'Provide at least one inspect setting field to update.',
+  });
 
 export const SceneGetPoseInputSchema = z
   .object({
@@ -107,13 +145,17 @@ export const CameraSetInputSchema = z
     position: Vec3Schema.optional(),
     target: Vec3Schema.optional(),
     fov: z.number().finite().min(10).max(120).optional(),
+    projection: CameraProjectionSchema.optional(),
     instant: z.boolean().optional().default(true),
   })
   .refine(
     (data) =>
-      data.position !== undefined || data.target !== undefined || data.fov !== undefined,
+      data.position !== undefined ||
+      data.target !== undefined ||
+      data.fov !== undefined ||
+      data.projection !== undefined,
     {
-      message: 'Provide at least one of position, target, or fov.',
+      message: 'Provide at least one of position, target, fov, or projection.',
     },
   );
 
@@ -138,6 +180,7 @@ export const CameraPanInputSchema = z.object({
 
 export const CameraPresetInputSchema = z.object({
   preset: CameraPresetSchema,
+  projection: CameraProjectionSchema.optional(),
   instant: z.boolean().optional().default(true),
 });
 
@@ -289,6 +332,37 @@ export const PoseTweakSchema = z.object({
   space: z.enum(['local', 'parent']).optional().default('local'),
   ease: z.enum(['smoothstep', 'linear', 'easeInOut']).optional().default('smoothstep'),
   enabled: z.boolean().optional().default(true),
+  label: z.string().trim().max(60).optional(),
+});
+
+export const PoseKeyframeMaskSchema = z.enum(POSE_KEYFRAME_MASKS);
+export const PoseSculptPresetSchema = z.enum(POSE_SCULPT_PRESET_IDS);
+
+export const BoneEulerTupleSchema = z.tuple([
+  z.number().finite().min(-180).max(180),
+  z.number().finite().min(-180).max(180),
+  z.number().finite().min(-180).max(180),
+]);
+
+const VRM_HUMAN_BONE_NAME_SET = new Set<string>(VRM_HUMAN_BONE_NAMES);
+
+export const BoneEulerRecordSchema = z
+  .record(z.string().min(1), BoneEulerTupleSchema)
+  .refine((obj) => Object.keys(obj).every((k) => VRM_HUMAN_BONE_NAME_SET.has(k)), {
+    message: 'All bone keys must be valid VRM humanoid bone names.',
+  }) as z.ZodType<Partial<Record<VrmHumanBoneName, [number, number, number]>>>;
+
+export const PoseKeyframeSchema = z.object({
+  id: z.string().trim().min(1).max(80).optional(),
+  startSec: z.number().finite().min(0).max(3600),
+  endSec: z.number().finite().min(0).max(3600),
+  fadeInSec: z.number().finite().min(0).max(30).optional().default(0.18),
+  fadeOutSec: z.number().finite().min(0).max(30).optional().default(0.18),
+  mask: PoseKeyframeMaskSchema.optional().default('custom'),
+  strength: z.number().finite().min(0).max(1).optional().default(1),
+  ease: z.enum(['smoothstep', 'linear', 'easeInOut']).optional().default('smoothstep'),
+  enabled: z.boolean().optional().default(true),
+  bones: BoneEulerRecordSchema,
   label: z.string().trim().max(60).optional(),
 });
 
@@ -448,6 +522,7 @@ export const RetargetConfigPatchSchema = z.object({
   spineFoldMode: z.enum(['auto', 'always', 'never']).optional(),
   limbRollOffsetsDeg: LimbRollOffsetsSchema.optional(),
   poseTweaks: z.array(PoseTweakSchema).max(64).optional(),
+  poseKeyframes: z.array(PoseKeyframeSchema).max(64).optional(),
   footPins: z.array(FootPinConstraintSchema).max(64).optional(),
   handTargets: z.array(HandTargetConstraintSchema).max(64).optional(),
   cleanup: ClipCleanupPatchSchema.optional(),
@@ -651,20 +726,110 @@ export const ReferenceConfigureInputSchema = z
 export const ReferenceClearInputSchema = z.object({}).optional().default({});
 export const ReferenceGetStateInputSchema = z.object({}).optional().default({});
 
+// Phase 7: Freeze Frame -> Live Pose Sculpt -> Stamp Keyframe
+export const PoseSculptStartInputSchema = z
+  .object({
+    timeSec: z.number().finite().min(0).max(3600).optional(),
+    clipId: z.string().min(1).optional(),
+    mask: PoseKeyframeMaskSchema.optional(),
+  })
+  .optional()
+  .default({});
+
+export const PoseSculptGetInputSchema = z.object({}).optional().default({});
+
+export const PoseSculptSetInputSchema = z
+  .object({
+    bones: BoneEulerRecordSchema.optional(),
+    relative: z.boolean().optional().default(false),
+    handPreset: z
+      .object({
+        hand: z.enum(['left', 'right', 'both']).optional().default('both'),
+        preset: ActiveHandPresetSchema,
+        strength: z.number().finite().min(0).max(1).optional().default(1),
+      })
+      .optional(),
+    sculptPreset: PoseSculptPresetSchema.optional(),
+    mirror: z.enum(['leftToRight', 'rightToLeft']).optional(),
+    mask: PoseKeyframeMaskSchema.optional(),
+  })
+  .refine(
+    (d) =>
+      (d.bones !== undefined && Object.keys(d.bones).length > 0) ||
+      d.handPreset !== undefined ||
+      d.sculptPreset !== undefined ||
+      d.mirror !== undefined ||
+      d.mask !== undefined,
+    {
+      message: 'Provide bones, handPreset, sculptPreset, mirror, or mask.',
+    },
+  );
+
+export const PoseSculptMirrorInputSchema = z.object({
+  direction: z.enum(['leftToRight', 'rightToLeft']).optional().default('leftToRight'),
+  bones: z.array(VrmHumanBoneNameSchema).max(64).optional(),
+});
+
+export const PoseSculptResetInputSchema = z
+  .object({
+    bones: z.array(VrmHumanBoneNameSchema).max(64).optional(),
+  })
+  .optional()
+  .default({});
+
+export const PoseSculptStampInputSchema = z
+  .object({
+    clipId: z.string().min(1).optional(),
+    id: z.string().trim().min(1).max(80).optional(),
+    startSec: z.number().finite().min(0).max(3600).optional(),
+    endSec: z.number().finite().min(0).max(3600).optional(),
+    fadeInSec: z.number().finite().min(0).max(30).optional(),
+    fadeOutSec: z.number().finite().min(0).max(30).optional(),
+    mask: PoseKeyframeMaskSchema.optional(),
+    bones: z.array(VrmHumanBoneNameSchema).max(64).optional(),
+    strength: z.number().finite().min(0).max(1).optional(),
+    ease: z.enum(['smoothstep', 'linear', 'easeInOut']).optional(),
+    label: z.string().trim().max(60).optional(),
+    exitAfterStamp: z.boolean().optional().default(true),
+  })
+  .optional()
+  .default({ exitAfterStamp: true });
+
+export const PoseSculptExitInputSchema = z
+  .object({
+    restoreFrame: z.boolean().optional().default(true),
+  })
+  .optional()
+  .default({ restoreFrame: true });
+
 export const ScreenshotInputSchema = z
   .object({
     maxWidth: z.number().int().min(128).max(2048).optional().default(1024),
     format: z.enum(['jpeg', 'png', 'webp']).optional().default('jpeg'),
     quality: z.number().finite().min(0.1).max(1).optional().default(0.85),
     includeReference: z.boolean().optional().default(true),
+    pass: ScreenshotPassSchema.optional().default('beauty'),
+    includeHud: z.boolean().optional().default(true),
+    includeMarkers: z.boolean().optional(),
+    includeMeasurements: z.boolean().optional(),
+    includeHeightRuler: z.boolean().optional(),
   })
   .optional()
-  .default({ maxWidth: 1024, format: 'jpeg', quality: 0.85, includeReference: true });
+  .default({
+    maxWidth: 1024,
+    format: 'jpeg',
+    quality: 0.85,
+    includeReference: true,
+    pass: 'beauty',
+    includeHud: true,
+  });
 
 export const COMMAND_SCHEMAS = {
   'scene.getState': SceneGetStateInputSchema,
   'scene.getPose': SceneGetPoseInputSchema,
   'scene.reset': SceneResetInputSchema,
+  'scene.getInspectSettings': SceneGetInspectSettingsInputSchema,
+  'scene.setInspectSettings': SceneSetInspectSettingsInputSchema,
   'model.load': ModelLoadInputSchema,
   'model.unload': ModelUnloadInputSchema,
   'model.list': ModelListInputSchema,
@@ -713,6 +878,13 @@ export const COMMAND_SCHEMAS = {
   'reference.configure': ReferenceConfigureInputSchema,
   'reference.clear': ReferenceClearInputSchema,
   'reference.getState': ReferenceGetStateInputSchema,
+  'pose.sculptStart': PoseSculptStartInputSchema,
+  'pose.sculptGet': PoseSculptGetInputSchema,
+  'pose.sculptSet': PoseSculptSetInputSchema,
+  'pose.sculptMirror': PoseSculptMirrorInputSchema,
+  'pose.sculptReset': PoseSculptResetInputSchema,
+  'pose.sculptStamp': PoseSculptStampInputSchema,
+  'pose.sculptExit': PoseSculptExitInputSchema,
   'viewport.screenshot': ScreenshotInputSchema,
 } as const;
 

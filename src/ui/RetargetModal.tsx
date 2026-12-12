@@ -31,6 +31,8 @@ import {
   type HandTargetConstraint,
   type HandTargetSpace,
   type LimbRollBoneKey,
+  type PoseKeyframe,
+  type PoseKeyframeMask,
   type PoseTweak,
   type RetargetConfig,
   type VrmHumanBoneName,
@@ -52,6 +54,7 @@ interface RetargetModalProps {
   hasActiveModel: boolean;
   onClose: () => void;
   onOpenPose: () => void;
+  onOpenSculptAt?: (clipId: string, timeSec: number, mask?: PoseKeyframeMask) => void;
   onUpdateConfig: (clipId: string, patch: Partial<RetargetConfig>) => void;
   onAutoPolish: (clipId: string) => void;
   onResetConfig: (clipId: string) => void;
@@ -155,6 +158,7 @@ export function RetargetModal({
   hasActiveModel,
   onClose,
   onOpenPose,
+  onOpenSculptAt,
   onUpdateConfig,
   onAutoPolish,
   onResetConfig,
@@ -165,6 +169,7 @@ export function RetargetModal({
   const [handsFaceOpen, setHandsFaceOpen] = useState(false);
   const [footPinsOpen, setFootPinsOpen] = useState(false);
   const [handTargetsOpen, setHandTargetsOpen] = useState(false);
+  const [poseKeyframesOpen, setPoseKeyframesOpen] = useState(false);
   const [tweaksOpen, setTweaksOpen] = useState(false);
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [rollOpen, setRollOpen] = useState(false);
@@ -1993,6 +1998,149 @@ export function RetargetModal({
                         <span className="w-10 text-right font-mono text-[10px] tabular-nums text-[#5c625f] dark:text-[#989e9b]">
                           {fmtSignedDeg(target.elbowSwivelDeg)}
                         </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* 3c. Stamped Pose Keyframes (Freeze -> Sculpt -> Stamp) */}
+          <div className="rounded-md border border-[#dcdfda] bg-[#f7f8f6] dark:border-[#3d4347] dark:bg-[#272b2e]">
+            <button
+              type="button"
+              onClick={() => setPoseKeyframesOpen((v) => !v)}
+              className="flex min-h-[44px] w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium md:min-h-[38px]"
+            >
+              <div className="flex items-center gap-1.5">
+                {poseKeyframesOpen ? (
+                  <ChevronDown className="h-3.5 w-3.5 text-[#5c625f] dark:text-[#989e9b]" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 text-[#5c625f] dark:text-[#989e9b]" />
+                )}
+                <span>Pose keyframes</span>
+              </div>
+              {config.poseKeyframes.length > 0 && (
+                <span className="font-mono text-[11px] tabular-nums text-[#1c6e69] dark:text-[#52aaa5]">
+                  {config.poseKeyframes.filter((k) => k.enabled).length}/{config.poseKeyframes.length}
+                </span>
+              )}
+            </button>
+
+            {poseKeyframesOpen && (
+              <div className="space-y-2.5 border-t border-[#e4e6e2] p-3 dark:border-[#383e42]">
+                {onOpenSculptAt && hasActiveModel && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenSculptAt(summary.clipId, currentTimeSec, 'armsAndHands')}
+                    className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-md border border-[#cfd3cd] bg-[#f7f8f6] px-2.5 text-xs font-medium text-[#1c1f1e] hover:bg-[#e7e9e5] md:min-h-[32px] dark:border-[#43494d] dark:bg-[#2c3033] dark:text-[#ecefeb] dark:hover:bg-[#363c40]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Freeze & sculpt at {currentTimeSec.toFixed(2)}s</span>
+                  </button>
+                )}
+
+                {config.poseKeyframes.map((kf: PoseKeyframe) => {
+                  const boneCount = Object.keys(kf.bones).length;
+                  const midSec = Number(((kf.startSec + kf.endSec) / 2).toFixed(2));
+                  const updateKf = (patch: Partial<PoseKeyframe>) => {
+                    const next = config.poseKeyframes.map((item) =>
+                      item.id === kf.id ? { ...item, ...patch } : item,
+                    );
+                    onUpdateConfig(summary.clipId, { poseKeyframes: next, bypassRaw: false });
+                  };
+                  const deleteKf = () => {
+                    const next = config.poseKeyframes.filter((item) => item.id !== kf.id);
+                    onUpdateConfig(summary.clipId, { poseKeyframes: next });
+                  };
+                  return (
+                    <div
+                      key={kf.id}
+                      className="space-y-2 rounded-md border border-[#dcdfda] bg-[#f1f3ef] p-2.5 dark:border-[#3d4347] dark:bg-[#222629]"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={kf.enabled}
+                          aria-label={`Enable ${kf.label ?? kf.id}`}
+                          onChange={(e) => updateKf({ enabled: e.target.checked })}
+                          className="h-4 w-4 shrink-0 accent-[#1c6e69] dark:accent-[#52aaa5]"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-xs font-medium">
+                            {kf.label ?? kf.id}
+                          </div>
+                          <div className="font-mono text-[10px] text-[#5c625f] dark:text-[#989e9b]">
+                            {kf.mask} · {boneCount} bones
+                          </div>
+                        </div>
+                        {onOpenSculptAt && hasActiveModel && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenSculptAt(summary.clipId, midSec, kf.mask)}
+                            className="h-7 rounded border border-[#cfd3cd] bg-[#f7f8f6] px-2 text-[10px] font-medium text-[#1c1f1e] hover:bg-[#e7e9e5] dark:border-[#43494d] dark:bg-[#2c3033] dark:text-[#ecefeb] dark:hover:bg-[#363c40]"
+                          >
+                            Edit
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={deleteKf}
+                          aria-label="Delete pose keyframe"
+                          title="Delete pose keyframe"
+                          className="flex h-8 w-8 items-center justify-center rounded text-[#5c625f] hover:bg-[#e7e9e5] hover:text-[#a93b32] md:h-7 md:w-7 dark:text-[#989e9b] dark:hover:bg-[#353a3e] dark:hover:text-[#e3827a]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-1.5 font-mono text-[11px] tabular-nums">
+                        <label className="space-y-0.5">
+                          <span className="font-sans text-[10px] text-[#5c625f] dark:text-[#989e9b]">
+                            Start (s)
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={clipDuration}
+                            step={0.05}
+                            value={kf.startSec}
+                            onChange={(e) => updateKf({ startSec: Number(e.target.value) || 0 })}
+                            className="h-8 w-full rounded border border-[#d4d7d1] bg-[#f7f8f6] px-1.5 text-[11px] md:h-7 dark:border-[#43494d] dark:bg-[#2c3033]"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="font-sans text-[10px] text-[#5c625f] dark:text-[#989e9b]">
+                            End (s)
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={clipDuration}
+                            step={0.05}
+                            value={kf.endSec}
+                            onChange={(e) => updateKf({ endSec: Number(e.target.value) || 0 })}
+                            className="h-8 w-full rounded border border-[#d4d7d1] bg-[#f7f8f6] px-1.5 text-[11px] md:h-7 dark:border-[#43494d] dark:bg-[#2c3033]"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="font-sans text-[10px] text-[#5c625f] dark:text-[#989e9b]">
+                            Fade (s)
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={5}
+                            step={0.02}
+                            value={kf.fadeInSec}
+                            onChange={(e) => {
+                              const v = Math.max(0, Number(e.target.value) || 0);
+                              updateKf({ fadeInSec: v, fadeOutSec: v });
+                            }}
+                            className="h-8 w-full rounded border border-[#d4d7d1] bg-[#f7f8f6] px-1.5 text-[11px] md:h-7 dark:border-[#43494d] dark:bg-[#2c3033]"
+                          />
+                        </label>
                       </div>
                     </div>
                   );

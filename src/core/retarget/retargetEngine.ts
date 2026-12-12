@@ -12,6 +12,7 @@ import { applyHandSynthesisToTracks, synthesizeFaceExpressions } from './handFac
 import { applyIkConstraints } from './ikSolver';
 import {
   applyLoopSeamBlendToTracks,
+  applyPoseKeyframesToBones,
   applyPoseTweaksToBones,
   applyTrimToMotion,
   decimateQuaternionTrack,
@@ -252,6 +253,7 @@ function buildBypassRawConfig(config: RetargetConfig): RetargetConfig {
     face: { ...DEFAULT_FACE_CONFIG, expressions: [] },
     limbRollOffsetsDeg: {},
     poseTweaks: [],
+    poseKeyframes: [],
     footPins: [],
     handTargets: [],
     cleanup: { ...DEFAULT_CLIP_CLEANUP_CONFIG },
@@ -904,6 +906,37 @@ export function retargetSourceMotion(
     evalConfig.poseTweaks,
   );
 
+  // Stage 6c: Stamped absolute pose keyframes (body-masked smooth SLERP overrides)
+  const poseKfResult = applyPoseKeyframesToBones(
+    workingTimes,
+    workingBoneRotations,
+    evalConfig.poseKeyframes,
+  );
+  if (poseKfResult.createdBones.length > 0) {
+    const presentBones = new Set<VrmHumanBoneName>(boneNodesMap.keys());
+    for (const kb of poseKfResult.createdBones) presentBones.add(kb);
+    for (const kb of poseKfResult.createdBones) {
+      if (boneNodesMap.has(kb)) continue;
+      const parentVrmBone = findPresentParentBone(kb, presentBones);
+      const restTranslation = getCanonicalRestTranslation(kb, parentVrmBone, restHipsHeight);
+      const node: RetargetedBoneNode = {
+        vrmBone: kb,
+        parentVrmBone,
+        childrenVrmBones: [],
+        restTranslation,
+        rotations: workingBoneRotations.get(kb)!,
+      };
+      bones.push(node);
+      boneNodesMap.set(kb, node);
+      if (parentVrmBone) {
+        const parentNode = boneNodesMap.get(parentVrmBone);
+        if (parentNode && !parentNode.childrenVrmBones.includes(kb)) {
+          parentNode.childrenVrmBones.push(kb);
+        }
+      }
+    }
+  }
+
   // Stage 7: Auto-Blink & Windowed Facial Expression Tracks
   workingExpressions = synthesizeFaceExpressions(
     workingTimes,
@@ -1005,6 +1038,7 @@ export function retargetSourceMotion(
     trimmed: trimmedResult.trimmed,
     loopBlendSec: appliedLoopBlendSec,
     activePoseTweaks,
+    activePoseKeyframes: poseKfResult.activeCount,
     activeFootPins: ikResult.activeFootPins,
     activeHandTargets: ikResult.activeHandTargets,
     compression: {

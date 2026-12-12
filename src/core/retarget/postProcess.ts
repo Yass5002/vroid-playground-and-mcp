@@ -1,5 +1,11 @@
 import * as THREE from 'three';
-import type { PoseTweak, PoseTweakEase, VrmHumanBoneName } from './types';
+import {
+  getBonesForPoseMask,
+  type PoseKeyframe,
+  type PoseTweak,
+  type PoseTweakEase,
+  type VrmHumanBoneName,
+} from './types';
 
 const DEG2RAD = Math.PI / 180;
 const IDENTITY_QUAT = new THREE.Quaternion(0, 0, 0, 1);
@@ -347,6 +353,118 @@ export function applyPoseTweaksToBones(
   }
 
   return appliedCount;
+}
+
+/**
+ * Applies absolute stamped pose keyframes onto dense per-bone quaternion arrays via
+ * smooth shortest-arc SLERP blending. Missing bone tracks (e.g. sculpted finger poses on
+ * clips without finger tracks) are created automatically and returned in `createdBones`.
+ */
+export function applyPoseKeyframesToBones(
+  times: Float32Array,
+  boneRotations: Map<VrmHumanBoneName, Float32Array>,
+  keyframes: readonly PoseKeyframe[],
+): { activeCount: number; createdBones: VrmHumanBoneName[] } {
+  const frameCount = times.length;
+  if (frameCount === 0 || keyframes.length === 0) {
+    return { activeCount: 0, createdBones: [] };
+  }
+
+  const createdBones: VrmHumanBoneName[] = [];
+  const modifiedBones = new Set<VrmHumanBoneName>();
+  const qTarget = new THREE.Quaternion();
+  const qCur = new THREE.Quaternion();
+  const euler = new THREE.Euler(0, 0, 0, 'XYZ');
+  let activeCount = 0;
+
+  for (const kf of keyframes) {
+    if (!kf.enabled || kf.strength <= 1e-4) continue;
+    const entries = Object.entries(kf.bones) as Array<
+      [VrmHumanBoneName, [number, number, number] | undefined]
+    >;
+    if (entries.length === 0) continue;
+
+    // Pre-compute per-frame weights once per keyframe
+    let anyActiveFrame = false;
+    const weights = new Float32Array(frameCount);
+    for (let f = 0; f < frameCount; f++) {
+      const env = evaluatePoseTweakWeight(times[f], {
+        id: kf.id,
+        bone: 'hips',
+        startSec: kf.startSec,
+        endSec: kf.endSec,
+        fadeInSec: kf.fadeInSec,
+        fadeOutSec: kf.fadeOutSec,
+        rotationDeg: [0, 0, 0],
+        space: 'local',
+        ease: kf.ease,
+        enabled: kf.enabled,
+      });
+      const w = Math.max(0, Math.min(1, env * kf.strength));
+      weights[f] = w;
+      if (w > 1e-5) anyActiveFrame = true;
+    }
+    if (!anyActiveFrame) continue;
+
+    const allowedMaskBones =
+      kf.mask && kf.mask !== 'custom' ? new Set(getBonesForPoseMask(kf.mask)) : null;
+
+    let touched = false;
+    for (const [bone, rotDeg] of entries) {
+      if (!rotDeg) continue;
+      if (allowedMaskBones && !allowedMaskBones.has(bone)) continue;
+      let quats = boneRotations.get(bone);
+      if (!quats) {
+        quats = new Float32Array(frameCount * 4);
+        for (let f = 0; f < frameCount; f++) {
+          quats[f * 4 + 3] = 1;
+        }
+        boneRotations.set(bone, quats);
+        createdBones.push(bone);
+      }
+      if (quats.length !== frameCount * 4) continue;
+
+      euler.set(rotDeg[0] * DEG2RAD, rotDeg[1] * DEG2RAD, rotDeg[2] * DEG2RAD, 'XYZ');
+      qTarget.setFromEuler(euler).normalize();
+      if (qTarget.w < 0) {
+        qTarget.set(-qTarget.x, -qTarget.y, -qTarget.z, -qTarget.w);
+      }
+
+      for (let f = 0; f < frameCount; f++) {
+        const w = weights[f];
+        if (w <= 1e-5) continue;
+        const o = f * 4;
+        if (w >= 0.9999) {
+          quats[o] = qTarget.x;
+          quats[o + 1] = qTarget.y;
+          quats[o + 2] = qTarget.z;
+          quats[o + 3] = qTarget.w;
+        } else {
+          qCur.set(quats[o], quats[o + 1], quats[o + 2], quats[o + 3]).normalize();
+          if (qCur.dot(qTarget) < 0) {
+            qCur.set(-qCur.x, -qCur.y, -qCur.z, -qCur.w);
+          }
+          qCur.slerp(qTarget, w).normalize();
+          quats[o] = qCur.x;
+          quats[o + 1] = qCur.y;
+          quats[o + 2] = qCur.z;
+          quats[o + 3] = qCur.w;
+        }
+      }
+
+      touched = true;
+      modifiedBones.add(bone);
+    }
+
+    if (touched) activeCount++;
+  }
+
+  for (const bone of modifiedBones) {
+    const quats = boneRotations.get(bone);
+    if (quats) enforceQuaternionContinuity(quats, frameCount);
+  }
+
+  return { activeCount, createdBones };
 }
 
 /**

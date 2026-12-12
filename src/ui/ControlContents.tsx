@@ -20,20 +20,29 @@ import {
   Image as ImageIcon,
   Eye,
   EyeOff,
+  Sliders,
+  AlertTriangle,
 } from 'lucide-react';
 import {
+  assessModelWeight,
   DEFAULT_SAMPLE_URL,
   formatByteSize,
   useBenchStore,
+  type CameraPreset,
+  type CameraProjection,
+  type DisplayUnit,
   type DprPreset,
+  type InspectSettings,
   type LoadedAnimationClipInfo,
   type ModelLibraryItem,
+  type PoseTelemetry,
   type ReferenceMediaMode,
   type ReferenceMediaPatch,
   type SheetTab,
 } from '../core';
 import { ContextMenu, type ContextMenuItem, type ContextMenuState } from './ContextMenu';
 import { LookTab, type LookTabProps } from './LookTab';
+import { PoseTelemetryCard } from './PoseTelemetryCard';
 import { usePWAInstall } from './usePWAInstall';
 
 interface ControlContentsProps extends LookTabProps {
@@ -61,6 +70,15 @@ interface ControlContentsProps extends LookTabProps {
   onOpenRetarget: (clipId: string) => void;
   onExportVrma: (clipId: string) => void;
   onOpenPose: () => void;
+  poseTelemetry: PoseTelemetry | null;
+  poseError: string | null;
+  poseIncludeAllBones: boolean;
+  onTogglePoseAllBones: (next: boolean) => void;
+  onRefreshPose: () => void;
+  onOpenSculpt: () => void;
+  onCameraPreset: (preset: CameraPreset) => void;
+  onCameraProjection: (projection: CameraProjection) => void;
+  onUpdateInspect: (patch: Partial<InspectSettings>) => void;
   onClearStorage: () => void;
   onDprPreset: (preset: DprPreset) => void;
   onDismissError: () => void;
@@ -113,6 +131,15 @@ export function ControlContents({
   onOpenRetarget,
   onExportVrma,
   onOpenPose,
+  poseTelemetry,
+  poseError,
+  poseIncludeAllBones,
+  onTogglePoseAllBones,
+  onRefreshPose,
+  onOpenSculpt,
+  onCameraPreset,
+  onCameraProjection,
+  onUpdateInspect,
   onClearStorage,
   onDprPreset,
   onDismissError,
@@ -134,6 +161,12 @@ export function ControlContents({
   const referenceMedia = useBenchStore((s) => s.referenceMedia);
   const look = useBenchStore((s) => s.look);
   const presets = useBenchStore((s) => s.presets);
+
+  const inspect = useBenchStore((s) => s.inspect);
+  const cameraPreset = useBenchStore((s) => s.cameraPreset);
+  const cameraProjection = useBenchStore((s) => s.cameraProjection);
+  const poseCardOpen = useBenchStore((s) => s.poseCardOpen);
+  const setPoseCardOpen = useBenchStore((s) => s.setPoseCardOpen);
 
   const showFps = useBenchStore((s) => s.showFps);
   const toggleFps = useBenchStore((s) => s.toggleFps);
@@ -347,13 +380,13 @@ export function ControlContents({
     setContextMenu({ x: e.clientX, y: e.clientY, items: buildAnimationMenuItems(clip) });
   };
 
-  // Solid Layer-3 interactive button styles (never translucent)
+  // Solid Layer-3 interactive button styles (WCAG AA contrast in light & dark modes)
   const solidPrimaryBtn =
-    'bg-[#1c6e69] text-white hover:bg-[#175c58] active:bg-[#134e4a] dark:bg-[#4b9e99] dark:text-[#121616] dark:hover:bg-[#5cb0ab]';
+    'bg-[#196661] text-white font-semibold hover:bg-[#145450] active:bg-[#104441] dark:bg-[#5cc2bc] dark:text-[#0b1313] dark:hover:bg-[#70d1cb]';
   const solidSecondaryBtn =
     'border border-[#cfd3cd] bg-[#f7f8f6] text-[#1c1f1e] hover:bg-[#e7e9e5] active:bg-[#dcdfda] dark:border-[#495055] dark:bg-[#2c3033] dark:text-[#ecefeb] dark:hover:bg-[#363c40] dark:active:bg-[#3f454a]';
   const solidMutedBtn =
-    'border border-[#cfd3cd] bg-[#f7f8f6] text-[#464c49] hover:bg-[#e7e9e5] hover:text-[#1c1f1e] dark:border-[#495055] dark:bg-[#2c3033] dark:text-[#b4bcba] dark:hover:bg-[#363c40] dark:hover:text-[#ecefeb]';
+    'border border-[#cfd3cd] bg-[#f7f8f6] text-[#464c49] hover:bg-[#e7e9e5] hover:text-[#1c1f1e] dark:border-[#495055] dark:bg-[#2c3033] dark:text-[#b8c1bf] dark:hover:bg-[#363c40] dark:hover:text-[#ecefeb]';
 
   return (
     <div className="text-[#1c1f1e] dark:text-[#ecefeb]">
@@ -627,8 +660,38 @@ export function ControlContents({
                                       <span>{model.drawCalls} draws</span>
                                       <span>{formatByteSize(model.textureMemoryBytes)} tex</span>
                                     </div>
+                                    {(() => {
+                                      const warn = assessModelWeight(model);
+                                      if (!warn) return null;
+                                      return (
+                                        <div
+                                          title={warn.reasons.join(' · ')}
+                                          className={`mt-1 inline-flex max-w-full items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                                            warn.severity === 'red'
+                                              ? 'border-[#c95248]/70 bg-[#f8e6e4] text-[#9c2b23] dark:border-[#b94b43]/70 dark:bg-[#3d2322] dark:text-[#f59c94]'
+                                              : 'border-[#c99b44]/70 bg-[#f8f1e0] text-[#7c530f] dark:border-[#9e772f]/70 dark:bg-[#352d1d] dark:text-[#ebd08a]'
+                                          }`}
+                                        >
+                                          <AlertTriangle className="h-3 w-3 shrink-0" />
+                                          <span className="truncate">{warn.headline}</span>
+                                        </div>
+                                      );
+                                    })()}
                                   </>
                                 )}
+                                {!isActive && !isLoadingThis && (() => {
+                                  const warn = assessModelWeight({ sizeBytes: item.sizeBytes });
+                                  if (!warn) return null;
+                                  return (
+                                    <div
+                                      title={warn.reasons.join(' · ')}
+                                      className="mt-1 inline-flex max-w-full items-center gap-1 rounded border border-[#c99b44]/65 bg-[#f8f1e0] px-1.5 py-0.5 text-[10px] font-medium text-[#7c530f] dark:border-[#9e772f]/65 dark:bg-[#352d1d] dark:text-[#ebd08a]"
+                                    >
+                                      <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                                      <span className="truncate">{warn.headline}</span>
+                                    </div>
+                                  );
+                                })()}
                               </div>
                             </button>
 
@@ -728,13 +791,17 @@ export function ControlContents({
                 </button>
               </div>
               {(activeClip?.retargetable || model) && (
-                <div className="grid grid-cols-2 gap-2">
+                <div
+                  className={`grid gap-2 ${
+                    activeClip?.retargetable && model ? 'grid-cols-3' : 'grid-cols-2'
+                  }`}
+                >
                   {activeClip?.retargetable && (
                     <button
                       type="button"
                       onClick={() => onOpenRetarget(activeClip.id)}
                       title="Polish active animation"
-                      className={`flex min-h-[40px] min-w-0 items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                      className={`flex min-h-[40px] min-w-0 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors whitespace-nowrap ${
                         !model ? 'col-span-2' : ''
                       } ${solidSecondaryBtn}`}
                     >
@@ -745,11 +812,25 @@ export function ControlContents({
                   {model && (
                     <button
                       type="button"
+                      onClick={onOpenSculpt}
+                      title="Freeze current frame and sculpt pose keyframe"
+                      className={`flex min-h-[40px] min-w-0 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors whitespace-nowrap ${solidSecondaryBtn}`}
+                    >
+                      <Sliders className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">Sculpt</span>
+                    </button>
+                  )}
+                  {model && (
+                    <button
+                      type="button"
                       onClick={onOpenPose}
-                      title="Pose telemetry"
-                      className={`flex min-h-[40px] min-w-0 items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors whitespace-nowrap ${
-                        !activeClip?.retargetable ? 'col-span-2' : ''
-                      } ${solidSecondaryBtn}`}
+                      aria-expanded={poseCardOpen}
+                      title="Toggle pose telemetry card"
+                      className={`flex min-h-[40px] min-w-0 items-center justify-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                        poseCardOpen
+                          ? 'border-[#196661] bg-[#e5efee] text-[#196661] dark:border-[#5cc2bc] dark:bg-[#233333] dark:text-[#6fd1cb]'
+                          : solidSecondaryBtn
+                      }`}
                     >
                       <Crosshair className="h-3.5 w-3.5 shrink-0" />
                       <span className="truncate">Pose</span>
@@ -758,6 +839,19 @@ export function ControlContents({
                 </div>
               )}
             </div>
+
+            {model && (
+              <PoseTelemetryCard
+                open={poseCardOpen}
+                telemetry={poseTelemetry}
+                error={poseError}
+                unit={inspect.unit}
+                includeAllBones={poseIncludeAllBones}
+                onToggleOpen={() => setPoseCardOpen(!poseCardOpen)}
+                onToggleAllBones={onTogglePoseAllBones}
+                onRefresh={onRefreshPose}
+              />
+            )}
 
             {referenceMedia && (
               <div className="flex items-center justify-between gap-2 rounded-md border border-[#cfd3cd] bg-[#f7f8f6] px-2.5 py-1.5 text-xs dark:border-[#495055] dark:bg-[#2c3033]">
@@ -1213,6 +1307,202 @@ export function ControlContents({
       {/* SETTINGS TAB */}
       {activeTab === 'settings' && (
         <div className="space-y-2.5 p-3 md:p-4">
+          {/* Canvas Mode (independent from UI Light/Dark toggle) */}
+          <section className="sheet-row space-y-2 rounded-md border border-[#d4d7d1]/90 p-3 dark:border-[#3d4347]/90">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-[#1c1f1e] dark:text-[#ecefeb]">Canvas mode</span>
+              <span className="sheet-muted font-mono text-[10px]">
+                {inspect.canvasMode === 'inspect' ? '#4A4F57 flat' : 'Theme studio'}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1 rounded-md border border-[#cfd3cd] bg-[#e7e9e5] p-1 dark:border-[#43494d] dark:bg-[#232629]">
+              {(
+                [
+                  { id: 'inspect', label: 'Inspect' },
+                  { id: 'studio', label: 'Studio' },
+                ] as const
+              ).map((mode) => {
+                const active = inspect.canvasMode === mode.id;
+                return (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => onUpdateInspect({ canvasMode: mode.id })}
+                    className={`flex min-h-[40px] items-center justify-center rounded text-xs font-medium transition-colors whitespace-nowrap md:min-h-[32px] ${
+                      active
+                        ? 'border border-[#cfd3cd] bg-[#f7f8f6] text-[#196661] dark:border-[#4c5459] dark:bg-[#34393d] dark:text-[#6fd1cb]'
+                        : 'text-[#464c49] hover:text-[#1c1f1e] dark:text-[#b8c1bf] dark:hover:text-[#ecefeb]'
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Camera Presets & Projection */}
+          <section className="sheet-row space-y-2 rounded-md border border-[#d4d7d1]/90 p-3 dark:border-[#3d4347]/90">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-[#1c1f1e] dark:text-[#ecefeb]">Camera</span>
+              <div className="flex items-center gap-1 rounded border border-[#cfd3cd] bg-[#e7e9e5] p-0.5 dark:border-[#43494d] dark:bg-[#232629]">
+                {(
+                  [
+                    { id: 'orthographic', label: 'Ortho' },
+                    { id: 'perspective', label: 'Persp' },
+                  ] as const
+                ).map((proj) => {
+                  const active = cameraProjection === proj.id;
+                  return (
+                    <button
+                      key={proj.id}
+                      type="button"
+                      onClick={() => onCameraProjection(proj.id)}
+                      className={`rounded px-2 py-0.5 font-mono text-[10px] font-medium transition-colors ${
+                        active
+                          ? 'bg-[#f7f8f6] text-[#196661] dark:bg-[#34393d] dark:text-[#6fd1cb]'
+                          : 'text-[#464c49] hover:text-[#1c1f1e] dark:text-[#b8c1bf] dark:hover:text-[#ecefeb]'
+                      }`}
+                    >
+                      {proj.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="grid grid-cols-5 gap-1">
+              {(
+                [
+                  { id: 'front', label: 'Front' },
+                  { id: 'side', label: 'Side' },
+                  { id: 'top', label: 'Top' },
+                  { id: 'perspective', label: '3/4' },
+                  { id: 'face', label: 'Face' },
+                ] as Array<{ id: CameraPreset; label: string }>
+              ).map((preset) => {
+                const active = cameraPreset === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => onCameraPreset(preset.id)}
+                    className={`flex min-h-[40px] items-center justify-center rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap md:min-h-[32px] ${
+                      active
+                        ? 'border-[#196661] bg-[#e5efee] text-[#196661] dark:border-[#5cc2bc] dark:bg-[#233333] dark:text-[#6fd1cb]'
+                        : solidSecondaryBtn
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Floor Grid & Display Units */}
+          <section className="sheet-row space-y-2.5 rounded-md border border-[#d4d7d1]/90 p-3 dark:border-[#3d4347]/90">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs font-medium text-[#1c1f1e] dark:text-[#ecefeb]">
+                Floor grid
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={inspect.showGrid}
+                onClick={() => onUpdateInspect({ showGrid: !inspect.showGrid })}
+                className={`flex min-h-[38px] min-w-[68px] items-center justify-center rounded-md border px-3 text-xs font-semibold transition-colors whitespace-nowrap md:min-h-[30px] ${
+                  inspect.showGrid
+                    ? 'border-[#196661] bg-[#196661] text-white dark:border-[#5cc2bc] dark:bg-[#5cc2bc] dark:text-[#0b1313]'
+                    : solidMutedBtn
+                }`}
+              >
+                {inspect.showGrid ? 'On' : 'Off'}
+              </button>
+            </div>
+
+            {inspect.showGrid && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="sheet-muted text-xs">Grid size</span>
+                <div className="grid grid-cols-3 gap-1 rounded-md border border-[#cfd3cd] bg-[#e7e9e5] p-0.5 dark:border-[#43494d] dark:bg-[#232629]">
+                  {([4, 8, 12] as const).map((sz) => {
+                    const active = Math.abs(inspect.gridSizeM - sz) < 0.1;
+                    return (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => onUpdateInspect({ gridSizeM: sz })}
+                        className={`min-h-[32px] rounded px-2.5 font-mono text-[11px] font-medium transition-colors md:min-h-[26px] ${
+                          active
+                            ? 'bg-[#f7f8f6] text-[#196661] dark:bg-[#34393d] dark:text-[#6fd1cb]'
+                            : 'text-[#464c49] hover:text-[#1c1f1e] dark:text-[#b8c1bf] dark:hover:text-[#ecefeb]'
+                        }`}
+                      >
+                        {sz}m
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="sheet-muted text-xs">Units</span>
+              <div className="grid grid-cols-3 gap-1 rounded-md border border-[#cfd3cd] bg-[#e7e9e5] p-0.5 dark:border-[#43494d] dark:bg-[#232629]">
+                {(['m', 'cm', 'mm'] as DisplayUnit[]).map((u) => {
+                  const active = inspect.unit === u;
+                  return (
+                    <button
+                      key={u}
+                      type="button"
+                      onClick={() => onUpdateInspect({ unit: u })}
+                      className={`min-h-[32px] rounded px-2.5 font-mono text-[11px] font-medium transition-colors md:min-h-[26px] ${
+                        active
+                          ? 'bg-[#f7f8f6] text-[#196661] dark:bg-[#34393d] dark:text-[#6fd1cb]'
+                          : 'text-[#464c49] hover:text-[#1c1f1e] dark:text-[#b8c1bf] dark:hover:text-[#ecefeb]'
+                      }`}
+                    >
+                      {u}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+
+          {/* Inspection Overlays */}
+          <section className="sheet-row space-y-2 rounded-md border border-[#d4d7d1]/90 p-3 dark:border-[#3d4347]/90">
+            <span className="block text-xs font-medium text-[#1c1f1e] dark:text-[#ecefeb]">
+              Inspect overlays
+            </span>
+            {(
+              [
+                { key: 'showBoneMarkers', label: 'Bone markers (#IDs)' },
+                { key: 'showHeightRuler', label: 'Height ruler (eye / mouth)' },
+                { key: 'showMeasurements', label: 'Measurements & floor alerts' },
+              ] as const
+            ).map((item) => {
+              const on = inspect[item.key];
+              return (
+                <div key={item.key} className="flex items-center justify-between gap-3">
+                  <span className="sheet-muted text-xs">{item.label}</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={on}
+                    onClick={() => onUpdateInspect({ [item.key]: !on })}
+                    className={`flex min-h-[36px] min-w-[64px] items-center justify-center rounded-md border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap md:min-h-[28px] ${
+                      on
+                        ? 'border-[#196661] bg-[#196661] text-white dark:border-[#5cc2bc] dark:bg-[#5cc2bc] dark:text-[#0b1313]'
+                        : solidMutedBtn
+                    }`}
+                  >
+                    {on ? 'On' : 'Off'}
+                  </button>
+                </div>
+              );
+            })}
+          </section>
+
           {/* Show FPS */}
           <section className="sheet-row rounded-md border border-[#d4d7d1]/90 px-3 py-2.5 dark:border-[#3d4347]/90">
             <div className="flex items-center justify-between gap-3">
@@ -1224,9 +1514,9 @@ export function ControlContents({
                 role="switch"
                 aria-checked={showFps}
                 onClick={toggleFps}
-                className={`flex min-h-[44px] min-w-[72px] items-center justify-center rounded-md border px-3 text-xs font-medium transition-colors whitespace-nowrap md:min-h-[34px] ${
+                className={`flex min-h-[44px] min-w-[72px] items-center justify-center rounded-md border px-3 text-xs font-semibold transition-colors whitespace-nowrap md:min-h-[34px] ${
                   showFps
-                    ? 'border-[#1c6e69] bg-[#1c6e69] text-white dark:border-[#4b9e99] dark:bg-[#4b9e99] dark:text-[#121616]'
+                    ? 'border-[#196661] bg-[#196661] text-white dark:border-[#5cc2bc] dark:bg-[#5cc2bc] dark:text-[#0b1313]'
                     : solidMutedBtn
                 }`}
               >
