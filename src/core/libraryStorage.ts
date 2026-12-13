@@ -3,6 +3,7 @@ import type { RetargetConfig } from './retarget/types';
 import type {
   AnimationFormat,
   LibraryStats,
+  ModelHealthSummary,
   ModelLibraryItem,
   ParameterPresetRecord,
   VrmFileMetadata,
@@ -34,6 +35,8 @@ export interface StoredModelMeta {
   height: number;
   addedAt: number;
   meta?: VrmFileMetadata;
+  thumbnailDataUrl?: string;
+  healthSummary?: ModelHealthSummary;
 }
 
 export interface StoredModelRecord extends StoredModelMeta {
@@ -184,6 +187,8 @@ function stripModelBuffer(rec: StoredModelRecord): StoredModelMeta {
     height: rec.height,
     addedAt: rec.addedAt,
     ...(rec.meta ? { meta: rec.meta } : {}),
+    ...(rec.thumbnailDataUrl ? { thumbnailDataUrl: rec.thumbnailDataUrl } : {}),
+    ...(rec.healthSummary ? { healthSummary: rec.healthSummary } : {}),
   };
 }
 
@@ -297,7 +302,13 @@ export async function updateStoredModelDetails(
   id: string,
   details: Pick<
     StoredModelMeta,
-    'springBoneCount' | 'materialCount' | 'drawCalls' | 'textureMemoryBytes' | 'meta'
+    | 'springBoneCount'
+    | 'materialCount'
+    | 'drawCalls'
+    | 'textureMemoryBytes'
+    | 'meta'
+    | 'thumbnailDataUrl'
+    | 'healthSummary'
   >,
 ): Promise<void> {
   try {
@@ -679,6 +690,8 @@ export function toModelLibraryItems(
     addedAt: m.addedAt,
     active: m.id === activeModelId,
     ...(m.meta ? { meta: m.meta } : {}),
+    ...(m.thumbnailDataUrl ? { thumbnailDataUrl: m.thumbnailDataUrl } : {}),
+    ...(m.healthSummary ? { healthSummary: m.healthSummary } : {}),
   }));
 }
 

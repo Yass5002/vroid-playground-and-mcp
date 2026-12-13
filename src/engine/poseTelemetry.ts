@@ -92,14 +92,73 @@ function getNormalizedWorldQuat(vrm: VRM, bone: VRMHumanBoneName, out: THREE.Qua
 }
 
 /**
- * Captures the rest-pose vertical sole offsets (distance from ankle/toe bones down to the
- * avatar's lowest mesh point) right after loading a VRM so foot-to-floor clearance stays
- * accurate across both barefoot and heeled models.
+ * Measures the lowest world-space Y of mesh vertices around the avatar's feet/toes in rest pose
+ * so auto-grounding and sole offsets are accurate even with heels or long trailing hair/capes.
  */
-export function measureRestSoleBaseline(vrm: VRM, avatarRoot: THREE.Object3D): RestSoleBaseline {
+export function measureRestSoleMinY(vrm: VRM, avatarRoot: THREE.Object3D): number {
   avatarRoot.updateMatrixWorld(true);
+
+  const footAnchors: THREE.Vector3[] = [];
+  let minFootY = Infinity;
+  let maxFootY = -Infinity;
+  for (const bone of ['leftFoot', 'rightFoot', 'leftToes', 'rightToes'] as const) {
+    const p = new THREE.Vector3();
+    if (getBoneWorldPos(vrm, bone, p)) {
+      footAnchors.push(p);
+      minFootY = Math.min(minFootY, p.y);
+      maxFootY = Math.max(maxFootY, p.y);
+    }
+  }
+
+  let soleMinY = Infinity;
+  if (footAnchors.length > 0) {
+    const radiusSq = 0.22 * 0.22;
+    const minBandY = minFootY - 0.25;
+    const maxBandY = maxFootY + 0.04;
+
+    avatarRoot.traverseVisible((obj) => {
+      if (!(obj as THREE.Mesh).isMesh) return;
+      const mesh = obj as THREE.Mesh;
+      const posAttr = mesh.geometry?.getAttribute('position');
+      if (!posAttr || posAttr.count === 0) return;
+
+      for (let i = 0; i < posAttr.count; i++) {
+        mesh.getVertexPosition(i, _vA);
+        _vA.applyMatrix4(mesh.matrixWorld);
+        if (_vA.y < minBandY || _vA.y > maxBandY || _vA.y >= soleMinY) continue;
+
+        for (let k = 0; k < footAnchors.length; k++) {
+          const a = footAnchors[k];
+          const dx = _vA.x - a.x;
+          const dz = _vA.z - a.z;
+          if (dx * dx + dz * dz <= radiusSq) {
+            soleMinY = _vA.y;
+            break;
+          }
+        }
+      }
+    });
+  }
+
+  if (Number.isFinite(soleMinY)) {
+    return soleMinY;
+  }
+
   _box.setFromObject(avatarRoot);
-  const minMeshY = Number.isFinite(_box.min.y) ? _box.min.y : 0;
+  return Number.isFinite(_box.min.y) ? _box.min.y : 0;
+}
+
+/**
+ * Captures the rest-pose vertical sole offsets (distance from ankle/toe bones down to the
+ * avatar's lowest foot sole point) right after loading a VRM so foot-to-floor clearance
+ * stays accurate across both barefoot and heeled models.
+ */
+export function measureRestSoleBaseline(
+  vrm: VRM,
+  avatarRoot: THREE.Object3D,
+): RestSoleBaseline {
+  avatarRoot.updateMatrixWorld(true);
+  const minMeshY = measureRestSoleMinY(vrm, avatarRoot);
 
   const measureOffset = (bone: VRMHumanBoneName): number | null => {
     if (!getBoneWorldPos(vrm, bone, _vA)) return null;

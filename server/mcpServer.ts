@@ -352,6 +352,51 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
     },
   );
 
+  server.registerTool(
+    'model_health',
+    {
+      title: 'Diagnose & Repair VRM Model',
+      description:
+        'Inspect ground-truth rest-pose health of the active VRM file ("diagnose": floor contact offset in meters/mm, horizontal origin offset, unit scale, missing humanoid bones, metadata), explicitly preview an unsaved geometry fix ("preview"), clear preview back to raw file ("clearPreview"), export a genuinely patched .vrm binary ("export"), or save & reload a patched copy in the library ("saveCopy"). Never mutates the original file silently.',
+      inputSchema: {
+        action: z
+          .enum(['diagnose', 'preview', 'clearPreview', 'export', 'saveCopy'])
+          .describe('Operation: "diagnose", "preview", "clearPreview", "export", or "saveCopy".'),
+        offsetX: z.number().finite().min(-10).max(10).optional().describe('World X shift in meters (default 0).'),
+        offsetY: z.number().finite().min(-10).max(10).optional().describe('World Y floor shift in meters (default 0).'),
+        offsetZ: z.number().finite().min(-10).max(10).optional().describe('World Z shift in meters (default 0).'),
+        scale: z.number().finite().min(0.005).max(200).optional().describe('Uniform scale multiplier (default 1).'),
+        name: z
+          .string()
+          .trim()
+          .min(1)
+          .max(160)
+          .optional()
+          .describe('Optional display name for action="saveCopy".'),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({ action, offsetX, offsetY, offsetZ, scale, name, clientId }) => {
+      if (action === 'diagnose') {
+        const result = await bridge.dispatch('model.diagnose', {}, { clientId });
+        return formatJsonToolResult(result);
+      }
+      const result = await bridge.dispatch(
+        'model.repair',
+        {
+          action,
+          ...(offsetX !== undefined ? { offsetX } : {}),
+          ...(offsetY !== undefined ? { offsetY } : {}),
+          ...(offsetZ !== undefined ? { offsetZ } : {}),
+          ...(scale !== undefined ? { scale } : {}),
+          ...(name ? { name } : {}),
+        },
+        { clientId, timeoutMs: 60_000 },
+      );
+      return formatJsonToolResult(result);
+    },
+  );
+
   // ---------------------------------------------------------------------------
   // LOOK PARAMETERS & PRESETS tools (Phase 4)
   // ---------------------------------------------------------------------------

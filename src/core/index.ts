@@ -5,6 +5,7 @@ export {
   EMPTY_LIBRARY_STATS,
   EMPTY_LOOK_STATE,
   EMPTY_POSE_SCULPT_STATE,
+  IDENTITY_VRM_REPAIR_PATCH,
   POSE_SCULPT_PRESET_IDS,
 } from './types';
 export type {
@@ -28,6 +29,11 @@ export type {
   LookParameterDescriptor,
   LookParameterSection,
   LookState,
+  ModelHealthIssue,
+  ModelHealthReport,
+  ModelHealthSummary,
+  ModelIssueId,
+  ModelIssueSeverity,
   ModelLibraryItem,
   ModelWeightWarning,
   ParameterPresetRecord,
@@ -61,8 +67,15 @@ export type {
   Vec3,
   ViewportSize,
   VrmFileMetadata,
+  VrmRepairPatch,
   VrmaExportStats,
 } from './types';
+export {
+  buildPatchedVrmFileName,
+  isVrmRepairPatchNoop,
+  patchVrmBinary,
+} from './vrmRepair';
+export type { PatchedVrmResult, VrmPatchSummary } from './vrmRepair';
 export {
   assessModelWeight,
   BONE_MARKER_BY_ID,

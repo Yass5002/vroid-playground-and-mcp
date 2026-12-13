@@ -21,7 +21,9 @@ import {
   type ReferenceMediaMode,
   type ReferenceMediaPatch,
   type RetargetConfig,
+  type ScreenshotResult,
   type VrmHumanBoneName,
+  type VrmRepairPatch,
 } from '../core';
 import { VrmBenchEngine } from '../engine';
 import { BottomSheet } from './BottomSheet';
@@ -397,6 +399,94 @@ export function AppShell() {
     },
     [setInfoModelId],
   );
+
+  const handleOpenModelRepair = useCallback(async (modelId?: string) => {
+    const store = useBenchStore.getState();
+    if (modelId && store.activeModelId !== modelId) {
+      const res = await executorRef.current?.execute(
+        'model.select',
+        { modelId, instant: false },
+        { source: 'human' },
+      );
+      if (!res?.ok) return;
+    }
+    const nextStore = useBenchStore.getState();
+    if (!nextStore.model || !nextStore.modelHealth) return;
+    nextStore.setImportCheckDismissedId(nextStore.model.id);
+    nextStore.setRepairPanelOpen(true);
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      nextStore.setSheetOpen(false);
+    }
+  }, []);
+
+  const handleCloseRepairPanel = useCallback(() => {
+    const engine = engineRef.current;
+    if (engine) {
+      engine.setRepairPreview(null);
+    }
+    const store = useBenchStore.getState();
+    store.setRepairPreviewActive(false);
+    store.setRepairPanelOpen(false);
+  }, []);
+
+  const handleDismissImportCheck = useCallback(() => {
+    const store = useBenchStore.getState();
+    if (store.model) {
+      store.setImportCheckDismissedId(store.model.id);
+    }
+  }, []);
+
+  const handlePreviewRepairPatch = useCallback((patch: VrmRepairPatch | null) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const active = engine.setRepairPreview(patch);
+    useBenchStore.getState().setRepairPreviewActive(active);
+  }, []);
+
+  const handleExportFixedVrm = useCallback(async (patch: VrmRepairPatch) => {
+    const executor = executorRef.current;
+    if (!executor) throw new Error('Engine is not ready.');
+    const patched = await executor.buildPatchedActiveModel(patch);
+    const blobBytes = new Uint8Array(patched.bytes.byteLength);
+    blobBytes.set(patched.bytes);
+    const blob = new Blob([blobBytes], { type: 'model/gltf-binary' });
+    const url = URL.createObjectURL(blob);
+    try {
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = patched.fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    useBenchStore.getState().setLibraryNotice(`Exported "${patched.fileName}".`);
+  }, []);
+
+  const handleSaveFixedCopy = useCallback(async (patch: VrmRepairPatch) => {
+    const executor = executorRef.current;
+    if (!executor) throw new Error('Engine is not ready.');
+    const res = await executor.execute(
+      'model.repair',
+      {
+        action: 'saveCopy',
+        offsetX: patch.offsetX,
+        offsetY: patch.offsetY,
+        offsetZ: patch.offsetZ,
+        scale: patch.scale,
+      },
+      { source: 'human' },
+    );
+    if (!res.ok) {
+      throw new Error(res.error.message);
+    }
+    useBenchStore.getState().setRepairPanelOpen(false);
+  }, []);
+
+  const handleFocusFeet = useCallback((view: 'side' | 'front') => {
+    engineRef.current?.focusFeetOrtho(view, false);
+  }, []);
 
   const handleSetParameters = useCallback((values: Record<string, number | boolean>) => {
     void executorRef.current?.execute('parameters.set', { values }, { source: 'human' });
@@ -846,13 +936,29 @@ export function AppShell() {
   }, []);
 
   const handleFrameAvatar = useCallback(() => {
-    void executorRef.current?.execute('camera.frame', { instant: false }, { source: 'human' });
+    void executorRef.current?.execute(
+      'camera.frame',
+      { instant: false, keepAngle: true },
+      { source: 'human' },
+    );
   }, []);
 
   const handleCameraPreset = useCallback((preset: CameraPreset) => {
     void executorRef.current?.execute(
       'camera.preset',
       { preset, instant: false },
+      { source: 'human' },
+    );
+  }, []);
+
+  const handleCycleCameraAngle = useCallback(() => {
+    const cycle: CameraPreset[] = ['perspective', 'front', 'side', 'top', 'face'];
+    const current = useBenchStore.getState().cameraPreset;
+    const idx = current === 'custom' ? -1 : cycle.indexOf(current);
+    const next = cycle[(idx + 1) % cycle.length];
+    void executorRef.current?.execute(
+      'camera.preset',
+      { preset: next, instant: false },
       { source: 'human' },
     );
   }, []);
@@ -865,8 +971,71 @@ export function AppShell() {
     );
   }, []);
 
+  const handleToggleProjection = useCallback(() => {
+    const current = useBenchStore.getState().cameraProjection;
+    const next: CameraProjection = current === 'orthographic' ? 'perspective' : 'orthographic';
+    void executorRef.current?.execute(
+      'camera.set',
+      { projection: next, instant: true },
+      { source: 'human' },
+    );
+  }, []);
+
   const handleUpdateInspect = useCallback((patch: Partial<InspectSettings>) => {
     void executorRef.current?.execute('scene.setInspectSettings', patch, { source: 'human' });
+  }, []);
+
+  const handleToggleWireframe = useCallback(() => {
+    const current = useBenchStore.getState().inspect.wireframe;
+    void executorRef.current?.execute(
+      'scene.setInspectSettings',
+      { wireframe: !current },
+      { source: 'human' },
+    );
+  }, []);
+
+  const handleCaptureCanvas = useCallback(async (): Promise<boolean> => {
+    const store = useBenchStore.getState();
+    const res = await executorRef.current?.execute(
+      'viewport.screenshot',
+      {
+        format: 'png',
+        maxWidth: 2048,
+        quality: 1,
+        includeReference: false,
+        includeHud: false,
+        pass:
+          store.inspect.canvasMode === 'inspect' && store.inspect.wireframe
+            ? 'wireframe'
+            : 'beauty',
+      },
+      { source: 'human' },
+    );
+    if (!res || !res.ok) return false;
+    const shot = res.data as ScreenshotResult;
+    try {
+      const binary = atob(shot.base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: shot.mimeType });
+      const url = URL.createObjectURL(blob);
+      const rawName = (store.model?.title || 'vrm-canvas')
+        .replace(/[^a-zA-Z0-9._-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${rawName || 'vrm-canvas'}-capture.png`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return true;
+    } catch {
+      return false;
+    }
   }, []);
 
   const handleCycleModel = useCallback(
@@ -1091,6 +1260,17 @@ export function AppShell() {
         keywords: 'reference video image overlay ghost pip split pose compare',
         run: handleOpenReferencePicker,
       },
+      ...(model
+        ? [
+            {
+              id: 'check-fix-model',
+              label: 'Check & fix active model',
+              group: 'Model' as const,
+              keywords: 'health diagnose repair floor feet origin scale export fixed vrm',
+              run: () => void handleOpenModelRepair(),
+            },
+          ]
+        : []),
     ];
 
     if (referenceMedia) {
@@ -1177,6 +1357,24 @@ export function AppShell() {
         group: 'View',
         keywords: 'face head portrait close-up preset camera',
         run: () => handleCameraPreset('face'),
+      },
+      ...(inspect.canvasMode === 'inspect'
+        ? [
+            {
+              id: 'toggle-wireframe',
+              label: inspect.wireframe ? 'Wireframe: Turn off' : 'Wireframe: Show mesh & joints',
+              group: 'View',
+              keywords: 'wireframe mesh joints skeleton shoulders fingers skirts',
+              run: handleToggleWireframe,
+            },
+          ]
+        : []),
+      {
+        id: 'capture-canvas',
+        label: 'Capture clean canvas PNG',
+        group: 'View',
+        keywords: 'capture screenshot save png image canvas',
+        run: () => void handleCaptureCanvas(),
       },
       {
         id: 'toggle-canvas-mode',
@@ -1361,6 +1559,7 @@ export function AppShell() {
     animation.playing,
     desktopPanelOpen,
     handleCameraPreset,
+    handleCaptureCanvas,
     handleClearReference,
     handleConfigureAnimation,
     handleConfigureReference,
@@ -1370,6 +1569,7 @@ export function AppShell() {
     handleOpenAnimationPicker,
     handleOpenFilePicker,
     handleOpenModelInfo,
+    handleOpenModelRepair,
     handleOpenPose,
     handleOpenReferencePicker,
     handleOpenRetarget,
@@ -1381,9 +1581,11 @@ export function AppShell() {
     handleStepAnimation,
     handleStopAnimation,
     handleToggleReferenceVisible,
+    handleToggleWireframe,
     handleUnloadModel,
     handleUpdateInspect,
     inspect.canvasMode,
+    inspect.wireframe,
     look.changedCount,
     model,
     models,
@@ -1411,6 +1613,7 @@ export function AppShell() {
       onRemoveModel={handleRemoveModel}
       onRenameModel={handleRenameModel}
       onOpenModelInfo={handleOpenModelInfo}
+      onOpenModelRepair={(modelId) => void handleOpenModelRepair(modelId)}
       onSetParameters={handleSetParameters}
       onResetParameters={handleResetParameters}
       onSavePreset={handleSavePreset}
@@ -1561,6 +1764,10 @@ export function AppShell() {
             onLoadSample={() => void handleLoadSample()}
             onOpenLibrary={handleOpenLibrary}
             onDismissError={handleDismissError}
+            onCycleAngle={handleCycleCameraAngle}
+            onToggleProjection={handleToggleProjection}
+            onToggleWireframe={handleToggleWireframe}
+            onCapture={handleCaptureCanvas}
             onReset={handleReset}
             onConfigureReference={handleConfigureReference}
             onClearReference={handleClearReference}
@@ -1568,6 +1775,13 @@ export function AppShell() {
             onPlayAnimation={() => handlePlayAnimation()}
             onPauseAnimation={handlePauseAnimation}
             onStepAnimation={handleStepAnimation}
+            onOpenRepairPanel={() => void handleOpenModelRepair()}
+            onCloseRepairPanel={handleCloseRepairPanel}
+            onDismissImportCheck={handleDismissImportCheck}
+            onPreviewRepairPatch={handlePreviewRepairPatch}
+            onExportFixedVrm={handleExportFixedVrm}
+            onSaveFixedCopy={handleSaveFixedCopy}
+            onFocusFeet={handleFocusFeet}
           />
 
           <DesktopTimeline

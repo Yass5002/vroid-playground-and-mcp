@@ -55,6 +55,7 @@ export const SceneSetInspectSettingsInputSchema = z
     showHeightRuler: z.boolean().optional(),
     showMeasurements: z.boolean().optional(),
     showHud: z.boolean().optional(),
+    wireframe: z.boolean().optional(),
   })
   .refine((d) => Object.values(d).some((v) => v !== undefined), {
     message: 'Provide at least one inspect setting field to update.',
@@ -133,6 +134,17 @@ export const ModelGetInfoInputSchema = z
   .optional()
   .default({});
 
+export const ModelDiagnoseInputSchema = z.object({}).optional().default({});
+
+export const ModelRepairInputSchema = z.object({
+  action: z.enum(['preview', 'clearPreview', 'export', 'saveCopy']),
+  offsetX: z.number().finite().min(-10).max(10).optional().default(0),
+  offsetY: z.number().finite().min(-10).max(10).optional().default(0),
+  offsetZ: z.number().finite().min(-10).max(10).optional().default(0),
+  scale: z.number().finite().min(0.005).max(200).optional().default(1),
+  name: z.string().trim().min(1).max(160).optional(),
+});
+
 export const LibraryClearInputSchema = z
   .object({
     target: z.enum(['models', 'animations', 'presets', 'all']).optional().default('all'),
@@ -187,9 +199,10 @@ export const CameraPresetInputSchema = z.object({
 export const CameraFrameInputSchema = z
   .object({
     instant: z.boolean().optional().default(true),
+    keepAngle: z.boolean().optional().default(true),
   })
   .optional()
-  .default({ instant: true });
+  .default({ instant: true, keepAngle: true });
 
 export const AvatarTransformInputSchema = z.object({
   position: PartialVec3Schema.optional(),
@@ -837,6 +850,8 @@ export const COMMAND_SCHEMAS = {
   'model.remove': ModelRemoveInputSchema,
   'model.rename': ModelRenameInputSchema,
   'model.getInfo': ModelGetInfoInputSchema,
+  'model.diagnose': ModelDiagnoseInputSchema,
+  'model.repair': ModelRepairInputSchema,
   'library.clear': LibraryClearInputSchema,
   'camera.set': CameraSetInputSchema,
   'camera.orbit': CameraOrbitInputSchema,

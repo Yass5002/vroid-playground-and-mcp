@@ -22,9 +22,11 @@ import {
   EyeOff,
   Sliders,
   AlertTriangle,
+  CheckCircle2,
+  User,
+  Wrench,
 } from 'lucide-react';
 import {
-  assessModelWeight,
   DEFAULT_SAMPLE_URL,
   formatByteSize,
   useBenchStore,
@@ -53,6 +55,7 @@ interface ControlContentsProps extends LookTabProps {
   onRemoveModel: (modelId?: string, all?: boolean) => void;
   onRenameModel: (modelId: string, name: string) => void;
   onOpenModelInfo: (modelId: string) => void;
+  onOpenModelRepair: (modelId: string) => void;
   onOpenAnimationPicker: () => void;
   onOpenReferencePicker: () => void;
   onConfigureReference: (patch: ReferenceMediaPatch) => void;
@@ -107,6 +110,7 @@ export function ControlContents({
   onRemoveModel,
   onRenameModel,
   onOpenModelInfo,
+  onOpenModelRepair,
   onSetParameters,
   onResetParameters,
   onSavePreset,
@@ -150,6 +154,7 @@ export function ControlContents({
   const model = useBenchStore((s) => s.model);
   const models = useBenchStore((s) => s.models);
   const activeModelId = useBenchStore((s) => s.activeModelId);
+  const modelHealth = useBenchStore((s) => s.modelHealth);
   const loadStatus = useBenchStore((s) => s.loadStatus);
   const libraryStats = useBenchStore((s) => s.libraryStats);
   const libraryNotice = useBenchStore((s) => s.libraryNotice);
@@ -257,6 +262,12 @@ export function ControlContents({
         label: 'Information',
         disabled: isLoadingThis,
         onSelect: () => onOpenModelInfo(item.id),
+      },
+      {
+        id: 'check-fix',
+        label: 'Check & fix',
+        disabled: isModelLoading,
+        onSelect: () => onOpenModelRepair(item.id),
       },
       {
         id: 'rename',
@@ -614,7 +625,7 @@ export function ControlContents({
                         </form>
                       ) : (
                         <>
-                          <div className="flex items-center justify-between gap-1.5">
+                          <div className="flex items-start justify-between gap-1.5">
                             <button
                               type="button"
                               role="radio"
@@ -626,15 +637,41 @@ export function ControlContents({
                               }}
                               className="flex min-h-[44px] min-w-0 flex-1 items-start gap-2.5 rounded py-0.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1c6e69] disabled:opacity-80 md:min-h-0 dark:focus-visible:outline-[#52aaa5]"
                             >
-                              <span className="mt-0.5 shrink-0">
-                                {isLoadingThis ? (
-                                  <Loader2 className="h-4 w-4 animate-spin text-[#1c6e69] dark:text-[#52aaa5]" />
-                                ) : isActive ? (
-                                  <Check className="h-4 w-4 text-[#1c6e69] dark:text-[#52aaa5]" />
-                                ) : (
-                                  <Circle className="sheet-muted h-3.5 w-3.5" />
-                                )}
-                              </span>
+                              {/* Auto-rendered avatar portrait thumbnail */}
+                              {(() => {
+                                const thumb =
+                                  item.thumbnailDataUrl ||
+                                  (isActive ? model?.thumbnailDataUrl : undefined);
+                                return (
+                                  <span
+                                    className={`relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-md border bg-[#323842] ${
+                                      isActive || isLoadingThis
+                                        ? 'border-[#1c6e69] dark:border-[#52aaa5]'
+                                        : 'border-[#cfd3cd] dark:border-[#495055]'
+                                    }`}
+                                  >
+                                    {thumb ? (
+                                      <img
+                                        src={thumb}
+                                        alt=""
+                                        className="h-full w-full object-cover"
+                                        loading="lazy"
+                                      />
+                                    ) : (
+                                      <User className="h-5 w-5 text-[#9aa3b2]" />
+                                    )}
+                                    {isLoadingThis ? (
+                                      <span className="absolute inset-0 flex items-center justify-center bg-black/45">
+                                        <Loader2 className="h-4 w-4 animate-spin text-white" />
+                                      </span>
+                                    ) : isActive ? (
+                                      <span className="absolute right-0.5 bottom-0.5 flex h-4 w-4 items-center justify-center rounded-sm bg-[#196661] text-white dark:bg-[#5cc2bc] dark:text-[#0b1313]">
+                                        <Check className="h-2.5 w-2.5 stroke-[3]" />
+                                      </span>
+                                    ) : null}
+                                  </span>
+                                );
+                              })()}
                               <div className="min-w-0 flex-1">
                                 <p
                                   title={item.name}
@@ -660,42 +697,12 @@ export function ControlContents({
                                       <span>{model.drawCalls} draws</span>
                                       <span>{formatByteSize(model.textureMemoryBytes)} tex</span>
                                     </div>
-                                    {(() => {
-                                      const warn = assessModelWeight(model);
-                                      if (!warn) return null;
-                                      return (
-                                        <div
-                                          title={warn.reasons.join(' · ')}
-                                          className={`mt-1 inline-flex max-w-full items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${
-                                            warn.severity === 'red'
-                                              ? 'border-[#c95248]/70 bg-[#f8e6e4] text-[#9c2b23] dark:border-[#b94b43]/70 dark:bg-[#3d2322] dark:text-[#f59c94]'
-                                              : 'border-[#c99b44]/70 bg-[#f8f1e0] text-[#7c530f] dark:border-[#9e772f]/70 dark:bg-[#352d1d] dark:text-[#ebd08a]'
-                                          }`}
-                                        >
-                                          <AlertTriangle className="h-3 w-3 shrink-0" />
-                                          <span className="truncate">{warn.headline}</span>
-                                        </div>
-                                      );
-                                    })()}
                                   </>
                                 )}
-                                {!isActive && !isLoadingThis && (() => {
-                                  const warn = assessModelWeight({ sizeBytes: item.sizeBytes });
-                                  if (!warn) return null;
-                                  return (
-                                    <div
-                                      title={warn.reasons.join(' · ')}
-                                      className="mt-1 inline-flex max-w-full items-center gap-1 rounded border border-[#c99b44]/65 bg-[#f8f1e0] px-1.5 py-0.5 text-[10px] font-medium text-[#7c530f] dark:border-[#9e772f]/65 dark:bg-[#352d1d] dark:text-[#ebd08a]"
-                                    >
-                                      <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
-                                      <span className="truncate">{warn.headline}</span>
-                                    </div>
-                                  );
-                                })()}
                               </div>
                             </button>
 
-                            {/* Phone three-dots menu trigger (44px touch target: Information, Rename, Delete) */}
+                            {/* Phone three-dots menu trigger (44px touch target: Information, Check & fix, Rename, Delete) */}
                             <button
                               type="button"
                               disabled={isLoadingThis}
@@ -735,6 +742,42 @@ export function ControlContents({
                               <MoreHorizontal className="h-3.5 w-3.5" />
                             </button>
                           </div>
+
+                          {/* Active model ground-truth health row (permanent home for Check & fix) */}
+                          {isActive && model && modelHealth && !isLoadingThis && (
+                            <div className="mt-2 flex items-center justify-between gap-2 border-t border-[#d4d7d1]/80 pt-2 dark:border-[#3d4347]/80">
+                              <div className="flex min-w-0 items-center gap-1.5 text-[11px]">
+                                {modelHealth.problemCount > 0 ? (
+                                  <>
+                                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#8a5a14] dark:text-[#e0b065]" />
+                                    <span className="truncate font-medium text-[#734a0e] dark:text-[#e6be7a]">
+                                      {modelHealth.problemCount}{' '}
+                                      {modelHealth.problemCount === 1 ? 'issue' : 'issues'} detected
+                                    </span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#1c6e69] dark:text-[#52aaa5]" />
+                                    <span className="sheet-muted truncate">All checks passed</span>
+                                  </>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => onOpenModelRepair(item.id)}
+                                className={`flex min-h-[36px] shrink-0 items-center gap-1 rounded px-2.5 text-[11px] font-medium transition-colors md:min-h-[26px] ${
+                                  modelHealth.problemCount > 0
+                                    ? solidPrimaryBtn
+                                    : solidMutedBtn
+                                }`}
+                              >
+                                <Wrench className="h-3 w-3 shrink-0" />
+                                <span>
+                                  {modelHealth.problemCount > 0 ? 'Check & fix' : 'Report'}
+                                </span>
+                              </button>
+                            </div>
+                          )}
 
                           {isLoadingThis && (
                             <progress
@@ -1312,7 +1355,7 @@ export function ControlContents({
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="font-medium text-[#1c1f1e] dark:text-[#ecefeb]">Canvas mode</span>
               <span className="sheet-muted font-mono text-[10px]">
-                {inspect.canvasMode === 'inspect' ? '#4A4F57 flat' : 'Theme studio'}
+                {inspect.canvasMode === 'inspect' ? '#2B3038 flat' : 'Theme studio'}
               </span>
             </div>
             <div className="grid grid-cols-2 gap-1 rounded-md border border-[#cfd3cd] bg-[#e7e9e5] p-1 dark:border-[#43494d] dark:bg-[#232629]">
@@ -1471,9 +1514,14 @@ export function ControlContents({
 
           {/* Inspection Overlays */}
           <section className="sheet-row space-y-2 rounded-md border border-[#d4d7d1]/90 p-3 dark:border-[#3d4347]/90">
-            <span className="block text-xs font-medium text-[#1c1f1e] dark:text-[#ecefeb]">
-              Inspect overlays
-            </span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#1c1f1e] dark:text-[#ecefeb]">
+                Inspect overlays
+              </span>
+              {inspect.canvasMode === 'studio' && (
+                <span className="sheet-muted font-mono text-[10px]">Hidden in Studio</span>
+              )}
+            </div>
             {(
               [
                 { key: 'showBoneMarkers', label: 'Bone markers (#IDs)' },
@@ -1483,7 +1531,12 @@ export function ControlContents({
             ).map((item) => {
               const on = inspect[item.key];
               return (
-                <div key={item.key} className="flex items-center justify-between gap-3">
+                <div
+                  key={item.key}
+                  className={`flex items-center justify-between gap-3 ${
+                    inspect.canvasMode === 'studio' ? 'opacity-65' : ''
+                  }`}
+                >
                   <span className="sheet-muted text-xs">{item.label}</span>
                   <button
                     type="button"

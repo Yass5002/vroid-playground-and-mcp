@@ -1,8 +1,38 @@
-import { type DragEvent, type RefObject, useState } from 'react';
-import { FolderOpen, AlertCircle, X, Download, RotateCcw, Layers } from 'lucide-react';
-import { useBenchStore, type ReferenceMediaPatch } from '../core';
+import { type DragEvent, type RefObject, useEffect, useState } from 'react';
+import {
+  FolderOpen,
+  AlertCircle,
+  AlertTriangle,
+  X,
+  Download,
+  RotateCcw,
+  Layers,
+  Rotate3d,
+  Box,
+  Waypoints,
+  Camera,
+  Check,
+} from 'lucide-react';
+import {
+  useBenchStore,
+  type CameraPreset,
+  type ReferenceMediaPatch,
+  type VrmRepairPatch,
+} from '../core';
 import type { VrmBenchEngine } from '../engine';
+import { BlenderAxisGizmo } from './BlenderAxisGizmo';
+import { ImportCheckBanner } from './ImportCheckBanner';
+import { ModelRepairPanel } from './ModelRepairPanel';
 import { ReferenceOverlay } from './ReferenceOverlay';
+
+const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
+  perspective: '3/4',
+  front: 'Front',
+  side: 'Side',
+  top: 'Top',
+  face: 'Face',
+  custom: 'Angle',
+};
 
 interface ViewportCanvasProps {
   mountRef: RefObject<HTMLDivElement | null>;
@@ -13,6 +43,10 @@ interface ViewportCanvasProps {
   onLoadSample: () => void;
   onOpenLibrary: () => void;
   onDismissError: () => void;
+  onCycleAngle: () => void;
+  onToggleProjection: () => void;
+  onToggleWireframe: () => void;
+  onCapture: () => Promise<boolean> | void;
   onReset: () => void;
   onConfigureReference: (patch: ReferenceMediaPatch) => void;
   onClearReference: () => void;
@@ -20,6 +54,13 @@ interface ViewportCanvasProps {
   onPlayAnimation: () => void;
   onPauseAnimation: () => void;
   onStepAnimation: (frames: number) => void;
+  onOpenRepairPanel: () => void;
+  onCloseRepairPanel: () => void;
+  onDismissImportCheck: () => void;
+  onPreviewRepairPatch: (patch: VrmRepairPatch | null) => void;
+  onExportFixedVrm: (patch: VrmRepairPatch) => Promise<void>;
+  onSaveFixedCopy: (patch: VrmRepairPatch) => Promise<void>;
+  onFocusFeet: (view: 'side' | 'front') => void;
 }
 
 export function ViewportCanvas({
@@ -31,6 +72,10 @@ export function ViewportCanvas({
   onLoadSample,
   onOpenLibrary,
   onDismissError,
+  onCycleAngle,
+  onToggleProjection,
+  onToggleWireframe,
+  onCapture,
   onReset,
   onConfigureReference,
   onClearReference,
@@ -38,9 +83,20 @@ export function ViewportCanvas({
   onPlayAnimation,
   onPauseAnimation,
   onStepAnimation,
+  onOpenRepairPanel,
+  onCloseRepairPanel,
+  onDismissImportCheck,
+  onPreviewRepairPatch,
+  onExportFixedVrm,
+  onSaveFixedCopy,
+  onFocusFeet,
 }: ViewportCanvasProps) {
   const model = useBenchStore((s) => s.model);
   const models = useBenchStore((s) => s.models);
+  const modelHealth = useBenchStore((s) => s.modelHealth);
+  const importCheckDismissedId = useBenchStore((s) => s.importCheckDismissedId);
+  const repairPanelOpen = useBenchStore((s) => s.repairPanelOpen);
+  const repairPreviewActive = useBenchStore((s) => s.repairPreviewActive);
   const loadStatus = useBenchStore((s) => s.loadStatus);
   const showFps = useBenchStore((s) => s.showFps);
   const perf = useBenchStore((s) => s.perf);
@@ -49,8 +105,25 @@ export function ViewportCanvas({
   const sheetOpen = useBenchStore((s) => s.sheetOpen);
   const referenceMedia = useBenchStore((s) => s.referenceMedia);
   const canvasMode = useBenchStore((s) => s.inspect.canvasMode);
+  const wireframe = useBenchStore((s) => s.inspect.wireframe);
+  const cameraPreset = useBenchStore((s) => s.cameraPreset);
+  const cameraProjection = useBenchStore((s) => s.cameraProjection);
 
   const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const [captureSaved, setCaptureSaved] = useState(false);
+
+  useEffect(() => {
+    if (!captureSaved) return;
+    const id = window.setTimeout(() => setCaptureSaved(false), 1400);
+    return () => window.clearTimeout(id);
+  }, [captureSaved]);
+
+  const handleCaptureClick = async () => {
+    const ok = await onCapture();
+    if (ok !== false) {
+      setCaptureSaved(true);
+    }
+  };
 
   const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -75,11 +148,40 @@ export function ViewportCanvas({
   const isLoading = loadStatus.phase === 'downloading' || loadStatus.phase === 'parsing';
   const showEmpty = !model && !isLoading && loadStatus.phase !== 'error' && !webglUnavailable;
   const isSplitReference = Boolean(referenceMedia?.visible && referenceMedia.mode === 'split');
+  const isOrtho = cameraProjection === 'orthographic';
+  const showImportBanner = Boolean(
+    model &&
+      modelHealth &&
+      modelHealth.problemCount > 0 &&
+      importCheckDismissedId !== model.id &&
+      !repairPanelOpen &&
+      !isLoading &&
+      !webglUnavailable,
+  );
+  const showInspectHealthTrigger = Boolean(
+    canvasMode === 'inspect' &&
+      model &&
+      modelHealth &&
+      modelHealth.problemCount > 0 &&
+      !repairPanelOpen &&
+      !showImportBanner &&
+      !isLoading &&
+      !webglUnavailable,
+  );
+
+  const floatingBtnBase =
+    'flex h-11 w-11 items-center justify-center gap-1.5 rounded-md border p-0 text-xs font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#196661] md:h-9 md:w-auto md:px-3 dark:focus-visible:outline-[#4fd1c5] whitespace-nowrap';
+  const floatingBtnIdle =
+    'border-[#d4d7d1] bg-[#f7f8f6] text-[#1c1f1e] hover:bg-[#e7e9e5] active:bg-[#dcdfda] dark:border-[#3d4347] dark:bg-[#23272e] dark:text-[#ecefeb] dark:hover:bg-[#2f353e] dark:active:bg-[#3a414c]';
+  const floatingBtnActive =
+    canvasMode === 'inspect'
+      ? 'border-[#81e6dc] bg-[#4fd1c5] font-semibold text-[#0b1313] ring-1 ring-[#4fd1c5]/70 hover:bg-[#66ddd2] active:bg-[#3cc3b7]'
+      : 'border-[#134e4a] bg-[#196661] font-semibold text-white ring-1 ring-[#196661]/60 hover:bg-[#145450] active:bg-[#104441] dark:border-[#81e6dc] dark:bg-[#4fd1c5] dark:text-[#0b1313] dark:ring-[#4fd1c5]/70 dark:hover:bg-[#66ddd2] dark:active:bg-[#3cc3b7]';
 
   return (
     <div
       className={`relative flex flex-1 overflow-hidden select-none ${
-        canvasMode === 'inspect' ? 'bg-[#4A4F57]' : 'bg-[#ebece9] dark:bg-[#242729]'
+        canvasMode === 'inspect' ? 'bg-[#2B3038]' : 'bg-[#ebece9] dark:bg-[#242729]'
       }`}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -146,26 +248,153 @@ export function ViewportCanvas({
           </div>
         )}
 
-        {/* Floating Reset button — hidden on phone while the bottom sheet is open */}
-        {!webglUnavailable && (
+        {/* Contextual Inspect-mode-only diagnostic trigger (Studio mode stays spotless) */}
+        {showInspectHealthTrigger && modelHealth && (
           <button
             type="button"
-            onClick={onReset}
-            aria-label="Reset view"
-            title="Reset view"
-            className={`absolute right-3 bottom-[calc(64px+var(--safe-bottom))] z-20 min-h-[44px] items-center justify-center gap-1.5 rounded-md border border-[#d4d7d1] bg-[#f7f8f6] px-3.5 text-xs font-medium text-[#1c1f1e] transition-colors duration-150 hover:bg-[#e7e9e5] active:bg-[#dcdfda] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1c6e69] md:right-4 md:bottom-4 dark:border-[#3d4347] dark:bg-[#2c3033] dark:text-[#ecefeb] dark:hover:bg-[#353a3e] dark:active:bg-[#3d4347] whitespace-nowrap ${
-              sheetOpen ? 'hidden md:flex' : 'flex'
+            onClick={onOpenRepairPanel}
+            title="Inspect detected VRM model issues and stage a real .vrm fix"
+            className={`absolute left-3 z-20 flex min-h-[36px] items-center gap-1.5 rounded-md border border-[#6b5633] bg-[#23272e] px-2.5 text-xs font-medium text-[#e6be7a] transition-colors hover:bg-[#2f353e] md:min-h-[32px] ${
+              showFps ? 'top-11' : 'top-3'
             }`}
           >
-            <RotateCcw className="h-3.5 w-3.5 shrink-0 text-[#5c625f] dark:text-[#989e9b]" />
-            <span>Reset</span>
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span className="tabular-nums">
+              {modelHealth.problemCount}{' '}
+              {modelHealth.problemCount === 1 ? 'issue' : 'issues'} · Check &amp; fix
+            </span>
           </button>
         )}
 
-        {/* Quiet empty state positioned cleanly above the floating Reset button on phones */}
+        {/* Blender-style interactive 3D navigation axis gizmo — Inspect mode only */}
+        {canvasMode === 'inspect' && !webglUnavailable && (
+          <div className="absolute top-3 right-3 z-20 md:top-3.5 md:right-3.5">
+            <BlenderAxisGizmo engineRef={engineRef} engineReady={engineReady} />
+          </div>
+        )}
+
+        {/* Non-blocking bottom-left anchor for Import Check banner or Model Repair panel */}
+        {!webglUnavailable && (repairPanelOpen || showImportBanner) && model && modelHealth && (
+          <div
+            className={`pointer-events-none absolute top-3 bottom-[calc(64px+var(--safe-bottom))] left-3 z-20 flex flex-col justify-end md:top-4 md:bottom-4 md:left-4 ${
+              sheetOpen && !repairPanelOpen ? 'hidden md:flex' : 'flex'
+            }`}
+          >
+            {repairPanelOpen ? (
+              <ModelRepairPanel
+                open={repairPanelOpen}
+                modelId={model.id}
+                modelTitle={model.title}
+                health={modelHealth}
+                previewActive={repairPreviewActive}
+                onPreviewPatch={onPreviewRepairPatch}
+                onExportFixed={onExportFixedVrm}
+                onSaveFixedCopy={onSaveFixedCopy}
+                onFocusFeet={onFocusFeet}
+                onResetView={onReset}
+                onClose={onCloseRepairPanel}
+              />
+            ) : showImportBanner ? (
+              <ImportCheckBanner
+                modelTitle={model.title}
+                health={modelHealth}
+                onReviewAndFix={onOpenRepairPanel}
+                onDismiss={onDismissImportCheck}
+              />
+            ) : null}
+          </div>
+        )}
+
+        {/* Floating quick-tools — vertical icon-only rail on phone, horizontal labeled row on desktop */}
+        {!webglUnavailable && (
+          <div
+            role="toolbar"
+            aria-label="Viewport tools"
+            className={`absolute right-3 bottom-[calc(64px+var(--safe-bottom))] z-20 flex-col items-center gap-1.5 md:right-4 md:bottom-4 md:flex-row ${
+              sheetOpen ? 'hidden md:flex' : 'flex'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={onCycleAngle}
+              aria-label={`Switch camera angle (current: ${CAMERA_ANGLE_LABELS[cameraPreset]})`}
+              title="Switch camera angle (3/4 · Front · Side · Top · Face)"
+              className={`${floatingBtnBase} ${floatingBtnIdle}`}
+            >
+              <Rotate3d className="h-4 w-4 shrink-0 text-[#5c625f] md:h-3.5 md:w-3.5 dark:text-[#98a2b0]" />
+              <span className="hidden md:inline">{CAMERA_ANGLE_LABELS[cameraPreset]}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleProjection}
+              aria-pressed={isOrtho}
+              aria-label={isOrtho ? 'Switch to Perspective' : 'Switch to Orthographic'}
+              title={
+                isOrtho
+                  ? 'Orthographic (true proportions) — click for Perspective'
+                  : 'Perspective (normal depth) — click for Orthographic'
+              }
+              className={`${floatingBtnBase} ${isOrtho ? floatingBtnActive : floatingBtnIdle}`}
+            >
+              <Box
+                className={`h-4 w-4 shrink-0 md:h-3.5 md:w-3.5 ${
+                  isOrtho ? 'text-current' : 'text-[#5c625f] dark:text-[#98a2b0]'
+                }`}
+              />
+              <span className="hidden md:inline">{isOrtho ? 'Ortho' : 'Persp'}</span>
+            </button>
+
+            {canvasMode === 'inspect' && (
+              <button
+                type="button"
+                onClick={onToggleWireframe}
+                aria-pressed={wireframe}
+                aria-label={wireframe ? 'Disable wireframe' : 'Enable wireframe'}
+                title="Wireframe mesh & joint structure (inspect shoulders, fingers, skirts)"
+                className={`${floatingBtnBase} ${wireframe ? floatingBtnActive : floatingBtnIdle}`}
+              >
+                <Waypoints
+                  className={`h-4 w-4 shrink-0 md:h-3.5 md:w-3.5 ${
+                    wireframe ? 'text-current' : 'text-[#5c625f] dark:text-[#98a2b0]'
+                  }`}
+                />
+                <span className="hidden md:inline">Wireframe</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => void handleCaptureClick()}
+              aria-label="Capture clean canvas image"
+              title="Capture clean PNG of only the canvas (no interface)"
+              className={`${floatingBtnBase} ${captureSaved ? floatingBtnActive : floatingBtnIdle}`}
+            >
+              {captureSaved ? (
+                <Check className="h-4 w-4 shrink-0 text-current md:h-3.5 md:w-3.5" />
+              ) : (
+                <Camera className="h-4 w-4 shrink-0 text-[#5c625f] md:h-3.5 md:w-3.5 dark:text-[#98a2b0]" />
+              )}
+              <span className="hidden md:inline">{captureSaved ? 'Saved' : 'Capture'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onReset}
+              aria-label="Reset view"
+              title="Reset view & avatar"
+              className={`${floatingBtnBase} ${floatingBtnIdle}`}
+            >
+              <RotateCcw className="h-4 w-4 shrink-0 text-[#5c625f] md:h-3.5 md:w-3.5 dark:text-[#98a2b0]" />
+              <span className="hidden md:inline">Reset</span>
+            </button>
+          </div>
+        )}
+
+        {/* Quiet empty state positioned cleanly away from the vertical icon rail on phones */}
         {showEmpty && (
           <div
-            className={`pointer-events-none absolute inset-x-0 bottom-[calc(124px+var(--safe-bottom))] z-10 justify-center px-4 md:bottom-10 ${
+            className={`pointer-events-none absolute inset-x-0 bottom-[calc(88px+var(--safe-bottom))] z-10 justify-center pr-16 pl-4 md:bottom-10 md:px-4 ${
               sheetOpen ? 'hidden md:flex' : 'flex'
             }`}
           >

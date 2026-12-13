@@ -1,7 +1,6 @@
 import { useEffect } from 'react';
-import { AlertTriangle, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import {
-  assessModelWeight,
   formatByteSize,
   type LoadedModelInfo,
   type ModelLibraryItem,
@@ -107,7 +106,6 @@ export function ModelInfoModal({ open, model, libraryItem, onClose }: ModelInfoM
   const meta = model?.meta ?? libraryItem?.meta;
 
   const { general, usage } = buildMetadataRows(meta, fileName, sizeBytes, vrmVersion, model);
-  const weightWarning = assessModelWeight(model ?? { sizeBytes });
 
   return (
     <div
@@ -136,27 +134,6 @@ export function ModelInfoModal({ open, model, libraryItem, onClose }: ModelInfoM
         </div>
 
         <div className="bench-scroll max-h-[72dvh] space-y-4 overflow-y-auto p-4">
-          {weightWarning && (
-            <div
-              role="status"
-              className={`rounded-md border p-3 text-xs ${
-                weightWarning.severity === 'red'
-                  ? 'border-[#c95248] bg-[#f8e6e4] text-[#8d241d] dark:border-[#b94b43] dark:bg-[#3d2322] dark:text-[#f5a49d]'
-                  : 'border-[#c99b44] bg-[#f8f1e0] text-[#78510f] dark:border-[#9e772f] dark:bg-[#352d1d] dark:text-[#ebd08a]'
-              }`}
-            >
-              <div className="flex items-center gap-1.5 font-semibold">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                <span>{weightWarning.headline}</span>
-              </div>
-              <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[11px]">
-                {weightWarning.reasons.map((reason, idx) => (
-                  <li key={idx}>{reason}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-
           <section className="space-y-1.5">
             <h3 className="text-[11px] font-semibold text-[#5c625f] dark:text-[#989e9b]">
               Details

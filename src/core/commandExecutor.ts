@@ -47,12 +47,31 @@ import {
 import { useBenchStore } from './store';
 import type {
   AvatarTransform,
+  LoadedModelInfo,
+  ModelHealthReport,
+  ModelHealthSummary,
   ParameterPresetRecord,
   ReferenceMediaState,
   ReferenceMediaSummary,
   SceneState,
   ScreenshotResult,
+  VrmRepairPatch,
 } from './types';
+import {
+  buildPatchedVrmFileName,
+  isVrmRepairPatchNoop,
+  patchVrmBinary,
+  type VrmPatchSummary,
+} from './vrmRepair';
+
+function toHealthSummary(report?: ModelHealthReport | null): ModelHealthSummary | undefined {
+  if (!report) return undefined;
+  return {
+    problemCount: report.problemCount,
+    fixableCount: report.fixableCount,
+    soleMinYM: report.soleMinYM,
+  };
+}
 
 function toReferenceSummary(media: ReferenceMediaState | null): ReferenceMediaSummary | null {
   if (!media) return null;
@@ -126,9 +145,49 @@ function yieldPaintFrame(): Promise<void> {
 export class BenchCommandExecutor {
   private readonly getEngine: () => VrmBenchEngine | null;
   private hydrated = false;
+  private activeRawBuffer: { modelId: string; buffer: ArrayBuffer } | null = null;
 
   constructor(getEngine: () => VrmBenchEngine | null) {
     this.getEngine = getEngine;
+  }
+
+  private async resolveRawModelBuffer(modelId: string): Promise<ArrayBuffer | null> {
+    if (this.activeRawBuffer && this.activeRawBuffer.modelId === modelId) {
+      return this.activeRawBuffer.buffer.slice(0);
+    }
+    const stored = await getStoredModelRecord(modelId);
+    if (stored?.buffer) {
+      this.activeRawBuffer = { modelId, buffer: stored.buffer.slice(0) };
+      return stored.buffer.slice(0);
+    }
+    return null;
+  }
+
+  public async buildPatchedActiveModel(patch: VrmRepairPatch): Promise<{
+    fileName: string;
+    bytes: Uint8Array;
+    summary: VrmPatchSummary;
+    sourceModel: LoadedModelInfo;
+  }> {
+    const engine = this.getEngine();
+    const active = engine?.getLoadedModelInfo() ?? null;
+    if (!engine || !active) {
+      throw new Error('NO_MODEL_LOADED');
+    }
+    if (isVrmRepairPatchNoop(patch)) {
+      throw new Error('No repair changes to apply.');
+    }
+    const rawBuffer = await this.resolveRawModelBuffer(active.id);
+    if (!rawBuffer) {
+      throw new Error('Original .vrm file bytes are unavailable for this model.');
+    }
+    const patched = patchVrmBinary(rawBuffer, patch);
+    return {
+      fileName: buildPatchedVrmFileName(active.fileName),
+      bytes: new Uint8Array(patched.buffer),
+      summary: patched.summary,
+      sourceModel: active,
+    };
   }
 
   public buildSceneState(engine: VrmBenchEngine): SceneState {
@@ -273,6 +332,7 @@ export class BenchCommandExecutor {
       sourceAction: 'model',
     });
     try {
+      const rawCopy = record.buffer.slice(0);
       const info = await engine.loadVrmFromBuffer(
         record.buffer.slice(0),
         record.fileName,
@@ -280,8 +340,13 @@ export class BenchCommandExecutor {
         instantFrame,
         { id: record.id, displayName: record.name },
       );
+      this.activeRawBuffer = { modelId: info.id, buffer: rawCopy };
+      const healthSummary = toHealthSummary(info.health);
       if (
         !record.meta ||
+        !record.thumbnailDataUrl ||
+        !record.healthSummary ||
+        record.healthSummary.problemCount !== healthSummary?.problemCount ||
         record.springBoneCount === undefined ||
         record.materialCount === undefined ||
         record.drawCalls === undefined ||
@@ -293,10 +358,15 @@ export class BenchCommandExecutor {
           drawCalls: info.drawCalls,
           textureMemoryBytes: info.textureMemoryBytes,
           meta: info.meta,
+          ...(info.thumbnailDataUrl ? { thumbnailDataUrl: info.thumbnailDataUrl } : {}),
+          ...(healthSummary ? { healthSummary } : {}),
         });
         await this.refreshModelLibraryFromDb(engine);
       }
       store.setModel(info);
+      store.setImportCheckDismissedId(info.id);
+      store.setRepairPanelOpen(false);
+      store.setRepairPreviewActive(false);
       store.setLookNotice(null);
       setLastSessionModelId(info.id);
       const animState = engine.getAnimationState();
@@ -322,6 +392,7 @@ export class BenchCommandExecutor {
     fileName: string,
     source: 'file' | 'sample' | 'cache' | 'url',
     instantFrame: boolean,
+    options?: { displayName?: string; suppressImportBanner?: boolean },
   ): Promise<CommandResult<SceneState>> {
     const store = useBenchStore.getState();
     store.setLibraryNotice(null);
@@ -363,7 +434,10 @@ export class BenchCommandExecutor {
     try {
       const info = await engine.loadVrmFromBuffer(buffer, fileName, source, instantFrame, {
         id: modelId,
+        ...(options?.displayName ? { displayName: options.displayName } : {}),
       });
+      this.activeRawBuffer = { modelId, buffer: storageCopy.slice(0) };
+      const healthSummary = toHealthSummary(info.health);
 
       try {
         await putStoredModel({
@@ -382,6 +456,8 @@ export class BenchCommandExecutor {
           drawCalls: info.drawCalls,
           textureMemoryBytes: info.textureMemoryBytes,
           meta: info.meta,
+          ...(info.thumbnailDataUrl ? { thumbnailDataUrl: info.thumbnailDataUrl } : {}),
+          ...(healthSummary ? { healthSummary } : {}),
           source,
           addedAt: Date.now(),
           buffer: storageCopy,
@@ -408,6 +484,8 @@ export class BenchCommandExecutor {
                 drawCalls: info.drawCalls,
                 textureMemoryBytes: info.textureMemoryBytes,
                 meta: info.meta,
+                ...(info.thumbnailDataUrl ? { thumbnailDataUrl: info.thumbnailDataUrl } : {}),
+                ...(healthSummary ? { healthSummary } : {}),
                 source,
                 addedAt: Date.now(),
                 active: true,
@@ -420,6 +498,9 @@ export class BenchCommandExecutor {
       }
 
       store.setModel(info);
+      store.setImportCheckDismissedId(options?.suppressImportBanner ? info.id : null);
+      store.setRepairPanelOpen(false);
+      store.setRepairPreviewActive(false);
       store.setLookNotice(null);
       setLastSessionModelId(info.id);
       const animState = engine.getAnimationState();
@@ -630,7 +711,7 @@ export class BenchCommandExecutor {
         case 'scene.reset': {
           const input = parsed.data as CommandInputMap['scene.reset'];
           engine.resetAvatarTransform();
-          engine.frameAvatar(isAi ? true : input.instant);
+          engine.setCameraPreset('perspective', isAi ? true : input.instant, 'perspective');
           return okResult('scene.reset', this.buildSceneState(engine));
         }
 
@@ -652,6 +733,7 @@ export class BenchCommandExecutor {
           // Unload clears ONLY the active model from the viewport; keeps it in the library & keeps all animations
           const input = parsed.data as CommandInputMap['model.unload'];
           engine.unloadModel(input.resetView, isAi);
+          this.activeRawBuffer = null;
           const store = useBenchStore.getState();
           store.setModel(null);
           setLastSessionModelId(null);
@@ -689,6 +771,7 @@ export class BenchCommandExecutor {
             if (engine.getLoadedModelInfo()) {
               engine.unloadModel(true, isAi);
             }
+            this.activeRawBuffer = null;
             store.setModel(null);
             setLastSessionModelId(null);
             setLastSessionAnimationId(null);
@@ -709,6 +792,7 @@ export class BenchCommandExecutor {
           await deleteStoredModel(targetId);
           if (engine.getLoadedModelInfo()?.id === targetId) {
             engine.unloadModel(true, isAi);
+            this.activeRawBuffer = null;
             store.setModel(null);
             setLastSessionModelId(null);
             setLastSessionAnimationId(null);
@@ -796,6 +880,133 @@ export class BenchCommandExecutor {
           });
         }
 
+        case 'model.diagnose': {
+          const active = engine.getLoadedModelInfo();
+          const health = engine.getModelHealthReport();
+          if (!active || !health) {
+            return errorResult(
+              'model.diagnose',
+              'NO_MODEL_LOADED',
+              'No VRM model is currently open.',
+              { hint: 'Load a VRM model first with model_load.' },
+            );
+          }
+          const previewPatch = engine.getRepairPreviewPatch();
+          return okResult('model.diagnose', {
+            modelId: active.id,
+            name: active.title,
+            fileName: active.fileName,
+            vrmVersion: active.vrmVersion,
+            previewActive: Boolean(previewPatch),
+            previewPatch,
+            health,
+          });
+        }
+
+        case 'model.repair': {
+          const input = parsed.data as CommandInputMap['model.repair'];
+          const store = useBenchStore.getState();
+          const active = engine.getLoadedModelInfo();
+          if (!active) {
+            return errorResult(
+              'model.repair',
+              'NO_MODEL_LOADED',
+              'No VRM model is currently open.',
+              { hint: 'Load a VRM model first with model_load.' },
+            );
+          }
+
+          if (input.action === 'clearPreview') {
+            engine.setRepairPreview(null);
+            store.setRepairPreviewActive(false);
+            return okResult('model.repair', {
+              action: 'clearPreview',
+              previewActive: false,
+              previewPatch: null,
+              health: engine.getModelHealthReport(),
+            });
+          }
+
+          const patch: VrmRepairPatch = {
+            offsetX: input.offsetX ?? 0,
+            offsetY: input.offsetY ?? 0,
+            offsetZ: input.offsetZ ?? 0,
+            scale: input.scale ?? 1,
+          };
+
+          if (input.action === 'preview') {
+            const previewActive = engine.setRepairPreview(patch);
+            store.setRepairPreviewActive(previewActive);
+            return okResult('model.repair', {
+              action: 'preview',
+              previewActive,
+              previewPatch: engine.getRepairPreviewPatch(),
+              health: engine.getModelHealthReport(),
+            });
+          }
+
+          if (isVrmRepairPatchNoop(patch)) {
+            return errorResult(
+              'model.repair',
+              'VALIDATION_ERROR',
+              'Repair patch has no effect (all offsets are 0 and scale is 1).',
+              { hint: 'Pass a non-zero offsetX/offsetY/offsetZ or scale !== 1.' },
+            );
+          }
+
+          if (input.action === 'export') {
+            const patched = await this.buildPatchedActiveModel(patch);
+            return okResult('model.repair', {
+              action: 'export',
+              fileName: patched.fileName,
+              byteLength: patched.bytes.byteLength,
+              summary: patched.summary,
+              base64: uint8ArrayToBase64(patched.bytes),
+            });
+          }
+
+          // action === 'saveCopy': patch the real .vrm bytes, clear preview, save & reload the real patched file
+          const patched = await this.buildPatchedActiveModel(patch);
+          engine.setRepairPreview(null);
+          store.setRepairPreviewActive(false);
+
+          const baseTitle = patched.sourceModel.title.replace(/\s*\(Fixed\)$/i, '').trim() || patched.sourceModel.title;
+          const displayName = input.name?.trim() || `${baseTitle} (Fixed)`;
+          const arrayBuf = patched.bytes.buffer.slice(
+            patched.bytes.byteOffset,
+            patched.bytes.byteOffset + patched.bytes.byteLength,
+          ) as ArrayBuffer;
+
+          const loadRes = await this.loadBufferInternal(
+            engine,
+            arrayBuf,
+            patched.fileName,
+            'file',
+            isAi,
+            { displayName, suppressImportBanner: true },
+          );
+          if (!loadRes.ok) {
+            return errorResult('model.repair', loadRes.error.code, loadRes.error.message, {
+              cause: loadRes.error.cause,
+              hint: loadRes.error.hint,
+            });
+          }
+
+          const freshHealth = engine.getModelHealthReport();
+          store.setLibraryNotice(
+            freshHealth && freshHealth.problemCount === 0
+              ? `Saved "${displayName}" — verified clean.`
+              : `Saved fixed copy "${displayName}".`,
+          );
+          return okResult('model.repair', {
+            action: 'saveCopy',
+            fileName: patched.fileName,
+            summary: patched.summary,
+            health: freshHealth,
+            scene: loadRes.data,
+          });
+        }
+
         case 'library.clear': {
           const input = parsed.data as CommandInputMap['library.clear'];
           const store = useBenchStore.getState();
@@ -806,6 +1017,7 @@ export class BenchCommandExecutor {
             if (engine.getLoadedModelInfo()) {
               engine.unloadModel(true, isAi);
             }
+            this.activeRawBuffer = null;
             store.setModel(null);
             setLastSessionModelId(null);
             await this.refreshModelLibraryFromDb(engine);
@@ -976,7 +1188,7 @@ export class BenchCommandExecutor {
 
         case 'camera.frame': {
           const input = parsed.data as CommandInputMap['camera.frame'];
-          engine.frameAvatar(isAi ? true : input.instant);
+          engine.frameAvatar(isAi ? true : input.instant, input.keepAngle);
           return okResult('camera.frame', this.buildSceneState(engine));
         }
 

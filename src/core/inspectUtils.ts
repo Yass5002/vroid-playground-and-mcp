@@ -60,7 +60,7 @@ export function getBoneMarkerDef(boneName: string): CanonicalBoneMarkerDef | und
 }
 
 export const DEFAULT_INSPECT_SETTINGS: InspectSettings = {
-  canvasMode: 'inspect',
+  canvasMode: 'studio',
   showGrid: true,
   gridSizeM: 8,
   unit: 'm',
@@ -68,6 +68,7 @@ export const DEFAULT_INSPECT_SETTINGS: InspectSettings = {
   showHeightRuler: true,
   showMeasurements: true,
   showHud: true,
+  wireframe: false,
 };
 
 export function formatLength(

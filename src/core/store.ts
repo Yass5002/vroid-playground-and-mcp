@@ -19,6 +19,7 @@ import {
   type LoadedModelInfo,
   type LoadStatus,
   type LookState,
+  type ModelHealthReport,
   type ModelLibraryItem,
   type ParameterPresetRecord,
   type PerformanceStats,
@@ -32,7 +33,7 @@ import {
 
 const THEME_STORAGE_KEY = 'vrm-playground.theme';
 const SIDEBAR_WIDTH_STORAGE_KEY = 'vrm-playground.sidebarWidth';
-const INSPECT_STORAGE_KEY = 'vrm-playground.inspect';
+const INSPECT_STORAGE_KEY = 'vrm-playground.inspect.v2';
 
 export const DESKTOP_SIDEBAR_MIN_WIDTH = 240;
 export const DESKTOP_SIDEBAR_MAX_WIDTH = 480;
@@ -73,7 +74,7 @@ function getInitialInspectSettings(): InspectSettings {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<InspectSettings>;
       return {
-        canvasMode: parsed.canvasMode === 'studio' ? 'studio' : 'inspect',
+        canvasMode: parsed.canvasMode === 'inspect' ? 'inspect' : 'studio',
         showGrid: typeof parsed.showGrid === 'boolean' ? parsed.showGrid : DEFAULT_INSPECT_SETTINGS.showGrid,
         gridSizeM:
           typeof parsed.gridSizeM === 'number' && Number.isFinite(parsed.gridSizeM)
@@ -94,6 +95,10 @@ function getInitialInspectSettings(): InspectSettings {
             : DEFAULT_INSPECT_SETTINGS.showMeasurements,
         showHud:
           typeof parsed.showHud === 'boolean' ? parsed.showHud : DEFAULT_INSPECT_SETTINGS.showHud,
+        wireframe:
+          typeof parsed.wireframe === 'boolean'
+            ? parsed.wireframe
+            : DEFAULT_INSPECT_SETTINGS.wireframe,
       };
     }
   } catch {
@@ -128,6 +133,10 @@ interface BenchState {
   presets: ParameterPresetRecord[];
   lookNotice: string | null;
   infoModelId: string | null;
+  modelHealth: ModelHealthReport | null;
+  importCheckDismissedId: string | null;
+  repairPanelOpen: boolean;
+  repairPreviewActive: boolean;
   retargetClipId: string | null;
   poseModalOpen: boolean;
   sculptModalOpen: boolean;
@@ -169,6 +178,10 @@ interface BenchState {
   setPresets: (presets: ParameterPresetRecord[]) => void;
   setLookNotice: (notice: string | null) => void;
   setInfoModelId: (modelId: string | null) => void;
+  setModelHealth: (health: ModelHealthReport | null) => void;
+  setImportCheckDismissedId: (modelId: string | null) => void;
+  setRepairPanelOpen: (open: boolean) => void;
+  setRepairPreviewActive: (active: boolean) => void;
   setRetargetClipId: (clipId: string | null) => void;
   setPoseModalOpen: (open: boolean) => void;
   setSculptModalOpen: (open: boolean) => void;
@@ -215,6 +228,10 @@ export const useBenchStore = create<BenchState>((set) => ({
   presets: [],
   lookNotice: null,
   infoModelId: null,
+  modelHealth: null,
+  importCheckDismissedId: null,
+  repairPanelOpen: false,
+  repairPreviewActive: false,
   retargetClipId: null,
   poseModalOpen: false,
   sculptModalOpen: false,
@@ -294,7 +311,13 @@ export const useBenchStore = create<BenchState>((set) => ({
         ...item,
         active: item.id === activeModelId,
       }));
-      return { model, activeModelId, models };
+      return {
+        model,
+        activeModelId,
+        models,
+        modelHealth: model?.health ?? null,
+        ...(model ? {} : { repairPanelOpen: false, repairPreviewActive: false }),
+      };
     }),
   setModelLibrary: (models, activeModelId) =>
     set((state) => {
@@ -320,6 +343,10 @@ export const useBenchStore = create<BenchState>((set) => ({
   setPresets: (presets) => set({ presets }),
   setLookNotice: (lookNotice) => set({ lookNotice }),
   setInfoModelId: (infoModelId) => set({ infoModelId }),
+  setModelHealth: (modelHealth) => set({ modelHealth }),
+  setImportCheckDismissedId: (importCheckDismissedId) => set({ importCheckDismissedId }),
+  setRepairPanelOpen: (repairPanelOpen) => set({ repairPanelOpen }),
+  setRepairPreviewActive: (repairPreviewActive) => set({ repairPreviewActive }),
   setRetargetClipId: (retargetClipId) => set({ retargetClipId }),
   setPoseModalOpen: (poseModalOpen) => set({ poseModalOpen }),
   setSculptModalOpen: (sculptModalOpen) => set({ sculptModalOpen }),

@@ -76,6 +76,8 @@ void main() {
 }
 `;
 
+// Full humanoid skeleton edges including shoulders, clavicles, and all finger chains
+// so shoulders, fingers, and skirts can be inspected accurately in Wireframe & Skeleton modes.
 const SKELETON_EDGES: ReadonlyArray<[VRMHumanBoneName, VRMHumanBoneName, 'center' | 'left' | 'right']> = [
   ['hips', 'spine', 'center'],
   ['spine', 'chest', 'center'],
@@ -83,18 +85,52 @@ const SKELETON_EDGES: ReadonlyArray<[VRMHumanBoneName, VRMHumanBoneName, 'center
   ['chest', 'neck', 'center'],
   ['upperChest', 'neck', 'center'],
   ['neck', 'head', 'center'],
+
+  // Left arm + shoulder + full finger chains
   ['chest', 'leftShoulder', 'left'],
+  ['upperChest', 'leftShoulder', 'left'],
   ['leftShoulder', 'leftUpperArm', 'left'],
   ['leftUpperArm', 'leftLowerArm', 'left'],
   ['leftLowerArm', 'leftHand', 'left'],
+  ['leftHand', 'leftThumbMetacarpal', 'left'],
+  ['leftThumbMetacarpal', 'leftThumbProximal', 'left'],
+  ['leftThumbProximal', 'leftThumbDistal', 'left'],
+  ['leftHand', 'leftIndexProximal', 'left'],
+  ['leftIndexProximal', 'leftIndexIntermediate', 'left'],
+  ['leftIndexIntermediate', 'leftIndexDistal', 'left'],
   ['leftHand', 'leftMiddleProximal', 'left'],
-  ['leftMiddleProximal', 'leftMiddleDistal', 'left'],
+  ['leftMiddleProximal', 'leftMiddleIntermediate', 'left'],
+  ['leftMiddleIntermediate', 'leftMiddleDistal', 'left'],
+  ['leftHand', 'leftRingProximal', 'left'],
+  ['leftRingProximal', 'leftRingIntermediate', 'left'],
+  ['leftRingIntermediate', 'leftRingDistal', 'left'],
+  ['leftHand', 'leftLittleProximal', 'left'],
+  ['leftLittleProximal', 'leftLittleIntermediate', 'left'],
+  ['leftLittleIntermediate', 'leftLittleDistal', 'left'],
+
+  // Right arm + shoulder + full finger chains
   ['chest', 'rightShoulder', 'right'],
+  ['upperChest', 'rightShoulder', 'right'],
   ['rightShoulder', 'rightUpperArm', 'right'],
   ['rightUpperArm', 'rightLowerArm', 'right'],
   ['rightLowerArm', 'rightHand', 'right'],
+  ['rightHand', 'rightThumbMetacarpal', 'right'],
+  ['rightThumbMetacarpal', 'rightThumbProximal', 'right'],
+  ['rightThumbProximal', 'rightThumbDistal', 'right'],
+  ['rightHand', 'rightIndexProximal', 'right'],
+  ['rightIndexProximal', 'rightIndexIntermediate', 'right'],
+  ['rightIndexIntermediate', 'rightIndexDistal', 'right'],
   ['rightHand', 'rightMiddleProximal', 'right'],
-  ['rightMiddleProximal', 'rightMiddleDistal', 'right'],
+  ['rightMiddleProximal', 'rightMiddleIntermediate', 'right'],
+  ['rightMiddleIntermediate', 'rightMiddleDistal', 'right'],
+  ['rightHand', 'rightRingProximal', 'right'],
+  ['rightRingProximal', 'rightRingIntermediate', 'right'],
+  ['rightRingIntermediate', 'rightRingDistal', 'right'],
+  ['rightHand', 'rightLittleProximal', 'right'],
+  ['rightLittleProximal', 'rightLittleIntermediate', 'right'],
+  ['rightLittleIntermediate', 'rightLittleDistal', 'right'],
+
+  // Legs
   ['hips', 'leftUpperLeg', 'left'],
   ['leftUpperLeg', 'leftLowerLeg', 'left'],
   ['leftLowerLeg', 'leftFoot', 'left'],
@@ -105,8 +141,44 @@ const SKELETON_EDGES: ReadonlyArray<[VRMHumanBoneName, VRMHumanBoneName, 'center
   ['rightFoot', 'rightToes', 'right'],
 ];
 
+const FINGER_BONES = new Set<VRMHumanBoneName>([
+  'leftThumbMetacarpal',
+  'leftThumbProximal',
+  'leftThumbDistal',
+  'leftIndexProximal',
+  'leftIndexIntermediate',
+  'leftIndexDistal',
+  'leftMiddleProximal',
+  'leftMiddleIntermediate',
+  'leftMiddleDistal',
+  'leftRingProximal',
+  'leftRingIntermediate',
+  'leftRingDistal',
+  'leftLittleProximal',
+  'leftLittleIntermediate',
+  'leftLittleDistal',
+  'rightThumbMetacarpal',
+  'rightThumbProximal',
+  'rightThumbDistal',
+  'rightIndexProximal',
+  'rightIndexIntermediate',
+  'rightIndexDistal',
+  'rightMiddleProximal',
+  'rightMiddleIntermediate',
+  'rightMiddleDistal',
+  'rightRingProximal',
+  'rightRingIntermediate',
+  'rightRingDistal',
+  'rightLittleProximal',
+  'rightLittleIntermediate',
+  'rightLittleDistal',
+]);
+
 const _pA = new THREE.Vector3();
 const _pB = new THREE.Vector3();
+const _dummyMatrix = new THREE.Matrix4();
+const _dummyQuat = new THREE.Quaternion();
+const _dummyScale = new THREE.Vector3();
 
 function getBoneWorldPos(vrm: VRM, bone: VRMHumanBoneName, out: THREE.Vector3): boolean {
   const node =
@@ -116,7 +188,34 @@ function getBoneWorldPos(vrm: VRM, bone: VRMHumanBoneName, out: THREE.Vector3): 
   return true;
 }
 
-function buildSkeletonOverlayGroup(vrm: VRM): { group: THREE.Group; dispose: () => void } {
+function getActiveSkeletonEdges(
+  vrm: VRM,
+): Array<[VRMHumanBoneName, VRMHumanBoneName, 'center' | 'left' | 'right']> {
+  const hasUpperChest = Boolean(
+    vrm.humanoid?.getRawBoneNode('upperChest') ?? vrm.humanoid?.getNormalizedBoneNode('upperChest'),
+  );
+  const edges: Array<[VRMHumanBoneName, VRMHumanBoneName, 'center' | 'left' | 'right']> = [];
+  for (const edge of SKELETON_EDGES) {
+    const [from, to] = edge;
+    if (
+      hasUpperChest &&
+      from === 'chest' &&
+      (to === 'neck' || to === 'leftShoulder' || to === 'rightShoulder')
+    ) {
+      continue;
+    }
+    if (!hasUpperChest && (from === 'upperChest' || to === 'upperChest')) continue;
+    if (getBoneWorldPos(vrm, from, _pA) && getBoneWorldPos(vrm, to, _pB)) {
+      edges.push(edge);
+    }
+  }
+  return edges;
+}
+
+function buildSkeletonOverlayGroup(
+  vrm: VRM,
+  style: 'skeleton' | 'wireframe' = 'skeleton',
+): { group: THREE.Group; dispose: () => void } {
   const group = new THREE.Group();
   group.name = 'DiagnosticSkeletonOverlay';
   const disposables: Array<{ dispose: () => void }> = [];
@@ -127,26 +226,29 @@ function buildSkeletonOverlayGroup(vrm: VRM): { group: THREE.Group; dispose: () 
     right: [],
   };
 
-  const hasUpperChest = Boolean(
-    vrm.humanoid?.getRawBoneNode('upperChest') ?? vrm.humanoid?.getNormalizedBoneNode('upperChest'),
-  );
   const jointPositions = new Map<VRMHumanBoneName, THREE.Vector3>();
+  const activeEdges = getActiveSkeletonEdges(vrm);
 
-  for (const [from, to, side] of SKELETON_EDGES) {
-    if (from === 'chest' && to === 'neck' && hasUpperChest) continue;
-    if ((from === 'upperChest' || to === 'upperChest') && !hasUpperChest) continue;
+  for (const [from, to, side] of activeEdges) {
     if (!getBoneWorldPos(vrm, from, _pA) || !getBoneWorldPos(vrm, to, _pB)) continue;
-
     buckets[side].push(_pA.x, _pA.y, _pA.z, _pB.x, _pB.y, _pB.z);
     if (!jointPositions.has(from)) jointPositions.set(from, _pA.clone());
     if (!jointPositions.has(to)) jointPositions.set(to, _pB.clone());
   }
 
-  const sideColors: Record<'center' | 'left' | 'right', number> = {
-    center: 0xf1f5f9, // Clean light neutral
-    left: 0x3b82f6, // Standard Cobalt Blue (zero teal)
-    right: 0xf59e0b, // Warm Amber
-  };
+  // Zero amber in 3D skeleton — amber (#FFB547) is reserved exclusively for EYE/MOUTH tag
+  const sideColors: Record<'center' | 'left' | 'right', number> =
+    style === 'wireframe'
+      ? {
+          center: 0x4fd1c5,
+          left: 0x4fd1c5,
+          right: 0x4fd1c5,
+        }
+      : {
+          center: 0xf1f5f9,
+          left: 0x4fd1c5,
+          right: 0x94a3b8,
+        };
 
   for (const side of ['center', 'left', 'right'] as const) {
     if (buckets[side].length === 0) continue;
@@ -154,6 +256,8 @@ function buildSkeletonOverlayGroup(vrm: VRM): { group: THREE.Group; dispose: () 
     geo.setAttribute('position', new THREE.Float32BufferAttribute(buckets[side], 3));
     const mat = new THREE.LineBasicMaterial({
       color: sideColors[side],
+      transparent: true,
+      opacity: style === 'wireframe' ? 0.88 : 0.96,
       depthTest: false,
       depthWrite: false,
     });
@@ -163,22 +267,24 @@ function buildSkeletonOverlayGroup(vrm: VRM): { group: THREE.Group; dispose: () 
     disposables.push(geo, mat);
   }
 
-  const jointGeo = new THREE.SphereGeometry(0.016, 10, 10);
+  const jointGeo = new THREE.SphereGeometry(1, 8, 8);
   const normalJointMat = new THREE.MeshBasicMaterial({
-    color: 0xffffff,
+    color: style === 'wireframe' ? 0x4fd1c5 : 0xf1f5f9,
     depthTest: false,
     depthWrite: false,
   });
   const clippedJointMat = new THREE.MeshBasicMaterial({
-    color: 0xef233c,
+    color: 0xef4444,
     depthTest: false,
     depthWrite: false,
   });
   disposables.push(jointGeo, normalJointMat, clippedJointMat);
 
-  for (const [, pos] of jointPositions) {
+  for (const [bone, pos] of jointPositions) {
+    const r = FINGER_BONES.has(bone) ? 0.0055 : style === 'wireframe' ? 0.011 : 0.014;
     const sphere = new THREE.Mesh(jointGeo, pos.y < -0.002 ? clippedJointMat : normalJointMat);
     sphere.position.copy(pos);
+    sphere.scale.setScalar(r);
     sphere.renderOrder = 999;
     group.add(sphere);
   }
@@ -189,6 +295,238 @@ function buildSkeletonOverlayGroup(vrm: VRM): { group: THREE.Group; dispose: () 
       for (const item of disposables) item.dispose();
     },
   };
+}
+
+/**
+ * Persistent zero-allocation live wireframe + joint structure overlay controller
+ * so toggling the floating Wireframe button stays silky smooth at 60fps during playback.
+ */
+export class LiveWireframeController {
+  private active = false;
+  private boundVrm: VRM | null = null;
+  private savedMaterials: Array<{ mesh: THREE.Mesh; material: THREE.Material | THREE.Material[] }> = [];
+  private wireTwins: Array<{ source: THREE.Mesh; twin: THREE.Mesh }> = [];
+  private solidBaseMat: THREE.MeshBasicMaterial | null = null;
+  private wireMat: THREE.MeshBasicMaterial | null = null;
+
+  private jointGroup: THREE.Group | null = null;
+  private boneEdges: Array<[VRMHumanBoneName, VRMHumanBoneName]> = [];
+  private jointBones: VRMHumanBoneName[] = [];
+  private boneLines: THREE.LineSegments | null = null;
+  private bonePosAttr: THREE.BufferAttribute | null = null;
+  private boneLineMat: THREE.LineBasicMaterial | null = null;
+  private jointInstances: THREE.InstancedMesh | null = null;
+  private jointGeo: THREE.SphereGeometry | null = null;
+  private jointMat: THREE.MeshBasicMaterial | null = null;
+
+  public isActive(): boolean {
+    return this.active;
+  }
+
+  public sync(scene: THREE.Scene, avatarRoot: THREE.Object3D, vrm: VRM | null, enabled: boolean): void {
+    if (!enabled || !vrm) {
+      if (this.active) this.detach(scene);
+      return;
+    }
+    if (!this.active || this.boundVrm !== vrm) {
+      if (this.active) this.detach(scene);
+      this.attach(scene, avatarRoot, vrm);
+    }
+    this.updateFrame(vrm);
+  }
+
+  private attach(scene: THREE.Scene, avatarRoot: THREE.Object3D, vrm: VRM): void {
+    this.active = true;
+    this.boundVrm = vrm;
+
+    this.solidBaseMat = new THREE.MeshBasicMaterial({
+      color: 0x232830,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+      side: THREE.DoubleSide,
+    });
+    this.wireMat = new THREE.MeshBasicMaterial({
+      color: 0xd8e2ee,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.44,
+      side: THREE.DoubleSide,
+    });
+
+    const avatarMeshes: THREE.Mesh[] = [];
+    avatarRoot.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        avatarMeshes.push(obj as THREE.Mesh);
+      }
+    });
+
+    for (const mesh of avatarMeshes) {
+      this.savedMaterials.push({ mesh, material: mesh.material });
+      mesh.material = this.solidBaseMat;
+
+      let twin: THREE.Mesh;
+      if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+        const sm = mesh as THREE.SkinnedMesh;
+        const skinnedWire = new THREE.SkinnedMesh(sm.geometry, this.wireMat);
+        skinnedWire.bind(sm.skeleton, sm.bindMatrix);
+        skinnedWire.morphTargetInfluences = sm.morphTargetInfluences;
+        skinnedWire.morphTargetDictionary = sm.morphTargetDictionary;
+        twin = skinnedWire;
+      } else {
+        twin = new THREE.Mesh(mesh.geometry, this.wireMat);
+        twin.morphTargetInfluences = mesh.morphTargetInfluences;
+        twin.morphTargetDictionary = mesh.morphTargetDictionary;
+      }
+      twin.matrixAutoUpdate = false;
+      twin.matrix.copy(mesh.matrix);
+      twin.matrixWorld.copy(mesh.matrixWorld);
+      twin.frustumCulled = false;
+      twin.renderOrder = 20;
+      if (mesh.parent) {
+        mesh.parent.add(twin);
+        this.wireTwins.push({ source: mesh, twin });
+      }
+    }
+
+    // Build reusable joint structure lines + instanced joint spheres
+    const edges = getActiveSkeletonEdges(vrm);
+    this.boneEdges = edges.map(([a, b]) => [a, b]);
+    const boneSet = new Set<VRMHumanBoneName>();
+    for (const [a, b] of this.boneEdges) {
+      boneSet.add(a);
+      boneSet.add(b);
+    }
+    this.jointBones = Array.from(boneSet);
+
+    this.jointGroup = new THREE.Group();
+    this.jointGroup.name = 'LiveWireframeJoints';
+
+    if (this.boneEdges.length > 0) {
+      const arr = new Float32Array(this.boneEdges.length * 6);
+      this.bonePosAttr = new THREE.BufferAttribute(arr, 3);
+      this.bonePosAttr.setUsage(THREE.DynamicDrawUsage);
+      const lineGeo = new THREE.BufferGeometry();
+      lineGeo.setAttribute('position', this.bonePosAttr);
+      this.boneLineMat = new THREE.LineBasicMaterial({
+        color: 0x4fd1c5,
+        transparent: true,
+        opacity: 0.88,
+        depthTest: false,
+        depthWrite: false,
+      });
+      this.boneLines = new THREE.LineSegments(lineGeo, this.boneLineMat);
+      this.boneLines.frustumCulled = false;
+      this.boneLines.renderOrder = 998;
+      this.jointGroup.add(this.boneLines);
+    }
+
+    if (this.jointBones.length > 0) {
+      this.jointGeo = new THREE.SphereGeometry(1, 8, 8);
+      this.jointMat = new THREE.MeshBasicMaterial({
+        color: 0x4fd1c5,
+        depthTest: false,
+        depthWrite: false,
+      });
+      this.jointInstances = new THREE.InstancedMesh(
+        this.jointGeo,
+        this.jointMat,
+        this.jointBones.length,
+      );
+      this.jointInstances.frustumCulled = false;
+      this.jointInstances.renderOrder = 999;
+      this.jointGroup.add(this.jointInstances);
+    }
+
+    scene.add(this.jointGroup);
+  }
+
+  public updateFrame(vrm: VRM | null): void {
+    if (!this.active || !vrm) return;
+
+    for (const { source, twin } of this.wireTwins) {
+      twin.visible = source.visible;
+      twin.matrix.copy(source.matrix);
+      twin.matrixWorld.copy(source.matrixWorld);
+      twin.morphTargetInfluences = source.morphTargetInfluences;
+    }
+
+    if (this.bonePosAttr && this.boneEdges.length > 0) {
+      const arr = this.bonePosAttr.array as Float32Array;
+      for (let i = 0; i < this.boneEdges.length; i++) {
+        const [from, to] = this.boneEdges[i];
+        const okA = getBoneWorldPos(vrm, from, _pA);
+        const okB = getBoneWorldPos(vrm, to, _pB);
+        const base = i * 6;
+        if (okA && okB) {
+          arr[base] = _pA.x;
+          arr[base + 1] = _pA.y;
+          arr[base + 2] = _pA.z;
+          arr[base + 3] = _pB.x;
+          arr[base + 4] = _pB.y;
+          arr[base + 5] = _pB.z;
+        }
+      }
+      this.bonePosAttr.needsUpdate = true;
+    }
+
+    if (this.jointInstances && this.jointBones.length > 0) {
+      for (let i = 0; i < this.jointBones.length; i++) {
+        const bone = this.jointBones[i];
+        if (getBoneWorldPos(vrm, bone, _pA)) {
+          const r = FINGER_BONES.has(bone) ? 0.0055 : 0.011;
+          _dummyScale.setScalar(r);
+          _dummyMatrix.compose(_pA, _dummyQuat, _dummyScale);
+        } else {
+          _dummyScale.setScalar(0);
+          _dummyMatrix.compose(_pA, _dummyQuat, _dummyScale);
+        }
+        this.jointInstances.setMatrixAt(i, _dummyMatrix);
+      }
+      this.jointInstances.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  public detach(scene: THREE.Scene): void {
+    for (const entry of this.savedMaterials) {
+      entry.mesh.material = entry.material;
+    }
+    this.savedMaterials = [];
+
+    for (const { twin } of this.wireTwins) {
+      twin.parent?.remove(twin);
+    }
+    this.wireTwins = [];
+
+    if (this.jointGroup) {
+      scene.remove(this.jointGroup);
+      this.jointGroup = null;
+    }
+    if (this.boneLines) {
+      this.boneLines.geometry.dispose();
+      this.boneLines = null;
+    }
+    this.bonePosAttr = null;
+    this.boneLineMat?.dispose();
+    this.boneLineMat = null;
+
+    this.jointInstances?.dispose();
+    this.jointInstances = null;
+    this.jointGeo?.dispose();
+    this.jointGeo = null;
+    this.jointMat?.dispose();
+    this.jointMat = null;
+
+    this.solidBaseMat?.dispose();
+    this.solidBaseMat = null;
+    this.wireMat?.dispose();
+    this.wireMat = null;
+
+    this.boneEdges = [];
+    this.jointBones = [];
+    this.boundVrm = null;
+    this.active = false;
+  }
 }
 
 /**
@@ -277,17 +615,19 @@ export function renderSceneForPass(params: {
       }
       renderer.render(scene, camera);
     } else if (pass === 'wireframe') {
-      // Solid muted base with polygon offset + crisp light wireframe overlay on top
+      // Dark muted solid base + crisp wireframe mesh + full joint structure (shoulders, fingers, skirts)
       const solidBaseMat = new THREE.MeshBasicMaterial({
-        color: 0x2d3239,
+        color: 0x232830,
         polygonOffset: true,
         polygonOffsetFactor: 1,
         polygonOffsetUnits: 1,
         side: THREE.DoubleSide,
       });
       const wireMat = new THREE.MeshBasicMaterial({
-        color: 0xe6edf5,
+        color: 0xd8e2ee,
         wireframe: true,
+        transparent: true,
+        opacity: 0.44,
         side: THREE.DoubleSide,
       });
       tempMaterials.push(solidBaseMat, wireMat);
@@ -296,7 +636,6 @@ export function renderSceneForPass(params: {
         savedMaterials.push({ mesh, material: mesh.material });
         mesh.material = solidBaseMat;
 
-        // Add skinned/non-skinned wireframe twin bound to the same skeleton
         let wireOverlay: THREE.Mesh;
         if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) {
           const sm = mesh as THREE.SkinnedMesh;
@@ -320,6 +659,8 @@ export function renderSceneForPass(params: {
           tempObjects.push(wireOverlay);
         }
       }
+      skeletonOverlay = buildSkeletonOverlayGroup(vrm, 'wireframe');
+      scene.add(skeletonOverlay.group);
       renderer.render(scene, camera);
     } else if (pass === 'skeleton') {
       const ghostMat = new THREE.MeshBasicMaterial({
@@ -334,7 +675,7 @@ export function renderSceneForPass(params: {
         savedMaterials.push({ mesh, material: mesh.material });
         mesh.material = ghostMat;
       }
-      skeletonOverlay = buildSkeletonOverlayGroup(vrm);
+      skeletonOverlay = buildSkeletonOverlayGroup(vrm, 'skeleton');
       scene.add(skeletonOverlay.group);
       renderer.render(scene, camera);
     } else if (pass === 'clearance') {

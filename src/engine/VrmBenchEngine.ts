@@ -16,6 +16,7 @@ import {
   getHandPresetCanonicalEulers,
   getMirroredBoneName,
   hasActivePolishEdits,
+  isVrmRepairPatchNoop,
   mirrorCanonicalEulerDeg,
   normalizeRetargetConfig,
   RetargetPipelineError,
@@ -38,6 +39,7 @@ import {
   type LoadedModelInfo,
   type LookParameterSection,
   type LookState,
+  type ModelHealthReport,
   type PerformanceStats,
   type PoseKeyframe,
   type PoseKeyframeMask,
@@ -56,6 +58,7 @@ import {
   type ViewportSize,
   type VrmaExportStats,
   type VrmHumanBoneName,
+  type VrmRepairPatch,
 } from '../core';
 import {
   bindAnimationSourceToVrm,
@@ -86,7 +89,10 @@ import {
   measureRestSoleBaseline,
   type RestSoleBaseline,
 } from './poseTelemetry';
-import { renderSceneForPass } from './renderPasses';
+import { LiveWireframeController, renderSceneForPass } from './renderPasses';
+import { analyzeVrmHealth } from './vrmHealthAnalyzer';
+
+export type AxisViewDirection = '+x' | '-x' | '+y' | '-y' | '+z' | '-z';
 
 export interface EngineLifecycle {
   dispose(): void;
@@ -153,14 +159,15 @@ interface ThemeVisuals {
   envIntensity: number;
 }
 
-// Neutral mid-gray Inspect mode visuals — completely decoupled from UI Light/Dark toggle
+// Quiet dark blue-gray Inspect mode visuals — completely decoupled from UI Light/Dark toggle
 // so white garments, dark hair, and silhouettes separate cleanly with zero cast shadows.
 const INSPECT_VISUALS = {
-  background: 0x4a4f57,
-  gridMajor: 0x9aa3b0,
-  gridMinor: 0x6f7885,
-  rulerLine: 0xd0d7e2,
-  rulerAccent: 0xf8fafc,
+  background: 0x2b3038,
+  gridMajor: 0x525b6a,
+  gridMinor: 0x444c59,
+  gridCenter: 0x677284,
+  rulerLine: 0x4fd1c5,
+  rulerAccent: 0xffb547,
   hemiSky: 0xffffff,
   hemiGround: 0xdce0e6,
   hemiIntensity: 1.95,
@@ -174,8 +181,8 @@ const THEME_VISUALS: Record<ThemeMode, ThemeVisuals> = {
   light: {
     background: 0xebece9,
     fog: 0xebece9,
-    gridMajor: 0x9ba29b,
-    gridMinor: 0xbec4bc,
+    gridMajor: 0xaab0a8,
+    gridMinor: 0xc2c7c0,
     rulerLine: 0x5c636b,
     rulerAccent: 0x1c2024,
     shadowOpacity: 0.15,
@@ -188,8 +195,8 @@ const THEME_VISUALS: Record<ThemeMode, ThemeVisuals> = {
   dark: {
     background: 0x242729,
     fog: 0x242729,
-    gridMajor: 0x555c63,
-    gridMinor: 0x3a4046,
+    gridMajor: 0x4c535b,
+    gridMinor: 0x3d4349,
     rulerLine: 0x9aa3b0,
     rulerAccent: 0xf1f5f9,
     shadowOpacity: 0.28,
@@ -300,6 +307,7 @@ export class VrmBenchEngine implements EngineLifecycle {
   private readonly grid: PrecisionRulerGrid;
   private readonly originGizmo: CompactOriginGizmo;
   private readonly heightRuler: VerticalHeightRuler;
+  private readonly liveWireframe = new LiveWireframeController();
   private readonly avatarRoot: THREE.Group;
   private readonly lookAtTargetObj: THREE.Object3D;
   private readonly lookController: LookParameterController;
@@ -308,6 +316,17 @@ export class VrmBenchEngine implements EngineLifecycle {
   private currentVrm: VRM | null = null;
   private currentModelInfo: LoadedModelInfo | null = null;
   private restSoleBaseline: RestSoleBaseline | null = null;
+  private rawRestSoleBaseline: RestSoleBaseline | null = null;
+  private rawModelHealth: ModelHealthReport | null = null;
+  private repairPreviewPatch: VrmRepairPatch | null = null;
+  private avatarWorldBounds: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    minZ: number;
+    maxZ: number;
+  } | null = null;
   private currentTheme: ThemeMode;
   private inspectSettings: InspectSettings = { ...DEFAULT_INSPECT_SETTINGS };
   private dprPreset: DprPreset = 'auto';
@@ -499,7 +518,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.grid = createPrecisionRulerGrid(this.inspectSettings.gridSizeM);
     this.scene.add(this.grid.group);
 
-    this.originGizmo = createCompactOriginGizmo(0.22);
+    this.originGizmo = createCompactOriginGizmo(this.inspectSettings.gridSizeM * 0.5);
     this.scene.add(this.originGizmo.group);
 
     this.heightRuler = createVerticalHeightRuler();
@@ -563,7 +582,8 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.controls.zoomToCursor = true;
     this.controls.minDistance = 0.25;
     this.controls.maxDistance = 16;
-    this.controls.maxPolarAngle = Math.PI * 0.95;
+    this.controls.minPolarAngle = 0.015;
+    this.controls.maxPolarAngle = Math.PI - 0.015;
     this.controls.rotateSpeed = 0.85;
     this.controls.zoomSpeed = 1.0;
     this.controls.panSpeed = 0.85;
@@ -761,7 +781,11 @@ export class VrmBenchEngine implements EngineLifecycle {
       this.grid.setAppearance({
         majorColor: INSPECT_VISUALS.gridMajor,
         minorColor: INSPECT_VISUALS.gridMinor,
-        opacity: 0.94,
+        centerColor: INSPECT_VISUALS.gridCenter,
+        showAxisColors: true,
+        axisXColor: 0xc25454,
+        axisZColor: 0x4b82cf,
+        opacity: 0.95,
         gridSizeM: this.inspectSettings.gridSizeM,
       });
     } else {
@@ -779,15 +803,24 @@ export class VrmBenchEngine implements EngineLifecycle {
       this.grid.setAppearance({
         majorColor: visuals.gridMajor,
         minorColor: visuals.gridMinor,
-        opacity: this.currentTheme === 'dark' ? 0.85 : 0.82,
+        showAxisColors: false,
+        opacity: this.currentTheme === 'dark' ? 0.92 : 0.88,
         gridSizeM: this.inspectSettings.gridSizeM,
       });
     }
 
+    this.originGizmo.setExtent(this.inspectSettings.gridSizeM * 0.5);
     this.grid.setVisible(this.inspectSettings.showGrid);
-    this.originGizmo.setVisible(this.inspectSettings.showGrid || isInspect);
+    // Floor/vertical 3D axis lines are replaced by Blender-style top-right gizmo + Inspect-only floor X/Z grid center lines
+    this.originGizmo.setVisible(false);
     this.heightRuler.setVisible(
       isInspect && this.inspectSettings.showHeightRuler && Boolean(this.currentVrm),
+    );
+    this.liveWireframe.sync(
+      this.scene,
+      this.avatarRoot,
+      this.currentVrm,
+      isInspect && Boolean(this.inspectSettings.wireframe),
     );
   }
 
@@ -854,22 +887,39 @@ export class VrmBenchEngine implements EngineLifecycle {
   private updateHeightRulerFromPose(pose: PoseTelemetry | null): void {
     if (!this.currentVrm || !this.currentModelInfo) {
       this.heightRuler.setVisible(false);
+      this.originGizmo.setYLabelHeight(0.5);
+      this.avatarWorldBounds = null;
       return;
     }
     const isInspect = this.inspectSettings.canvasMode === 'inspect';
     const visible = isInspect && this.inspectSettings.showHeightRuler;
     this.heightRuler.setVisible(visible);
-    if (!visible) return;
 
     this.avatarRoot.updateMatrixWorld(true);
     _box.setFromObject(this.avatarRoot);
+    if (!_box.isEmpty() && Number.isFinite(_box.min.x) && Number.isFinite(_box.max.x)) {
+      this.avatarWorldBounds = {
+        minX: _box.min.x,
+        maxX: _box.max.x,
+        minY: _box.min.y,
+        maxY: _box.max.y,
+        minZ: _box.min.z,
+        maxZ: _box.max.z,
+      };
+    } else {
+      this.avatarWorldBounds = null;
+    }
+    const topY =
+      Number.isFinite(_box.max.y) && _box.max.y > 0.1
+        ? _box.max.y
+        : this.currentModelInfo.height;
+    this.originGizmo.setYLabelHeight(topY + 0.12);
+    if (!visible) return;
+
     const anchorX = Number.isFinite(_box.max.x)
-      ? Math.max(_box.max.x + 0.24, this.avatarRoot.position.x + 0.52)
-      : 0.6;
+      ? Math.max(_box.max.x + 0.24, this.avatarRoot.position.x + 0.54)
+      : 0.62;
     const anchorZ = this.avatarRoot.position.z;
-    const topY = Number.isFinite(_box.max.y) && _box.max.y > 0.1
-      ? _box.max.y
-      : this.currentModelInfo.height;
 
     const visuals = isInspect ? INSPECT_VISUALS : THEME_VISUALS[this.currentTheme];
     this.heightRuler.update({
@@ -912,11 +962,10 @@ export class VrmBenchEngine implements EngineLifecycle {
     ctx.clearRect(0, 0, pxW, pxH);
 
     const isInspect = this.inspectSettings.canvasMode === 'inspect';
-    const showOrigin = this.originGizmo.group.visible;
     const showRuler = isInspect && this.inspectSettings.showHeightRuler && Boolean(this.currentVrm);
     const showMarkers = isInspect && this.inspectSettings.showBoneMarkers && Boolean(pose);
     const showMeas = isInspect && this.inspectSettings.showMeasurements && Boolean(pose);
-    if (!showOrigin && !showRuler && !showMarkers && !showMeas) return;
+    if (!showRuler && !showMarkers && !showMeas) return;
 
     const dpr = this.currentDpr;
     ctx.save();
@@ -932,10 +981,11 @@ export class VrmBenchEngine implements EngineLifecycle {
       camera: this.activeCamera,
       target: this.controls.target,
       pose,
+      avatarBounds: this.avatarWorldBounds,
       heightRuler: showRuler ? this.heightRuler.getState() : null,
-      originTips: showOrigin ? this.originGizmo.getTipWorldPositions() : null,
+      originTips: null,
       unit: this.inspectSettings.unit,
-      showOriginLabels: showOrigin,
+      showOriginLabels: false,
       showHeightRulerLabels: showRuler,
       showBoneMarkers: showMarkers,
       showMeasurements: showMeas,
@@ -944,7 +994,7 @@ export class VrmBenchEngine implements EngineLifecycle {
       hudMeta: {
         preset: this.cameraPreset,
         projection: this.cameraProjection,
-        pass: 'beauty',
+        pass: this.inspectSettings.wireframe ? 'wireframe' : 'beauty',
         modelName: this.currentModelInfo?.title ?? null,
         frame: this.frameCount,
         timeSec: this.activeClipId ? this.getCurrentClipTime() : this.simTimeSec,
@@ -955,14 +1005,21 @@ export class VrmBenchEngine implements EngineLifecycle {
   }
 
   private renderLiveFrame(): void {
+    const isInspect = this.inspectSettings.canvasMode === 'inspect';
     const needPose =
       Boolean(this.currentVrm) &&
-      this.inspectSettings.canvasMode === 'inspect' &&
+      isInspect &&
       (this.inspectSettings.showBoneMarkers ||
         this.inspectSettings.showHeightRuler ||
         this.inspectSettings.showMeasurements);
     const pose = needPose ? this.sampleLivePoseFast() : null;
     this.updateHeightRulerFromPose(pose);
+    this.liveWireframe.sync(
+      this.scene,
+      this.avatarRoot,
+      this.currentVrm,
+      isInspect && Boolean(this.inspectSettings.wireframe),
+    );
     this.renderer.render(this.scene, this.activeCamera);
     this.renderLiveOverlay(pose);
   }
@@ -1164,7 +1221,11 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.avatarRoot.scale.set(1, 1, 1);
     this.avatarRoot.add(vrm.scene);
     this.avatarRoot.updateMatrixWorld(true);
+    vrm.update(0);
+    this.avatarRoot.updateMatrixWorld(true);
     this.restSoleBaseline = measureRestSoleBaseline(vrm, this.avatarRoot);
+    this.rawRestSoleBaseline = this.restSoleBaseline;
+    this.repairPreviewPatch = null;
     vrm.springBoneManager?.reset();
     this.frameCount = 0;
     this.simTimeSec = 0;
@@ -1209,11 +1270,23 @@ export class VrmBenchEngine implements EngineLifecycle {
       height,
       meta: vrmMeta,
     };
+
+    // Run ground-truth rest-pose health scan on the raw unmodified VRM file
+    const health = analyzeVrmHealth(vrm, this.avatarRoot, info);
+    this.rawModelHealth = health;
+    info.health = health;
+
     this.currentModelInfo = info;
 
     // Discover dynamic parameters (expressions, spring bones, look-at, materials) for the open model
     this.lookController.attachVrm(vrm, this.avatarRoot);
     this.emitLookState();
+
+    // Auto-render a clean rest-pose portrait thumbnail directly from the engine (ignoring embedded VRM thumbnail)
+    const thumbnailDataUrl = this.capturePortraitThumbnail(160);
+    if (thumbnailDataUrl) {
+      info.thumbnailDataUrl = thumbnailDataUrl;
+    }
 
     // Re-attach gizmo if currently in a transform mode
     this.syncGizmoAttachment();
@@ -1229,6 +1302,235 @@ export class VrmBenchEngine implements EngineLifecycle {
     return info;
   }
 
+  public getModelHealthReport(): ModelHealthReport | null {
+    return this.rawModelHealth;
+  }
+
+  public getRepairPreviewPatch(): VrmRepairPatch | null {
+    return this.repairPreviewPatch ? { ...this.repairPreviewPatch } : null;
+  }
+
+  /**
+   * Explicitly stage or clear an unsaved VRM repair preview in the viewport.
+   * Never invoked automatically on load; closing the repair panel or switching
+   * to "Original" clears the preview back to the raw authored file geometry.
+   */
+  public setRepairPreview(patch: VrmRepairPatch | null): boolean {
+    if (!this.currentVrm) {
+      this.repairPreviewPatch = null;
+      return false;
+    }
+
+    if (!patch || isVrmRepairPatchNoop(patch)) {
+      this.currentVrm.scene.position.set(0, 0, 0);
+      this.currentVrm.scene.scale.set(1, 1, 1);
+      this.repairPreviewPatch = null;
+      this.restSoleBaseline = this.rawRestSoleBaseline;
+      this.avatarRoot.updateMatrixWorld(true);
+      this.currentVrm.update(0);
+      this.renderLiveFrame();
+      return false;
+    }
+
+    const offsetX = Number.isFinite(patch.offsetX) ? THREE.MathUtils.clamp(patch.offsetX, -10, 10) : 0;
+    const offsetY = Number.isFinite(patch.offsetY) ? THREE.MathUtils.clamp(patch.offsetY, -10, 10) : 0;
+    const offsetZ = Number.isFinite(patch.offsetZ) ? THREE.MathUtils.clamp(patch.offsetZ, -10, 10) : 0;
+    const scale =
+      Number.isFinite(patch.scale) && patch.scale > 0
+        ? THREE.MathUtils.clamp(patch.scale, 0.005, 200)
+        : 1;
+
+    this.repairPreviewPatch = { offsetX, offsetY, offsetZ, scale };
+    this.currentVrm.scene.position.set(offsetX, offsetY, offsetZ);
+    this.currentVrm.scene.scale.setScalar(scale);
+
+    if (this.rawRestSoleBaseline) {
+      this.restSoleBaseline = {
+        leftFootOffsetY:
+          this.rawRestSoleBaseline.leftFootOffsetY !== null
+            ? this.rawRestSoleBaseline.leftFootOffsetY * scale
+            : null,
+        rightFootOffsetY:
+          this.rawRestSoleBaseline.rightFootOffsetY !== null
+            ? this.rawRestSoleBaseline.rightFootOffsetY * scale
+            : null,
+        leftToesOffsetY:
+          this.rawRestSoleBaseline.leftToesOffsetY !== null
+            ? this.rawRestSoleBaseline.leftToesOffsetY * scale
+            : null,
+        rightToesOffsetY:
+          this.rawRestSoleBaseline.rightToesOffsetY !== null
+            ? this.rawRestSoleBaseline.rightToesOffsetY * scale
+            : null,
+      };
+    }
+
+    this.avatarRoot.updateMatrixWorld(true);
+    this.currentVrm.update(0);
+    this.renderLiveFrame();
+    return true;
+  }
+
+  /**
+   * Focus the orthographic camera tightly on the avatar's shoes and Y = 0 floor line
+   * so millimeter-level floor contact and origin alignment can be inspected cleanly.
+   */
+  public focusFeetOrtho(view: 'side' | 'front' = 'side', instant = false): CameraState {
+    if (this.cameraProjection !== 'orthographic') {
+      this.setCameraProjection('orthographic', false);
+    }
+    this.cameraPreset = 'custom';
+
+    let cx = this.avatarRoot.position.x;
+    let cz = this.avatarRoot.position.z;
+    let halfHeight = 0.28;
+    let targetY = 0.12;
+
+    if (this.currentVrm) {
+      this.avatarRoot.updateMatrixWorld(true);
+      const hipsNode = this.currentVrm.humanoid?.getNormalizedBoneNode('hips');
+      if (hipsNode) {
+        hipsNode.getWorldPosition(_headPos);
+        cx = _headPos.x;
+        cz = _headPos.z;
+      }
+      _box.setFromObject(this.avatarRoot);
+      if (!_box.isEmpty() && Number.isFinite(_box.min.y)) {
+        const lowestY = Math.min(0, _box.min.y);
+        const span = Math.max(0.45, Math.abs(lowestY) * 2.4 + 0.32);
+        halfHeight = THREE.MathUtils.clamp(span * 0.55, 0.24, 1.4);
+        targetY = lowestY + halfHeight * 0.62;
+      }
+    }
+
+    const dist = Math.max(2.6, halfHeight * 6);
+    _goalTarget.set(cx, targetY, cz);
+    if (view === 'side') {
+      _goalPos.set(cx + dist, targetY, cz);
+    } else {
+      _goalPos.set(cx, targetY, cz + dist);
+    }
+    this.goalOrthoHalfHeight = halfHeight;
+    this.orthoCamera.zoom = 1;
+    this.callbacks.onCameraMetaChange?.(this.cameraPreset, this.cameraProjection);
+    this.startCameraTransition(instant);
+    return this.getCameraState();
+  }
+
+  /**
+   * Captures a clean, rest-pose square portrait thumbnail directly from the live 3D avatar
+   * (always ignoring embedded VRM thumbnails). Restores all renderer & scene state synchronously.
+   */
+  private capturePortraitThumbnail(outputSize = 160): string | undefined {
+    if (!this.currentVrm || this.disposed) return undefined;
+    const renderSize = Math.max(128, Math.min(256, outputSize));
+
+    const prevGridVis = this.grid.group.visible;
+    const prevOriginVis = this.originGizmo.group.visible;
+    const prevRulerVis = this.heightRuler.group.visible;
+    const prevShadowVis = this.shadowPlane.visible;
+    const prevTransformVis = this.transformHelper.visible;
+    const prevBg = this.scene.background;
+    const prevFog = this.scene.fog;
+    const wasLiveWireframe = this.liveWireframe.isActive();
+    const prevDpr = this.renderer.getPixelRatio();
+    const prevWidth = Math.max(this.container.clientWidth, 1);
+    const prevHeight = Math.max(this.container.clientHeight, 1);
+
+    try {
+      this.grid.setVisible(false);
+      this.originGizmo.setVisible(false);
+      this.heightRuler.setVisible(false);
+      this.shadowPlane.visible = false;
+      this.transformHelper.visible = false;
+      if (wasLiveWireframe) {
+        this.liveWireframe.detach(this.scene);
+      }
+
+      this.scene.background = new THREE.Color(0x323842);
+      this.scene.fog = null;
+
+      this.avatarRoot.updateMatrixWorld(true);
+      _box.setFromObject(this.avatarRoot);
+      _box.getCenter(_center);
+      _box.getSize(_size);
+      const bodyHeight = Number.isFinite(_size.y) && _size.y > 0.05 ? _size.y : 1.6;
+
+      // Aim cleanly at the head / eyes so the portrait shows the face, eyes, and hair crown
+      const target = new THREE.Vector3(_center.x, _box.max.y - bodyHeight * 0.13, _center.z);
+      const headNode =
+        this.currentVrm.humanoid?.getNormalizedBoneNode('head') ??
+        this.currentVrm.humanoid?.getRawBoneNode('head');
+      if (headNode) {
+        headNode.getWorldPosition(target);
+        const leftEye =
+          this.currentVrm.humanoid?.getNormalizedBoneNode('leftEye') ??
+          this.currentVrm.humanoid?.getRawBoneNode('leftEye');
+        const rightEye =
+          this.currentVrm.humanoid?.getNormalizedBoneNode('rightEye') ??
+          this.currentVrm.humanoid?.getRawBoneNode('rightEye');
+        if (leftEye && rightEye) {
+          const pL = new THREE.Vector3();
+          const pR = new THREE.Vector3();
+          leftEye.getWorldPosition(pL);
+          rightEye.getWorldPosition(pR);
+          const eyeMid = pL.add(pR).multiplyScalar(0.5);
+          // Blend slightly below eye midpoint so chin + upper shoulders + hair crown balance nicely
+          target.set(eyeMid.x, eyeMid.y - bodyHeight * 0.012, eyeMid.z);
+        } else {
+          target.y += bodyHeight * 0.045;
+        }
+      }
+
+      const fovDeg = 28;
+      const halfSpan = Math.max(bodyHeight * 0.145, 0.06);
+      const dist = halfSpan / Math.tan(THREE.MathUtils.degToRad(fovDeg * 0.5));
+      const thumbCamera = new THREE.PerspectiveCamera(
+        fovDeg,
+        1,
+        Math.max(0.005, dist * 0.05),
+        Math.max(20, dist * 16),
+      );
+      thumbCamera.position.set(target.x, target.y + bodyHeight * 0.01, target.z + dist);
+      thumbCamera.lookAt(target);
+      thumbCamera.updateProjectionMatrix();
+      thumbCamera.updateMatrixWorld(true);
+
+      this.renderer.setPixelRatio(1);
+      this.renderer.setSize(renderSize, renderSize, false);
+      this.renderer.render(this.scene, thumbCamera);
+
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = outputSize;
+      outCanvas.height = outputSize;
+      const ctx = outCanvas.getContext('2d');
+      if (!ctx) return undefined;
+      ctx.drawImage(this.renderer.domElement, 0, 0, outputSize, outputSize);
+
+      const webp = outCanvas.toDataURL('image/webp', 0.86);
+      if (webp && webp.startsWith('data:image/')) {
+        return webp;
+      }
+      const png = outCanvas.toDataURL('image/png');
+      return png && png.startsWith('data:image/') ? png : undefined;
+    } catch {
+      return undefined;
+    } finally {
+      this.scene.background = prevBg;
+      this.scene.fog = prevFog;
+      this.grid.setVisible(prevGridVis);
+      this.originGizmo.setVisible(prevOriginVis);
+      this.heightRuler.setVisible(prevRulerVis);
+      this.shadowPlane.visible = prevShadowVis;
+      this.transformHelper.visible = prevTransformVis;
+      this.renderer.setPixelRatio(prevDpr);
+      this.renderer.setSize(prevWidth, prevHeight, false);
+      if (wasLiveWireframe) {
+        this.liveWireframe.sync(this.scene, this.avatarRoot, this.currentVrm, true);
+      }
+    }
+  }
+
   public renameActiveModel(id: string, name: string): void {
     if (this.currentModelInfo && this.currentModelInfo.id === id) {
       this.currentModelInfo = { ...this.currentModelInfo, title: name };
@@ -1240,6 +1542,7 @@ export class VrmBenchEngine implements EngineLifecycle {
    * Never removes loaded animations from the library.
    */
   private disposeActiveVrmOnly(): void {
+    this.liveWireframe.detach(this.scene);
     this.transformControls.detach();
     this.transformHelper.visible = false;
 
@@ -1267,6 +1570,9 @@ export class VrmBenchEngine implements EngineLifecycle {
     }
     this.lookController.attachVrm(null, null);
     this.restSoleBaseline = null;
+    this.rawRestSoleBaseline = null;
+    this.rawModelHealth = null;
+    this.repairPreviewPatch = null;
     this.mixer = null;
     this.currentModelInfo = null;
     this.frameCount = 0;
@@ -3534,6 +3840,116 @@ export class VrmBenchEngine implements EngineLifecycle {
     return this.getCameraState();
   }
 
+  public getCameraQuaternion(out = new THREE.Quaternion()): THREE.Quaternion {
+    return out.copy(this.activeCamera.quaternion);
+  }
+
+  public setCameraAxisView(axis: AxisViewDirection, instant = false): CameraState {
+    const axisVectors: Record<AxisViewDirection, [number, number, number]> = {
+      '+x': [1, 0, 0],
+      '-x': [-1, 0, 0],
+      '+y': [0, 1, 0],
+      '-y': [0, -1, 0],
+      '+z': [0, 0, 1],
+      '-z': [0, 0, -1],
+    };
+    const oppositeAxis: Record<AxisViewDirection, AxisViewDirection> = {
+      '+x': '-x',
+      '-x': '+x',
+      '+y': '-y',
+      '-y': '+y',
+      '+z': '-z',
+      '-z': '+z',
+    };
+
+    // Blender behavior: clicking the axis we are already looking down flips to the opposite side
+    const [reqX, reqY, reqZ] = axisVectors[axis];
+    _offset.copy(this.activeCamera.position).sub(this.controls.target);
+    let resolvedAxis: AxisViewDirection = axis;
+    if (_offset.lengthSq() > 1e-6) {
+      _offset.normalize();
+      const dot = _offset.x * reqX + _offset.y * reqY + _offset.z * reqZ;
+      if (dot > 0.992) {
+        resolvedAxis = oppositeAxis[axis];
+      }
+    }
+
+    // Switch to true Orthographic view for axial alignment, matching Blender's gizmo
+    if (this.cameraProjection !== 'orthographic') {
+      this.setCameraProjection('orthographic', false);
+    }
+
+    this.cameraPreset =
+      resolvedAxis === '+z'
+        ? 'front'
+        : resolvedAxis === '+x'
+          ? 'side'
+          : resolvedAxis === '+y'
+            ? 'top'
+            : 'custom';
+
+    const [dx, dy, dz] = axisVectors[resolvedAxis];
+
+    if (!this.currentVrm) {
+      const dist = 3.1;
+      _goalTarget.set(0, 0.88, 0);
+      if (dy !== 0) {
+        _goalPos.set(0, 0.88 + dy * dist, 0.015);
+      } else {
+        _goalPos.set(dx * dist, 0.88, dz * dist);
+      }
+      this.goalOrthoHalfHeight = 1.02;
+      this.orthoCamera.zoom = 1;
+      this.callbacks.onCameraMetaChange?.(this.cameraPreset, this.cameraProjection);
+      this.startCameraTransition(instant);
+      return this.getCameraState();
+    }
+
+    this.avatarRoot.updateMatrixWorld(true);
+    _box.setFromObject(this.avatarRoot);
+    if (_box.isEmpty()) {
+      _center.set(0, 0.85, 0);
+      _size.set(0.6, 1.6, 0.5);
+    } else {
+      _box.getCenter(_center);
+      _box.getSize(_size);
+    }
+
+    const hipsNode = this.currentVrm.humanoid?.getNormalizedBoneNode('hips');
+    if (hipsNode) {
+      hipsNode.getWorldPosition(_headPos);
+      _center.x = _headPos.x;
+      _center.z = _headPos.z;
+    }
+
+    const bodyHeight = Math.max(_size.y, 0.6);
+    const bodyWidth = Math.min(Math.max(_size.x * 0.78, 0.55), bodyHeight * 0.95);
+    const bodyDepth = Math.min(Math.max(_size.z * 0.85, 0.5), bodyHeight * 0.85);
+    const framedTargetY = _box.min.y + bodyHeight * 0.55;
+
+    if (dy !== 0) {
+      // +Y (Top) or -Y (Bottom) orthographic view
+      const span = Math.max(bodyWidth, bodyDepth, 0.85);
+      const dist = Math.max(this.computeFramingDistance(span, span, 1.32, 1.32), bodyHeight + 1.8);
+      const midY = _box.min.y + bodyHeight * 0.5;
+      _goalTarget.set(_center.x, midY, _center.z);
+      _goalPos.set(_center.x, midY + dy * dist, _center.z + 0.015);
+      this.goalOrthoHalfHeight = this.computeOrthoHalfHeight(span, span, 1.32, 1.32);
+    } else {
+      // ±X (Right/Left) or ±Z (Front/Back) orthographic view
+      const horizontalSpan = dx !== 0 ? bodyDepth : bodyWidth;
+      const dist = this.computeFramingDistance(bodyHeight, horizontalSpan, 1.25, 1.18);
+      _goalTarget.set(_center.x, framedTargetY, _center.z);
+      _goalPos.set(_center.x + dx * dist, framedTargetY, _center.z + dz * dist);
+      this.goalOrthoHalfHeight = this.computeOrthoHalfHeight(bodyHeight, horizontalSpan, 1.25, 1.18);
+    }
+
+    this.orthoCamera.zoom = 1;
+    this.callbacks.onCameraMetaChange?.(this.cameraPreset, this.cameraProjection);
+    this.startCameraTransition(instant);
+    return this.getCameraState();
+  }
+
   public orbitCamera(deltaAzimuthDeg: number, deltaPolarDeg: number): CameraState {
     this.transitionActive = false;
     this.cameraPreset = 'custom';
@@ -3545,8 +3961,8 @@ export class VrmBenchEngine implements EngineLifecycle {
     _spherical.theta += THREE.MathUtils.degToRad(deltaAzimuthDeg);
     _spherical.phi = THREE.MathUtils.clamp(
       _spherical.phi + THREE.MathUtils.degToRad(deltaPolarDeg),
-      0.03,
-      Math.PI * 0.96,
+      0.015,
+      Math.PI - 0.015,
     );
     _offset.setFromSpherical(_spherical);
     this.activeCamera.position.copy(this.controls.target).add(_offset);
@@ -3697,11 +4113,14 @@ export class VrmBenchEngine implements EngineLifecycle {
     const format = options?.format ?? 'jpeg';
     const quality = THREE.MathUtils.clamp(options?.quality ?? 0.85, 0.1, 1);
     const includeReference = options?.includeReference !== false;
+    const isInspect = this.inspectSettings.canvasMode === 'inspect';
     const pass: ScreenshotPass = options?.pass ?? 'beauty';
-    const showHud = options?.includeHud ?? this.inspectSettings.showHud;
-    const showMarkers = options?.includeMarkers ?? this.inspectSettings.showBoneMarkers;
-    const showMeasurements = options?.includeMeasurements ?? this.inspectSettings.showMeasurements;
-    const showHeightRuler = options?.includeHeightRuler ?? this.inspectSettings.showHeightRuler;
+    const showHud = options?.includeHud ?? (isInspect && this.inspectSettings.showHud);
+    const showMarkers = options?.includeMarkers ?? (isInspect && this.inspectSettings.showBoneMarkers);
+    const showMeasurements =
+      options?.includeMeasurements ?? (isInspect && this.inspectSettings.showMeasurements);
+    const showHeightRuler =
+      options?.includeHeightRuler ?? (isInspect && this.inspectSettings.showHeightRuler);
     const mimeType: ScreenshotResult['mimeType'] =
       format === 'png' ? 'image/png' : format === 'webp' ? 'image/webp' : 'image/jpeg';
 
@@ -3719,9 +4138,25 @@ export class VrmBenchEngine implements EngineLifecycle {
     // Sample pose and ensure 3D height ruler matches screenshot toggle before WebGL draw
     const pose = this.sampleLivePoseFast();
     const prevRulerVis = this.heightRuler.group.visible;
-    if (showHeightRuler && this.currentVrm) {
+    if (this.currentVrm) {
       this.avatarRoot.updateMatrixWorld(true);
       _box.setFromObject(this.avatarRoot);
+      if (!_box.isEmpty() && Number.isFinite(_box.min.x) && Number.isFinite(_box.max.x)) {
+        this.avatarWorldBounds = {
+          minX: _box.min.x,
+          maxX: _box.max.x,
+          minY: _box.min.y,
+          maxY: _box.max.y,
+          minZ: _box.min.z,
+          maxZ: _box.max.z,
+        };
+      } else {
+        this.avatarWorldBounds = null;
+      }
+    } else {
+      this.avatarWorldBounds = null;
+    }
+    if (showHeightRuler && this.currentVrm) {
       const anchorX = Number.isFinite(_box.max.x)
         ? Math.max(_box.max.x + 0.24, this.avatarRoot.position.x + 0.52)
         : 0.6;
@@ -3745,6 +4180,12 @@ export class VrmBenchEngine implements EngineLifecycle {
       this.heightRuler.setVisible(true);
     } else {
       this.heightRuler.setVisible(false);
+    }
+
+    // Detach live wireframe overlay before pass render so every pass sees authentic avatar materials
+    const wasLiveWireframe = this.liveWireframe.isActive();
+    if (wasLiveWireframe) {
+      this.liveWireframe.detach(this.scene);
     }
 
     // Synchronous multi-pass render right before reading the WebGL drawing buffer
@@ -3774,7 +4215,6 @@ export class VrmBenchEngine implements EngineLifecycle {
     })();
 
     const activeRec = this.activeClipId ? this.clips.get(this.activeClipId) ?? null : null;
-    const showOrigin = this.originGizmo.group.visible;
 
     const paintScreenshotOverlay = (
       ctx: CanvasRenderingContext2D,
@@ -3789,10 +4229,11 @@ export class VrmBenchEngine implements EngineLifecycle {
         camera: this.activeCamera,
         target: this.controls.target,
         pose,
+        avatarBounds: this.avatarWorldBounds,
         heightRuler: showHeightRuler && this.currentVrm ? this.heightRuler.getState() : null,
-        originTips: showOrigin ? this.originGizmo.getTipWorldPositions() : null,
+        originTips: null,
         unit: this.inspectSettings.unit,
-        showOriginLabels: showOrigin,
+        showOriginLabels: false,
         showHeightRulerLabels: showHeightRuler && Boolean(this.currentVrm),
         showBoneMarkers: showMarkers && Boolean(pose),
         showMeasurements: showMeasurements && Boolean(pose),
@@ -3834,13 +4275,13 @@ export class VrmBenchEngine implements EngineLifecycle {
         } = refSource.state;
         const bgColor =
           this.inspectSettings.canvasMode === 'inspect'
-            ? '#4a4f57'
+            ? '#2b3038'
             : this.currentTheme === 'dark'
               ? '#242729'
               : '#ebece9';
         const borderColor =
           this.inspectSettings.canvasMode === 'inspect'
-            ? '#6c7480'
+            ? '#4a525e'
             : this.currentTheme === 'dark'
               ? '#3d4246'
               : '#c8ccc8';
@@ -4019,9 +4460,9 @@ export class VrmBenchEngine implements EngineLifecycle {
       }
     }
 
-    // Restore live ruler visibility and re-render standard beauty live frame if we captured a diagnostic pass
+    // Restore live ruler visibility and re-render live frame (including live wireframe if enabled)
     this.heightRuler.setVisible(prevRulerVis);
-    if (pass !== 'beauty' || prevRulerVis !== showHeightRuler) {
+    if (wasLiveWireframe || pass !== 'beauty' || prevRulerVis !== showHeightRuler) {
       this.renderLiveFrame();
     }
 
@@ -4047,26 +4488,86 @@ export class VrmBenchEngine implements EngineLifecycle {
     return visW / visH;
   }
 
-  private computeFramingDistance(height: number, width: number, padding = 1.28): number {
+  private computeFramingDistance(
+    height: number,
+    width: number,
+    heightPadding = 1.25,
+    widthPadding = 1.18,
+  ): number {
     const aspect = this.getEffectiveVisibleAspect();
     const vFov = THREE.MathUtils.degToRad(this.camera.fov);
     const hFov = 2 * Math.atan(Math.tan(vFov / 2) * aspect);
-    const distV = (height * padding) / (2 * Math.tan(vFov / 2));
-    const distH = (width * padding) / (2 * Math.tan(Math.max(hFov, 0.2) / 2));
+    const distV = (height * heightPadding) / (2 * Math.tan(vFov / 2));
+    const distH = (width * widthPadding) / (2 * Math.tan(Math.max(hFov, 0.2) / 2));
     return Math.max(distV, distH, 0.65);
   }
 
-  private computeOrthoHalfHeight(height: number, width: number, padding = 1.22): number {
+  private computeOrthoHalfHeight(
+    height: number,
+    width: number,
+    heightPadding = 1.25,
+    widthPadding = 1.18,
+  ): number {
     const aspect = this.getEffectiveVisibleAspect();
-    const halfV = (height * padding) * 0.5;
-    const halfH = ((width * padding) * 0.5) / Math.max(aspect, 0.25);
+    const halfV = height * heightPadding * 0.5;
+    const halfH = (width * widthPadding * 0.5) / Math.max(aspect, 0.25);
     return Math.max(halfV, halfH, 0.2);
   }
 
-  public frameAvatar(instant = false): CameraState {
-    const preset: CameraPreset =
-      this.cameraPreset === 'custom' ? 'perspective' : this.cameraPreset;
-    return this.setCameraPreset(preset, instant, this.cameraProjection);
+  public frameAvatar(instant = false, keepAngle = true): CameraState {
+    if (!keepAngle || !this.currentVrm) {
+      const preset: CameraPreset =
+        this.cameraPreset === 'custom' ? 'perspective' : this.cameraPreset;
+      return this.setCameraPreset(preset, instant, this.cameraProjection);
+    }
+
+    // Keep current orbit angle & projection while recentering and rezooming to ~80% height, feet near bottom
+    this.avatarRoot.updateMatrixWorld(true);
+    _box.setFromObject(this.avatarRoot);
+    if (_box.isEmpty()) {
+      _center.set(0, 0.85, 0);
+      _size.set(0.6, 1.6, 0.5);
+    } else {
+      _box.getCenter(_center);
+      _box.getSize(_size);
+    }
+
+    const hipsNode = this.currentVrm.humanoid?.getNormalizedBoneNode('hips');
+    if (hipsNode) {
+      hipsNode.getWorldPosition(_headPos);
+      _center.x = _headPos.x;
+      _center.z = _headPos.z;
+    }
+
+    const bodyHeight = Math.max(_size.y, 0.6);
+    const bodyWidth = Math.min(Math.max(_size.x * 0.78, 0.55), bodyHeight * 0.95);
+    const bodyDepth = Math.min(Math.max(_size.z * 0.85, 0.5), bodyHeight * 0.85);
+
+    // Target slightly above geometric midpoint so feet sit cleanly near the bottom of the viewport
+    const targetY = _box.min.y + bodyHeight * 0.55;
+    _goalTarget.set(_center.x, targetY, _center.z);
+
+    _offset.copy(this.activeCamera.position).sub(this.controls.target);
+    if (_offset.lengthSq() < 1e-6) {
+      const azim = THREE.MathUtils.degToRad(16);
+      _offset.set(Math.sin(azim), 0.1, Math.cos(azim));
+    }
+    _offset.normalize();
+
+    const horizSpan = Math.abs(_offset.z) * bodyWidth + Math.abs(_offset.x) * bodyDepth;
+    const dist = this.computeFramingDistance(bodyHeight, Math.max(horizSpan, 0.55), 1.25, 1.18);
+    _goalPos.copy(_goalTarget).addScaledVector(_offset, dist);
+    this.goalOrthoHalfHeight = this.computeOrthoHalfHeight(
+      bodyHeight,
+      Math.max(horizSpan, 0.55),
+      1.25,
+      1.18,
+    );
+
+    this.orthoCamera.zoom = 1;
+    this.callbacks.onCameraMetaChange?.(this.cameraPreset, this.cameraProjection);
+    this.startCameraTransition(instant);
+    return this.getCameraState();
   }
 
   public setCameraPreset(
@@ -4088,25 +4589,25 @@ export class VrmBenchEngine implements EngineLifecycle {
 
     if (!this.currentVrm) {
       if (preset === 'front') {
-        _goalTarget.set(0, 0.85, 0);
-        _goalPos.set(0, 0.85, 3.6);
-        this.goalOrthoHalfHeight = 1.15;
+        _goalTarget.set(0, 0.88, 0);
+        _goalPos.set(0, 0.88, 3.1);
+        this.goalOrthoHalfHeight = 1.02;
       } else if (preset === 'side') {
-        _goalTarget.set(0, 0.85, 0);
-        _goalPos.set(3.6, 0.85, 0);
-        this.goalOrthoHalfHeight = 1.15;
+        _goalTarget.set(0, 0.88, 0);
+        _goalPos.set(3.1, 0.88, 0);
+        this.goalOrthoHalfHeight = 1.02;
       } else if (preset === 'top') {
-        _goalTarget.set(0, 0.85, 0);
-        _goalPos.set(0, 4.4, 0.01);
-        this.goalOrthoHalfHeight = 1.15;
+        _goalTarget.set(0, 0.88, 0);
+        _goalPos.set(0, 4.1, 0.01);
+        this.goalOrthoHalfHeight = 1.05;
       } else if (preset === 'face') {
         _goalTarget.set(0, 1.45, 0);
         _goalPos.set(0, 1.5, 1.15);
         this.goalOrthoHalfHeight = 0.35;
       } else {
-        _goalTarget.set(0, 0.85, 0);
-        _goalPos.set(0.85, 1.55, 3.25);
-        this.goalOrthoHalfHeight = 1.15;
+        _goalTarget.set(0, 0.88, 0);
+        _goalPos.set(0.75, 1.35, 2.85);
+        this.goalOrthoHalfHeight = 1.02;
       }
       this.orthoCamera.zoom = 1;
       this.callbacks.onCameraMetaChange?.(this.cameraPreset, this.cameraProjection);
@@ -4133,9 +4634,10 @@ export class VrmBenchEngine implements EngineLifecycle {
     }
 
     const bodyHeight = Math.max(_size.y, 0.6);
-    const bodyWidth = Math.min(Math.max(_size.x * 0.82, 0.65), bodyHeight * 1.1);
-    const bodyDepth = Math.min(Math.max(_size.z * 0.9, 0.55), bodyHeight * 0.95);
-    const midY = _box.min.y + bodyHeight * 0.5;
+    const bodyWidth = Math.min(Math.max(_size.x * 0.78, 0.55), bodyHeight * 0.95);
+    const bodyDepth = Math.min(Math.max(_size.z * 0.85, 0.5), bodyHeight * 0.85);
+    // ~80% vertical viewport fill (heightPadding = 1.25) with feet anchored near the bottom
+    const framedTargetY = _box.min.y + bodyHeight * 0.55;
 
     if (preset === 'face') {
       const headNode = this.currentVrm.humanoid?.getNormalizedBoneNode('head');
@@ -4146,47 +4648,45 @@ export class VrmBenchEngine implements EngineLifecycle {
         _headPos.set(_center.x, _box.max.y - bodyHeight * 0.14, _center.z);
       }
       const faceSpan = Math.max(bodyHeight * 0.24, 0.34);
-      const dist = this.computeFramingDistance(faceSpan, faceSpan * 0.9, 1.32);
+      const dist = this.computeFramingDistance(faceSpan, faceSpan * 0.9, 1.3, 1.25);
       _goalTarget.copy(_headPos);
       _goalPos.set(_headPos.x, _headPos.y + 0.02, _headPos.z + dist);
-      this.goalOrthoHalfHeight = this.computeOrthoHalfHeight(faceSpan, faceSpan * 0.9, 1.32);
+      this.goalOrthoHalfHeight = this.computeOrthoHalfHeight(faceSpan, faceSpan * 0.9, 1.3, 1.25);
     } else if (preset === 'side') {
-      const dist = this.computeFramingDistance(bodyHeight, bodyDepth, 1.24);
-      _goalTarget.set(_center.x, midY, _center.z);
+      const dist = this.computeFramingDistance(bodyHeight, bodyDepth, 1.25, 1.18);
+      _goalTarget.set(_center.x, framedTargetY, _center.z);
       _goalPos.set(
         _center.x + dist,
-        targetProjection === 'orthographic' ? midY : midY + bodyHeight * 0.08,
+        targetProjection === 'orthographic' ? framedTargetY : framedTargetY + bodyHeight * 0.06,
         _center.z,
       );
-      this.goalOrthoHalfHeight = this.computeOrthoHalfHeight(bodyHeight, bodyDepth, 1.22);
+      this.goalOrthoHalfHeight = this.computeOrthoHalfHeight(bodyHeight, bodyDepth, 1.25, 1.18);
     } else if (preset === 'top') {
       const topSpan = Math.max(bodyWidth, bodyDepth, 0.85);
-      const dist = Math.max(this.computeFramingDistance(topSpan, topSpan, 1.35), bodyHeight + 1.8);
-      _goalTarget.set(_center.x, midY, _center.z);
-      // Slight +Z offset avoids OrbitControls pole singularity while keeping avatar facing bottom of screen
+      const dist = Math.max(this.computeFramingDistance(topSpan, topSpan, 1.32, 1.32), bodyHeight + 1.8);
+      _goalTarget.set(_center.x, _box.min.y + bodyHeight * 0.5, _center.z);
       _goalPos.set(_center.x, _box.max.y + dist, _center.z + 0.015);
-      this.goalOrthoHalfHeight = this.computeOrthoHalfHeight(topSpan, topSpan, 1.35);
+      this.goalOrthoHalfHeight = this.computeOrthoHalfHeight(topSpan, topSpan, 1.32, 1.32);
     } else if (preset === 'front') {
-      const dist = this.computeFramingDistance(bodyHeight, bodyWidth, 1.24);
-      _goalTarget.set(_center.x, midY, _center.z);
+      const dist = this.computeFramingDistance(bodyHeight, bodyWidth, 1.25, 1.18);
+      _goalTarget.set(_center.x, framedTargetY, _center.z);
       _goalPos.set(
         _center.x,
-        targetProjection === 'orthographic' ? midY : midY + bodyHeight * 0.08,
+        targetProjection === 'orthographic' ? framedTargetY : framedTargetY + bodyHeight * 0.06,
         _center.z + dist,
       );
-      // Include a bit of extra horizontal room for the side height ruler
-      this.goalOrthoHalfHeight = this.computeOrthoHalfHeight(bodyHeight, bodyWidth + 0.45, 1.2);
+      this.goalOrthoHalfHeight = this.computeOrthoHalfHeight(bodyHeight, bodyWidth + 0.32, 1.25, 1.15);
     } else {
-      // 'perspective' — balanced slightly elevated 3/4 view
-      const dist = this.computeFramingDistance(bodyHeight, bodyWidth + 0.3, 1.24);
-      _goalTarget.set(_center.x, _box.min.y + bodyHeight * 0.51, _center.z);
+      // 'perspective' — zoomed in to fill ~80% of screen height with feet near the bottom
+      const dist = this.computeFramingDistance(bodyHeight, bodyWidth, 1.25, 1.18);
+      _goalTarget.set(_center.x, framedTargetY, _center.z);
       const azim = THREE.MathUtils.degToRad(16);
       _goalPos.set(
         _center.x + Math.sin(azim) * dist,
-        _goalTarget.y + bodyHeight * 0.14,
+        framedTargetY + bodyHeight * 0.09,
         _center.z + Math.cos(azim) * dist,
       );
-      this.goalOrthoHalfHeight = this.computeOrthoHalfHeight(bodyHeight, bodyWidth + 0.35, 1.22);
+      this.goalOrthoHalfHeight = this.computeOrthoHalfHeight(bodyHeight, bodyWidth + 0.25, 1.25, 1.15);
     }
 
     this.orthoCamera.zoom = 1;
@@ -4383,6 +4883,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.backdropCanvas = null;
     this.backdropCtx = null;
 
+    this.liveWireframe.detach(this.scene);
     this.clearAllAnimations(false);
     this.unloadModel(false);
     this.transformControls.dispose();

@@ -31,13 +31,14 @@ for (const critical of ['hips', 'head', 'leftHand', 'rightHand', 'leftFoot', 'ri
   assert.ok(getBoneMarkerId(critical) !== undefined, `Missing critical marker for ${critical}`);
 }
 
-// 2. Default Inspect settings invariants
-assert.equal(DEFAULT_INSPECT_SETTINGS.canvasMode, 'inspect');
+// 2. Default Inspect settings invariants (Studio is landing default)
+assert.equal(DEFAULT_INSPECT_SETTINGS.canvasMode, 'studio');
 assert.equal(DEFAULT_INSPECT_SETTINGS.showGrid, true);
 assert.equal(DEFAULT_INSPECT_SETTINGS.showBoneMarkers, true);
 assert.equal(DEFAULT_INSPECT_SETTINGS.showHeightRuler, true);
 assert.equal(DEFAULT_INSPECT_SETTINGS.showMeasurements, true);
 assert.equal(DEFAULT_INSPECT_SETTINGS.showHud, true);
+assert.equal(DEFAULT_INSPECT_SETTINGS.wireframe, false);
 
 // 3. Unit formatting
 assert.equal(formatLength(1.62, 'm'), '1.62 m');
@@ -125,8 +126,15 @@ const inspectSet = COMMAND_SCHEMAS['scene.setInspectSettings'].parse({
   showBoneMarkers: true,
   showHeightRuler: true,
   showMeasurements: true,
+  wireframe: true,
 });
 assert.equal(inspectSet.unit, 'mm');
 assert.equal(inspectSet.gridSizeM, 8);
+assert.equal(inspectSet.wireframe, true);
+
+const frameDefault = COMMAND_SCHEMAS['camera.frame'].parse({});
+assert.equal(frameDefault.keepAngle, true);
+const frameResetAngle = COMMAND_SCHEMAS['camera.frame'].parse({ instant: false, keepAngle: false });
+assert.equal(frameResetAngle.keepAngle, false);
 
 console.log('✓ test-inspect-upgrade passed all assertions');

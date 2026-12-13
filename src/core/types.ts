@@ -31,6 +31,7 @@ export interface InspectSettings {
   showHeightRuler: boolean;
   showMeasurements: boolean;
   showHud: boolean;
+  wireframe: boolean;
 }
 
 export interface ModelWeightWarning {
@@ -38,6 +39,64 @@ export interface ModelWeightWarning {
   headline: string;
   reasons: string[];
 }
+
+export type ModelIssueId =
+  | 'floor-contact'
+  | 'origin-offset'
+  | 'unit-scale'
+  | 'rig-bones'
+  | 'metadata';
+
+export type ModelIssueSeverity = 'error' | 'warning' | 'info';
+
+export interface ModelHealthIssue {
+  id: ModelIssueId;
+  severity: ModelIssueSeverity;
+  title: string;
+  detail: string;
+  fixable: boolean;
+}
+
+export interface VrmRepairPatch {
+  /** World-space Y shift in meters (+ lifts up, - lowers down). */
+  offsetY: number;
+  /** World-space X shift in meters. */
+  offsetX: number;
+  /** World-space Z shift in meters. */
+  offsetZ: number;
+  /** Uniform scale multiplier (1 = unchanged). */
+  scale: number;
+}
+
+export interface ModelHealthSummary {
+  problemCount: number;
+  fixableCount: number;
+  soleMinYM: number;
+}
+
+export interface ModelHealthReport {
+  modelId: string;
+  vrmVersion: '0.x' | '1.0';
+  soleMinYM: number;
+  meshMinYM: number;
+  originCenterXM: number;
+  originCenterZM: number;
+  heightM: number;
+  /** Suggested repair values computed strictly from raw measured geometry. */
+  suggestedPatch: VrmRepairPatch;
+  issues: ModelHealthIssue[];
+  /** Number of warning + error issues (excluding purely informational notes). */
+  problemCount: number;
+  /** Number of fixable geometry/origin/scale issues. */
+  fixableCount: number;
+}
+
+export const IDENTITY_VRM_REPAIR_PATCH: VrmRepairPatch = {
+  offsetX: 0,
+  offsetY: 0,
+  offsetZ: 0,
+  scale: 1,
+};
 
 export type TransformMode = 'view' | 'translate' | 'rotate' | 'scale';
 
@@ -143,6 +202,8 @@ export interface LoadedModelInfo {
   textureMemoryBytes: number;
   height: number;
   meta?: VrmFileMetadata;
+  thumbnailDataUrl?: string;
+  health?: ModelHealthReport;
 }
 
 export interface ModelLibraryItem {
@@ -163,6 +224,8 @@ export interface ModelLibraryItem {
   addedAt: number;
   active: boolean;
   meta?: VrmFileMetadata;
+  thumbnailDataUrl?: string;
+  healthSummary?: ModelHealthSummary;
 }
 
 export interface LibraryStats {
