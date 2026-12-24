@@ -1,0 +1,662 @@
+/* ==========================================================================
+   Google AI Studio — Complete Design System Tokens (Light + Dark)
+   Extracted from live rendered DOM & 177 unique stylesheets (1.73 MB CSS)
+   on aistudio.google.com (December 2026).
+
+   Architecture:
+   1. Primitive Palette & Scales (raw color, spacing, radius, type, motion)
+   2. Semantic Tokens (:root = Light default; .dark-theme & prefers-color-scheme)
+   3. Component & Domain Tokens (Composer v4, Nav v4, Docs, Markdown, Loading)
+   4. Core Loading, Skeleton, Shimmer, Spinner & Intro @keyframes
+   5. prefers-reduced-motion: reduce Overrides
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* ------------------------------------------------------------------------
+     1. PRIMITIVE PALETTE (Raw Neutrals, Brand Blues, Google Spectrum, Accents)
+     ------------------------------------------------------------------------ */
+  /* Neutral scale (achromatic charcoal/paper) */
+  --primitive-neutral-0: #000000;
+  --primitive-neutral-4: #0a0d12;
+  --primitive-neutral-8: #141313;
+  --primitive-neutral-9: #141416;
+  --primitive-neutral-10: #191919;
+  --primitive-neutral-11: #1b1c1c;
+  --primitive-neutral-12: #1c1c1c;
+  --primitive-neutral-13: #1f1f1f;
+  --primitive-neutral-15: #252525;
+  --primitive-neutral-16: #262626;
+  --primitive-neutral-17: #282828;
+  --primitive-neutral-18: #2a2a2a;
+  --primitive-neutral-20: #303030;
+  --primitive-neutral-21: #323232;
+  --primitive-neutral-22: #333333;
+  --primitive-neutral-23: #343434;
+  --primitive-neutral-25: #3b3b3c;
+  --primitive-neutral-28: #424242;
+  --primitive-neutral-30: #444748;
+  --primitive-neutral-32: #474746;
+  --primitive-neutral-35: #525253;
+  --primitive-neutral-37: #575757;
+  --primitive-neutral-40: #5e5e5e;
+  --primitive-neutral-45: #707070;
+  --primitive-neutral-48: #747878;
+  --primitive-neutral-55: #8c8c8c;
+  --primitive-neutral-58: #9a9a9a;
+  --primitive-neutral-67: #ababab;
+  --primitive-neutral-78: #c4c7c7;
+  --primitive-neutral-80: #c7c6c6;
+  --primitive-neutral-83: #d4d4d4;
+  --primitive-neutral-89: #e0e0e0;
+  --primitive-neutral-90: #e3e3e3;
+  --primitive-neutral-91: #e4e2e1;
+  --primitive-neutral-92: #eaeaea;
+  --primitive-neutral-93: #ededed;
+  --primitive-neutral-94: #f0f0f0;
+  --primitive-neutral-95: #f2f2f2;
+  --primitive-neutral-96: #f5f5f5;
+  --primitive-neutral-97: #f7f7f7;
+  --primitive-neutral-99: #fcfcfc;
+  --primitive-neutral-100: #ffffff;
+
+  /* Brand & Interactive Blue */
+  --primitive-blue-900: #041e49;
+  --primitive-blue-800: #04409f;
+  --primitive-blue-750: #0842a0;
+  --primitive-blue-700: #0b6dd3;
+  --primitive-blue-650: #126fd4;
+  --primitive-blue-600: #155ec2;
+  --primitive-blue-550: #1680f3;
+  --primitive-blue-500: #1a73e8;
+  --primitive-blue-480: #1d6ce0;
+  --primitive-blue-450: #2b7fff;
+  --primitive-blue-420: #3186ff;
+  --primitive-blue-400: #4285f4;
+  --primitive-blue-300: #87a9ff;
+  --primitive-blue-200: #bfdbfe;
+  --primitive-blue-150: #d0e4ff;
+  --primitive-blue-120: #d3e3fd;
+  --primitive-blue-100: #dbeafe;
+  --primitive-blue-50: #e5edff;
+
+  /* Semantic Status & Accent Primitives */
+  --primitive-red-900: #690005;
+  --primitive-red-800: #93000a;
+  --primitive-red-700: #97232e;
+  --primitive-red-600: #ba1a1a;
+  --primitive-red-550: #c5221f;
+  --primitive-red-500: #cd2834;
+  --primitive-red-480: #d73a49;
+  --primitive-red-450: #de3730;
+  --primitive-red-420: #ef4444;
+  --primitive-red-400: #ff4641;
+  --primitive-red-300: #f28b82;
+  --primitive-red-250: #ff8590;
+  --primitive-red-200: #ffb4ab;
+  --primitive-red-100: #ffdad6;
+  --primitive-red-50: #ffedef;
+
+  --primitive-green-900: #00381f;
+  --primitive-green-700: #006c35;
+  --primitive-green-650: #00854a;
+  --primitive-green-600: #1e6531;
+  --primitive-green-550: #0ebc5f;
+  --primitive-green-500: #10ab61;
+  --primitive-green-450: #22c55e;
+  --primitive-green-400: #3ca059;
+  --primitive-green-300: #3ddb85;
+  --primitive-green-200: #80da88;
+  --primitive-green-50: #e5ffee;
+
+  --primitive-amber-900: #2a1700;
+  --primitive-amber-800: #4d2600;
+  --primitive-amber-700: #685708;
+  --primitive-amber-650: #8f4e06;
+  --primitive-amber-600: #aa6300;
+  --primitive-amber-550: #d97706;
+  --primitive-amber-500: #e87400;
+  --primitive-amber-450: #f59e0b;
+  --primitive-amber-400: #fcbd00;
+  --primitive-amber-300: #ffcc00;
+  --primitive-amber-100: #ffddb7;
+  --primitive-amber-50: #fff7e0;
+
+  --primitive-purple-700: #68557f;
+  --primitive-purple-600: #7547d0;
+  --primitive-purple-550: #8b5cf6;
+  --primitive-purple-500: #a855f7;
+  --primitive-purple-300: #c597ff;
+  --primitive-purple-50: #f8f2ff;
+
+  /* ------------------------------------------------------------------------
+     2. PRIMITIVE SCALES: TYPOGRAPHY, SPACING, RADII, MOTION, Z-INDEX
+     ------------------------------------------------------------------------ */
+  --font-family-ui: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-family-display: "Inter Tight", "Inter", sans-serif;
+  --font-family-hero: "Google Sans Flex", "Google Sans", "Inter", sans-serif;
+  --font-family-mono: "DM Mono", "Google Sans Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-family-icons: "Google Symbols", "Material Symbols Outlined";
+
+  --v4-letter-spacing-prose: -0.009em;
+  --v4-letter-spacing-body: -0.006em;
+  --v4-letter-spacing-sm: -0.003em;
+  --v4-letter-spacing-label: 0.005em;
+  --v4-letter-spacing-caption: 0.015em;
+
+  /* Spacing scale (4px base grid + exact docs vertical rhythm) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-2-5: 10px;
+  --space-3: 12px;
+  --space-3-5: 14px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-9: 36px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-14: 56px;
+  --space-16: 64px;
+
+  /* Header & Shell sizing */
+  --v4-header-height: 56px;
+  --v4-header-gap: 10px;
+  --v4-header-icon-radius: 10px;
+  --nav-rail-width: 212px;
+  --nav-rail-inner-width: 188px;
+  --run-settings-width: 300px;
+
+  /* Border radii */
+  --radius-none: 0px;
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-control: 10px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-card: 20px;
+  --radius-composer: 24px;
+  --radius-xl: 28px;
+  --radius-pill: 9999px;
+  --radius-circle: 50%;
+
+  /* Motion durations & easings */
+  --ease-v4-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-v4-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-m3-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-m3-emphasized: cubic-bezier(0.2, 0, 0, 1);
+  --ease-m3-accelerate: cubic-bezier(0.4, 0, 0.2, 0);
+  --ease-spring-overshoot: cubic-bezier(0.175, 0.885, 0.32, 1.25);
+
+  --duration-fast: 150ms;
+  --duration-normal: 200ms;
+  --duration-medium: 300ms;
+  --duration-slow: 450ms;
+  --duration-hero: 500ms;
+  --duration-logo-enter: 650ms;
+  --duration-shimmer-skeleton: 1500ms;
+  --duration-shimmer-gradient: 1700ms;
+  --duration-spinner: 1400ms;
+  --duration-eclipse: 3800ms;
+
+  /* Z-index stacking scale */
+  --z-base: 0;
+  --z-sticky: 2;
+  --z-sidebar: 4;
+  --z-panel-drawer: 6;
+  --z-blur-overlay: 9;
+  --z-drag-overlay: 10;
+  --z-composer: 20;
+  --z-modal-inline: 21;
+  --z-mobile-controls: 25;
+  --z-header-sticky: 40;
+  --z-callout: 100;
+  --z-cdk-overlay: 1000;
+  --z-picker: 1004;
+  --z-menu-overlay: 1100;
+  --z-updates-popover: 1101;
+  --z-command-palette: 2550;
+  --z-cookie-bar: 9999;
+
+  /* ------------------------------------------------------------------------
+     3. SEMANTIC TOKENS — LIGHT MODE (Default :root)
+     ------------------------------------------------------------------------ */
+  /* Surfaces & Canvas (v4 + v3 aligned) */
+  --v4-bg-stage: #fcfcfc;
+  --v4-bg-sidebar: #f5f5f5;
+  --v4-bg-elevated: #ffffff;
+  --v4-bg-control: #f2f2f2;
+  --v4-bg-subtle: #f2f2f2;
+  --v4-bg-subtle-strong: #eaeaea;
+  --v4-bg-hover: rgba(28, 28, 28, 0.055);
+  --v4-bg-active: rgba(28, 28, 28, 0.08);
+
+  --color-v3-surface: #fcfcfc;
+  --color-v3-surface-container: #ffffff;
+  --color-v3-surface-container-high: #f7f7f7;
+  --color-v3-surface-container-highest: #f3f3f3;
+  --color-v3-surface-left-nav: #f5f5f5;
+  --color-v3-surface-left-nav-border: rgba(28, 28, 28, 0.06);
+  --color-v3-dialog-surface: #ffffff;
+  --color-v3-dialog-border: rgba(28, 28, 28, 0.08);
+  --color-v3-hover: rgba(28, 28, 28, 0.055);
+  --color-v3-overlay-background: rgba(252, 252, 252, 0.3);
+
+  /* Text & Links */
+  --v4-text-primary: #1c1c1c;
+  --v4-text-secondary: rgba(28, 28, 28, 0.68);
+  --v4-text-disabled: rgba(28, 28, 28, 0.56);
+  --v4-text-link: #0b6dd3;
+
+  --color-v3-text: #1c1c1c;
+  --color-v3-text-var: rgba(28, 28, 28, 0.68);
+  --color-v3-text-link: #0b6dd3;
+  --color-v3-text-on-button-reverse: #ffffff;
+  --color-v3-chat-separator: rgba(28, 28, 28, 0.17);
+
+  /* Borders & Outlines */
+  --v4-border-subtle: rgba(28, 28, 28, 0.06);
+  --v4-border-card: rgba(28, 28, 28, 0.08);
+  --v4-border-strong: rgba(28, 28, 28, 0.17);
+  --v4-border-active: rgba(28, 28, 28, 0.31);
+  --color-v3-outline: rgba(28, 28, 28, 0.17);
+  --color-v3-outline-var: rgba(28, 28, 28, 0.06);
+  --color-v3-outline-active: rgba(28, 28, 28, 0.31);
+  --color-v3-outline-accent: #0b6dd3;
+
+  /* Actions & Buttons */
+  --v4-button-container-cta: #1a73e8;
+  --v4-button-container-cta-hover: #155ec2;
+  --color-v3-button-container: #ffffff;
+  --color-v3-button-container-high: #eaeaea;
+  --color-v3-button-container-highest: #e0e0e0;
+  --color-v3-button-container-accent: #dbeafe;
+  --color-v3-button-container-accent-hover: #bfdbfe;
+
+  /* Nav Rail */
+  --v4-nav-control-bg: transparent;
+  --v4-nav-control-border: transparent;
+  --v4-nav-surface-container: #fcfcfc;
+  --v4-nav-surface-high: #eaeaea;
+  --v4-nav-surface-highest: #e3e3e3;
+
+  /* Composer v4 */
+  --v4-composer-bg-primary: #ffffff;
+  --v4-composer-bg-primary-hover: rgba(28, 28, 28, 0.055);
+  --v4-composer-bg-secondary: rgba(28, 28, 28, 0.04);
+  --v4-composer-bg-secondary-hover: rgba(28, 28, 28, 0.07);
+  --v4-composer-bg-secondary-active: rgba(28, 28, 28, 0.1);
+  --v4-composer-bg-tertiary: #ededed;
+  --v4-composer-bg-tertiary-hover: #e3e3e3;
+  --v4-composer-border-default: rgba(28, 28, 28, 0.08);
+  --v4-composer-border-checkbox: rgba(28, 28, 28, 0.22);
+  --v4-composer-separator: rgba(28, 28, 28, 0.06);
+  --v4-composer-text-primary: #1c1c1c;
+  --v4-composer-icon-primary: #1c1c1c;
+  --v4-composer-icon-secondary: rgba(28, 28, 28, 0.68);
+  --v4-composer-icon-tertiary: rgba(28, 28, 28, 0.56);
+  --v4-composer-focus-ring: #0b6dd3;
+  --v4-composer-accent-400: #0b6dd3;
+  --v4-composer-accent-500: #1680f3;
+  --v4-composer-gradient-primary: linear-gradient(180deg, #1680f3, #126fd4);
+  --v4-composer-send-bg: #1c1c1c;
+  --v4-composer-send-bg-hover: #2e2e2e;
+  --v4-composer-send-bg-active: #111111;
+  --v4-composer-send-fg: #ffffff;
+  --v4-composer-send-disabled-bg: #f0f0f0;
+  --v4-composer-send-disabled-fg: rgba(28, 28, 28, 0.36);
+  --v4-composer-inset-border-top: linear-gradient(180deg, rgba(28, 28, 28, 0.07), rgba(28, 28, 28, 0.035) 38%, rgba(28, 28, 28, 0.008) 64%, transparent 88%);
+  --v4-composer-inset-border-top-hover: linear-gradient(180deg, rgba(28, 28, 28, 0.095), rgba(28, 28, 28, 0.048) 40%, rgba(28, 28, 28, 0.012) 66%, transparent 90%);
+  --v4-composer-shadow-dropdown: 0 10px 28px -4px rgba(28, 28, 28, 0.12), 0 2px 6px 0 rgba(28, 28, 28, 0.06);
+  --v4-eclipse-opacity: 0.24;
+
+  /* Status, Alerts, Mode Accents & Orchestrator */
+  --mat-sys-surface: #ffffff;
+  --mat-sys-on-surface: #1c1b1b;
+  --mat-sys-on-surface-variant: #45474a;
+  --mat-sys-primary: #777779;
+  --mat-sys-on-primary: #ffffff;
+  --mat-sys-error: #ba1a1a;
+  --mat-sys-on-error: #ffffff;
+  --mat-sys-error-container: #ffdad6;
+  --mat-sys-on-error-container: #93000a;
+  --mat-sys-success: #006c35;
+  --mat-sys-on-success: #ffffff;
+  --mat-sys-warning: #8f4e06;
+  --mat-sys-on-warning: #ffffff;
+  --mat-sys-info-container: #d0e4ff;
+  --mat-sys-on-info-container: #04409f;
+
+  --color-v3-error: #ba1a1a;
+  --color-v3-error-container: #ffdad6;
+  --color-v3-error-text: #690005;
+  --color-v3-warning-container: #ffddb7;
+  --color-v3-warning-text: #2a1700;
+  --color-v3-analytics-error: #c5221f;
+
+  --color-v3-mode-blue: #0b6dd3;
+  --color-v3-mode-green: #00854a;
+  --color-v3-mode-amber: #aa6300;
+  --color-v3-mode-purple: #7547d0;
+  --color-v3-mode-red: #cd2834;
+
+  --color-v3-orchestrator-bubble: #f0f0f0;
+  --color-v3-orchestrator-bubble-self: #d3e3fd;
+  --color-v3-orchestrator-bubble-self-text: #041e49;
+  --color-v3-orchestrator-status-success: #10ab61;
+  --color-v3-orchestrator-status-pending: #da830e;
+  --color-v3-orchestrator-status-error: #e72e3b;
+  --color-v3-orchestrator-status-error-border: rgba(239, 68, 68, 0.4);
+  --color-v3-orchestrator-status-error-container: rgba(239, 68, 68, 0.08);
+  --color-v3-orchestrator-text-warning: #aa6300;
+
+  /* Markdown Callout Alerts */
+  --color-markdown-alert-note: #254597;
+  --color-markdown-alert-note-bg: #e4edff;
+  --color-markdown-alert-tip: #1e6531;
+  --color-markdown-alert-tip-bg: #e5ffee;
+  --color-markdown-alert-important: #68557f;
+  --color-markdown-alert-important-bg: #f8f2ff;
+  --color-markdown-alert-warning: #685708;
+  --color-markdown-alert-warning-bg: #fffbed;
+  --color-markdown-alert-caution: #97232e;
+  --color-markdown-alert-caution-bg: #ffedef;
+
+  /* Banner & Recorder */
+  --color-banner-background: #0842a0;
+  --color-banner-button-highlight: #2054a9;
+  --color-banner-content: #e2e2e5;
+  --color-banner-link: #87a9ff;
+  --color-recorder-active: #de3730;
+  --color-recorder-active-icon: #ffffff;
+  --color-recorder-inactive: #690005;
+
+  /* Loading & Skeleton Tokens */
+  --color-loading-background: #f5f5f5;
+  --color-loading-background-contrast: #eaeaea;
+  --color-skeleton-shimmer: rgba(199, 199, 199, 0.2);
+  --color-skeleton-shimmer-highlight: rgba(199, 199, 199, 0.4);
+
+  /* Docs Domain Tokens */
+  --docs-text-primary: #1c1c1c;
+  --docs-text-secondary: rgba(28, 28, 28, 0.68);
+  --docs-caption-color: rgba(28, 28, 28, 0.68);
+  --docs-card-bg: #fcfcfc;
+  --docs-card-border: rgba(28, 28, 28, 0.06);
+  --docs-card-hover-bg: #ffffff;
+  --docs-card-hover-border: rgba(28, 28, 28, 0.17);
+  --docs-card-radius: 12px;
+  --docs-callout-radius: 12px;
+  --docs-media-radius: 12px;
+  --docs-media-outline: rgba(28, 28, 28, 0.06);
+  --docs-code-block-background: #ffffff;
+  --docs-table-header-bg: transparent;
+  --docs-table-header-border: rgba(28, 28, 28, 0.06);
+  --docs-table-row-border: rgba(28, 28, 28, 0.06);
+  --docs-table-row-hover-bg: #f7f7f7;
+  --docs-table-zebra-bg: #fcfcfc;
+  --docs-space-section-gap: 64px;
+  --docs-space-subsection-gap: 40px;
+  --docs-space-paragraph-bottom: 24px;
+  --docs-space-block-top: 28px;
+  --docs-space-block-bottom: 36px;
+  --docs-space-grid-gap: 16px;
+  --docs-space-card-padding: 20px 22px;
+  --docs-space-table-cell-padding: 12px 16px;
+
+  /* Elevation & Shadows — Light Mode */
+  --v3-shadow-xs: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+  --v3-shadow-sm: 0 1px 3px 0 rgba(10, 13, 18, 0.1), 0 1px 2px -1px rgba(10, 13, 18, 0.1);
+  --v3-shadow-md: 0 4px 6px -1px rgba(10, 13, 18, 0.1), 0 2px 4px -2px rgba(10, 13, 18, 0.06);
+  --v3-shadow-lg: 0 12px 16px -4px rgba(10, 13, 18, 0.08), 0 4px 6px -2px rgba(10, 13, 18, 0.03), 0 2px 2px -1px rgba(10, 13, 18, 0.04);
+  --v3-shadow-xl: 0 20px 24px -4px rgba(10, 13, 18, 0.08), 0 8px 8px -4px rgba(10, 13, 18, 0.03), 0 3px 3px -1.5px rgba(10, 13, 18, 0.04);
+  --v3-shadow-card: 0 0 0 0.5px rgba(28, 28, 28, 0.08), 0 2px 8px rgba(0, 0, 0, 0.03);
+  --v3-shadow-card-hover: 0 0 0 0.5px rgba(28, 28, 28, 0.12), 0 4px 12px rgba(0, 0, 0, 0.06);
+  --v3-shadow-popover: 0 10px 24px -4px rgba(28, 28, 28, 0.1), 0 4px 8px -4px rgba(28, 28, 28, 0.06);
+  --v3-shadow-dialog: 0 24px 48px -12px rgba(27, 27, 30, 0.18), 0 0 0 1px rgba(27, 27, 30, 0.04);
+  --v4-shadow-card: 0 0 0 0.5px rgba(28, 28, 28, 0.08), 0 2px 8px rgba(0, 0, 0, 0.03);
+  --v4-shadow-control: 0 1px 3px rgba(0, 0, 0, 0.04), 0 0 0 0.5px rgba(28, 28, 28, 0.08);
+  --docs-card-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.04);
+  --docs-card-hover-shadow: 0 8px 24px -4px rgba(0, 0, 0, 0.08);
+  --docs-media-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.06);
+}
+
+/* ==========================================================================
+   4. DARK MODE OVERRIDES (.dark-theme — AI Studio Default Signature Look)
+   ========================================================================== */
+.dark-theme,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Surfaces & Canvas */
+  --v4-bg-stage: #191919;
+  --v4-bg-sidebar: #191919;
+  --v4-bg-elevated: #1f1f1f;
+  --v4-bg-control: #1f1f1f;
+  --v4-bg-subtle: #252525;
+  --v4-bg-subtle-strong: #323232;
+  --v4-bg-hover: #323232;
+  --v4-bg-active: #2a2a2a;
+
+  --color-v3-surface: #191919;
+  --color-v3-surface-container: #1f1f1f;
+  --color-v3-surface-container-high: #252525;
+  --color-v3-surface-container-highest: #2a2a2a;
+  --color-v3-surface-left-nav: #191919;
+  --color-v3-surface-left-nav-border: #262626;
+  --color-v3-dialog-surface: #282828;
+  --color-v3-dialog-border: rgba(255, 255, 255, 0.12);
+  --color-v3-hover: #323232;
+  --color-v3-overlay-background: rgba(25, 25, 25, 0.3);
+
+  /* Text & Links */
+  --v4-text-primary: #d4d4d4;
+  --v4-text-secondary: #8c8c8c;
+  --v4-text-disabled: #575757;
+  --v4-text-link: #87a9ff;
+
+  --color-v3-text: #d4d4d4;
+  --color-v3-text-var: #8c8c8c;
+  --color-v3-text-link: #87a9ff;
+  --color-v3-chat-separator: #8c8c8c;
+
+  /* Borders & Outlines */
+  --v4-border-subtle: #262626;
+  --v4-border-card: transparent;
+  --v4-border-strong: #333333;
+  --v4-border-active: #333333;
+  --color-v3-outline: #333333;
+  --color-v3-outline-var: #262626;
+  --color-v3-outline-active: #333333;
+  --color-v3-outline-accent: #87a9ff;
+
+  /* Actions & Buttons */
+  --v4-button-container-cta: #1d6ce0;
+  --v4-button-container-cta-hover: #175bc2;
+  --color-v3-button-container: #323232;
+  --color-v3-button-container-high: #424242;
+  --color-v3-button-container-highest: #555555;
+  --color-v3-button-container-accent: #393f51;
+  --color-v3-button-container-accent-hover: #454d63;
+
+  /* Nav Rail */
+  --v4-nav-control-bg: #1f1f1f;
+  --v4-nav-control-border: #262626;
+  --v4-nav-surface-container: #1f1f1f;
+  --v4-nav-surface-high: #252525;
+  --v4-nav-surface-highest: #2a2a2a;
+
+  /* Composer v4 */
+  --v4-composer-bg-primary: #282828;
+  --v4-composer-bg-primary-hover: rgba(255, 255, 255, 0.08);
+  --v4-composer-bg-secondary: rgba(255, 255, 255, 0.06);
+  --v4-composer-bg-secondary-hover: rgba(255, 255, 255, 0.11);
+  --v4-composer-bg-secondary-active: rgba(255, 255, 255, 0.14);
+  --v4-composer-bg-tertiary: #343434;
+  --v4-composer-bg-tertiary-hover: #424242;
+  --v4-composer-border-default: rgba(255, 255, 255, 0.1);
+  --v4-composer-border-checkbox: #4a4a4a;
+  --v4-composer-separator: rgba(255, 255, 255, 0.08);
+  --v4-composer-text-primary: #d4d4d4;
+  --v4-composer-icon-primary: #d4d4d4;
+  --v4-composer-icon-secondary: #9a9a9a;
+  --v4-composer-icon-tertiary: #575757;
+  --v4-composer-focus-ring: #87a9ff;
+  --v4-composer-accent-400: #87a9ff;
+  --v4-composer-accent-500: #2b7fff;
+  --v4-composer-gradient-primary: linear-gradient(180deg, #2b7fff, #155dfc);
+  --v4-composer-send-bg: #f1f3f5;
+  --v4-composer-send-bg-hover: #ffffff;
+  --v4-composer-send-bg-active: #dfe3e8;
+  --v4-composer-send-fg: #141416;
+  --v4-composer-send-disabled-bg: #343434;
+  --v4-composer-send-disabled-fg: rgba(255, 255, 255, 0.38);
+  --v4-composer-inset-border-top: linear-gradient(180deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.042) 38%, rgba(255, 255, 255, 0.008) 64%, transparent 88%);
+  --v4-composer-inset-border-top-hover: linear-gradient(180deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.055) 40%, rgba(255, 255, 255, 0.012) 66%, transparent 90%);
+  --v4-composer-shadow-dropdown: 0 10px 28px -4px rgba(0, 0, 0, 0.48), 0 2px 6px 0 rgba(0, 0, 0, 0.28);
+  --v4-eclipse-opacity: 0.36;
+
+  /* Status, Alerts, Mode Accents & Orchestrator */
+  --mat-sys-surface: #141313;
+  --mat-sys-on-surface: #e5e2e1;
+  --mat-sys-on-surface-variant: #c4c7c7;
+  --mat-sys-primary: #ababab;
+  --mat-sys-on-primary: #1b1c1c;
+  --mat-sys-error: #ffb4ab;
+  --mat-sys-on-error: #690005;
+  --mat-sys-error-container: #93000a;
+  --mat-sys-on-error-container: #ffdad6;
+  --mat-sys-success: #80da88;
+  --mat-sys-on-success: #00381f;
+  --mat-sys-warning: #fcbd00;
+  --mat-sys-on-warning: #4d2600;
+  --mat-sys-info-container: #04409f;
+  --mat-sys-on-info-container: #d0e4ff;
+
+  --color-v3-error: #ffb4ab;
+  --color-v3-analytics-error: #ff8590;
+  --color-v3-mode-blue: #87a9ff;
+  --color-v3-mode-green: #3ddb85;
+  --color-v3-mode-amber: #fcbd00;
+  --color-v3-mode-purple: #c597ff;
+  --color-v3-mode-red: #f28b82;
+
+  --color-v3-orchestrator-bubble: #282a2c;
+  --color-v3-orchestrator-bubble-self: #0842a0;
+  --color-v3-orchestrator-bubble-self-text: #d3e3fd;
+  --color-v3-orchestrator-status-success: #22c55e;
+  --color-v3-orchestrator-status-pending: #f59e0b;
+  --color-v3-orchestrator-status-error: #ef4444;
+  --color-v3-orchestrator-text-warning: #e2b04a;
+
+  /* Markdown Callout Alerts */
+  --color-markdown-alert-note: #7f9fef;
+  --color-markdown-alert-note-bg: #262d3d;
+  --color-markdown-alert-tip: #3cd07f;
+  --color-markdown-alert-tip-bg: #1a2f23;
+  --color-markdown-alert-important: #c093f7;
+  --color-markdown-alert-important-bg: #322c3b;
+  --color-markdown-alert-warning: #ecb104;
+  --color-markdown-alert-warning-bg: #362f1a;
+  --color-markdown-alert-caution: #f7818b;
+  --color-markdown-alert-caution-bg: #402427;
+
+  /* Loading & Skeleton */
+  --color-loading-background: #252525;
+  --color-loading-background-contrast: #707070;
+  --color-skeleton-shimmer: rgba(199, 199, 199, 0.1);
+  --color-skeleton-shimmer-highlight: rgba(199, 199, 199, 0.2);
+
+  /* Docs Domain Tokens */
+  --docs-text-primary: #d4d4d4;
+  --docs-text-secondary: #8c8c8c;
+  --docs-caption-color: #8c8c8c;
+  --docs-card-bg: #191919;
+  --docs-card-border: #262626;
+  --docs-card-hover-bg: #1f1f1f;
+  --docs-card-hover-border: #333333;
+  --docs-media-outline: #262626;
+  --docs-code-block-background: #1f1f1f;
+  --docs-table-header-border: #262626;
+  --docs-table-row-border: #262626;
+  --docs-table-row-hover-bg: #252525;
+  --docs-table-zebra-bg: #191919;
+
+  /* Elevation & Shadows — Dark Mode */
+  --v3-shadow-card: 0px 2px 1px 0px rgba(252, 252, 252, 0), 0px 0px 1px 0px rgba(252, 252, 252, 0.4);
+  --v3-shadow-card-hover: 0px 3px 6px 0px rgba(252, 252, 252, 0), 0px 0px 1px 0px rgba(252, 252, 252, 0.4);
+  --v3-shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.18);
+  --v3-shadow-dialog: 0 24px 64px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  --v4-shadow-card: 0 0 0 0 transparent;
+  --v4-shadow-control: 0 0 0 0 transparent;
+  --docs-card-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.2);
+  --docs-card-hover-shadow: 0 8px 24px -4px rgba(0, 0, 0, 0.45);
+  --docs-media-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.35);
+}
+
+/* ==========================================================================
+   5. CORE KEYFRAMES (Loading, Skeleton, Spinner, Intro, Popover, Live Audio)
+   ========================================================================== */
+@keyframes shimmer {
+  0% { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+
+@keyframes moving-gradient {
+  0% { background-position: -400px 0; }
+  to { background-position: 400px 0; }
+}
+
+@keyframes shimmer-cycle {
+  0% { background-position: 100% 0; }
+  to { background-position: 0 0; }
+}
+
+@keyframes oaas-rotator {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(270deg); }
+}
+
+@keyframes oaas-dash {
+  0% { stroke-dashoffset: 187; }
+  50% { stroke-dashoffset: 46.75; transform: rotate(135deg); }
+  100% { stroke-dashoffset: 187; transform: rotate(450deg); }
+}
+
+@keyframes hero-word-fade {
+  0% { opacity: 0; filter: blur(10px); }
+  to { opacity: 1; filter: blur(0); }
+}
+
+@keyframes jelly-logo-enter {
+  0% { filter: blur(8px); opacity: 0; transform: translateY(10px) scale(0.76); }
+  65% { filter: blur(0); opacity: 1; transform: translateY(-2px) scale(1.04); }
+  to { filter: none; opacity: 1; transform: none; }
+}
+
+@keyframes composer-eclipse-breathe {
+  0%, to { opacity: 0.66; transform: translateY(2px) scale(0.992); }
+  50% { opacity: 0.92; transform: translateY(-3px) scale(1.014); }
+}
+
+@keyframes orchestrator-composer-popover-in {
+  0% { opacity: 0; transform: translateY(4px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes preview-live-eq {
+  0%, to { transform: scaleY(0.42); }
+  50% { transform: scaleY(1.18); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

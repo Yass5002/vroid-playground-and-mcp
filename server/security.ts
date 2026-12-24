@@ -401,6 +401,60 @@ export async function writeLocalVrmaFile(
   }
 }
 
+export async function writeLocalWardrobeFile(
+  rawPath: string,
+  bytes: Buffer,
+  expectedExt: '.vrm' | '.glb',
+): Promise<{ ok: true; resolvedPath: string; byteLength: number } | { ok: false; message: string; hint?: string }> {
+  const trimmed = rawPath.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      message: 'Output path is required.',
+      hint: `Provide a local path ending in ${expectedExt}.`,
+    };
+  }
+
+  const resolvedPath = path.resolve(trimmed);
+  const confinedRoot = process.env.VRM_BENCH_MODELS_DIR?.trim();
+  if (confinedRoot) {
+    const normalizedRoot = path.resolve(confinedRoot);
+    const boundary = normalizedRoot.endsWith(path.sep)
+      ? normalizedRoot
+      : normalizedRoot + path.sep;
+    if (!resolvedPath.startsWith(boundary)) {
+      return {
+        ok: false,
+        message: 'Export path is outside the allowed VRM_BENCH_MODELS_DIR directory.',
+        hint: `Write exported ${expectedExt} files under ${normalizedRoot} or update VRM_BENCH_MODELS_DIR.`,
+      };
+    }
+  }
+
+  if (!resolvedPath.toLowerCase().endsWith(expectedExt)) {
+    return {
+      ok: false,
+      message: `Unsupported export extension for "${path.basename(resolvedPath)}".`,
+      hint: `Export path must end in ${expectedExt}.`,
+    };
+  }
+
+  try {
+    await fs.mkdir(path.dirname(resolvedPath), { recursive: true });
+    await fs.writeFile(resolvedPath, bytes);
+    return {
+      ok: true,
+      resolvedPath,
+      byteLength: bytes.byteLength,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: `Failed to write exported ${expectedExt} file "${resolvedPath}": ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
 const MAX_LOCAL_REFERENCE_BYTES = 250 * 1024 * 1024; // 250 MB for local reference videos/images
 const REFERENCE_MEDIA_MIME_BY_EXT: Record<
   string,

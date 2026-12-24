@@ -18,12 +18,13 @@ import {
   ScreenshotPassSchema,
   Vec3Schema,
   VrmHumanBoneNameSchema,
+  WardrobeCategorySchema,
   type CommandResult,
 } from '../src/core/commands';
 import { JsonTimelineSchema } from '../src/core/jsonTimeline';
 import type { ScreenshotResult } from '../src/core/types';
 import type { BridgeDispatchClient } from './bridge';
-import { writeLocalVrmaFile } from './security';
+import { writeLocalVrmaFile, writeLocalWardrobeFile } from './security';
 
 function formatJsonToolResult(result: CommandResult) {
   return {
@@ -397,6 +398,234 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
     },
   );
 
+  server.registerTool(
+    'model_wardrobe',
+    {
+      title: 'Inspect, Isolate, Strip & Extract VRM Wardrobe',
+      description:
+        'Inspect real mesh object groups and material primitives on the active VRM ("list"), show/hide mesh groups, materials, or fine pieces ("set"), isolate one or multiple targets ("solo"), undo the last visibility change ("undo"), focus camera on target(s) ("focus"), reset all wardrobe visibility ("reset"), surgically strip hidden meshes/pieces into a smaller .vrm ("stripVrm": mode "export" or "saveCopy"), or extract selected target(s) or all visible meshes as a clean .glb preserving rigging/skeleton/morphs whenever skinned ("extractGlb").',
+      inputSchema: {
+        action: z
+          .enum(['list', 'set', 'solo', 'undo', 'split', 'focus', 'reset', 'stripVrm', 'extractGlb'])
+          .describe('Wardrobe operation.'),
+        itemId: z
+          .string()
+          .min(1)
+          .nullable()
+          .optional()
+          .describe('Target mesh group ID (group_mesh_*), primitive ID (mesh_*_prim_*), or piece ID (*::piece_*), or null for solo exit.'),
+        itemIds: z
+          .array(z.string().min(1))
+          .min(1)
+          .max(256)
+          .optional()
+          .describe('Multiple target IDs for batch set, multi-solo, focus, or multi-piece extractGlb.'),
+        visible: z
+          .boolean()
+          .optional()
+          .describe('Visibility boolean for action="set" with itemId, itemIds, or category.'),
+        category: WardrobeCategorySchema.optional().describe(
+          'Optional category filter for "list" or batch toggle for "set".',
+        ),
+        items: z
+          .array(z.object({ itemId: z.string().min(1), visible: z.boolean() }))
+          .min(1)
+          .max(256)
+          .optional()
+          .describe('Batch visibility updates for action="set".'),
+        split: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe('Legacy action="split": true to split disconnected 3D shells, false to rejoin.'),
+        mode: z
+          .enum(['export', 'saveCopy'])
+          .optional()
+          .default('export')
+          .describe('For action="stripVrm": "export" returns/writes .vrm bytes; "saveCopy" saves & opens a stripped copy in the library.'),
+        pruneOrphanSpringBones: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe('For action="stripVrm": prune spring-bone chains that have no remaining skinned geometry (humanoid skeleton is always kept).'),
+        scope: z
+          .enum(['item', 'selection', 'visible'])
+          .optional()
+          .default('visible')
+          .describe('For action="extractGlb": "item"/"selection" extracts itemId/itemIds; "visible" extracts all currently visible meshes together.'),
+        name: z
+          .string()
+          .trim()
+          .min(1)
+          .max(160)
+          .optional()
+          .describe('Optional display/file name for stripVrm or extractGlb.'),
+        outPath: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Optional local file path (.vrm for stripVrm export, .glb for extractGlb) when running on the local bridge.'),
+        includeBase64: z
+          .boolean()
+          .optional()
+          .describe('Include base64 binary payload in the tool response (defaults true when outPath is omitted, false when outPath is supplied).'),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async ({
+      action,
+      itemId,
+      itemIds,
+      visible,
+      category,
+      items,
+      split,
+      mode,
+      pruneOrphanSpringBones,
+      scope,
+      name,
+      outPath,
+      includeBase64,
+      clientId,
+    }) => {
+      switch (action) {
+        case 'list':
+          return formatJsonToolResult(
+            await bridge.dispatch('wardrobe.list', { ...(category ? { category } : {}) }, { clientId }),
+          );
+        case 'set':
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'wardrobe.set',
+              {
+                ...(itemId ? { itemId } : {}),
+                ...(itemIds ? { itemIds } : {}),
+                ...(visible !== undefined ? { visible } : {}),
+                ...(category ? { category } : {}),
+                ...(items ? { items } : {}),
+              },
+              { clientId },
+            ),
+          );
+        case 'solo':
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'wardrobe.solo',
+              itemIds ? { itemIds } : { itemId: itemId ?? null },
+              { clientId },
+            ),
+          );
+        case 'undo':
+          return formatJsonToolResult(await bridge.dispatch('wardrobe.undo', {}, { clientId }));
+        case 'split':
+          if (!itemId) {
+            return formatJsonToolResult(
+              errorResult('wardrobe.split', 'VALIDATION_ERROR', 'Argument "itemId" is required for split.'),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch('wardrobe.split', { itemId, split }, { clientId }),
+          );
+        case 'focus':
+          if (!itemId && (!itemIds || itemIds.length === 0)) {
+            return formatJsonToolResult(
+              errorResult('wardrobe.focus', 'VALIDATION_ERROR', 'Argument "itemId" or "itemIds" is required for focus.'),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'wardrobe.focus',
+              { ...(itemId ? { itemId } : {}), ...(itemIds ? { itemIds } : {}), instant: true },
+              { clientId },
+            ),
+          );
+        case 'reset':
+          return formatJsonToolResult(await bridge.dispatch('wardrobe.reset', {}, { clientId }));
+        case 'stripVrm': {
+          const result = await bridge.dispatch(
+            'wardrobe.stripVrm',
+            { mode, ...(name ? { name } : {}), pruneOrphanSpringBones },
+            { clientId, timeoutMs: 60_000 },
+          );
+          if (!result.ok || mode !== 'export') {
+            return formatJsonToolResult(result);
+          }
+          const exported = result.data as {
+            mode: 'export';
+            fileName: string;
+            byteLength: number;
+            summary: unknown;
+            base64: string;
+          };
+          let writtenPath: string | undefined;
+          if (outPath) {
+            const bytes = Buffer.from(exported.base64, 'base64');
+            const writeRes = await writeLocalWardrobeFile(outPath, bytes, '.vrm');
+            if (!writeRes.ok) {
+              return formatJsonToolResult(
+                errorResult('wardrobe.stripVrm', 'FILE_ERROR', writeRes.message, { hint: writeRes.hint }),
+              );
+            }
+            writtenPath = writeRes.resolvedPath;
+          }
+          return formatJsonToolResult(
+            okResult('wardrobe.stripVrm', {
+              mode: 'export',
+              fileName: exported.fileName,
+              byteLength: exported.byteLength,
+              summary: exported.summary,
+              ...(writtenPath ? { outPath: writtenPath } : {}),
+              ...(includeBase64 || !outPath ? { base64: exported.base64 } : {}),
+            }),
+          );
+        }
+        case 'extractGlb': {
+          const result = await bridge.dispatch(
+            'wardrobe.extractGlb',
+            {
+              scope,
+              ...(itemId ? { itemId } : {}),
+              ...(itemIds ? { itemIds } : {}),
+              ...(name ? { name } : {}),
+            },
+            { clientId, timeoutMs: 60_000 },
+          );
+          if (!result.ok) {
+            return formatJsonToolResult(result);
+          }
+          const exported = result.data as {
+            scope: 'item' | 'selection' | 'visible';
+            fileName: string;
+            byteLength: number;
+            summary: unknown;
+            base64: string;
+          };
+          let writtenPath: string | undefined;
+          if (outPath) {
+            const bytes = Buffer.from(exported.base64, 'base64');
+            const writeRes = await writeLocalWardrobeFile(outPath, bytes, '.glb');
+            if (!writeRes.ok) {
+              return formatJsonToolResult(
+                errorResult('wardrobe.extractGlb', 'FILE_ERROR', writeRes.message, { hint: writeRes.hint }),
+              );
+            }
+            writtenPath = writeRes.resolvedPath;
+          }
+          return formatJsonToolResult(
+            okResult('wardrobe.extractGlb', {
+              scope: exported.scope,
+              fileName: exported.fileName,
+              byteLength: exported.byteLength,
+              summary: exported.summary,
+              ...(writtenPath ? { outPath: writtenPath } : {}),
+              ...(includeBase64 || !outPath ? { base64: exported.base64 } : {}),
+            }),
+          );
+        }
+      }
+    },
+  );
+
   // ---------------------------------------------------------------------------
   // LOOK PARAMETERS & PRESETS tools (Phase 4)
   // ---------------------------------------------------------------------------
@@ -406,13 +635,13 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
     {
       title: 'Inspect, Set & Reset Model Parameters',
       description:
-        'Read every live adjustable parameter on the open VRM model and scene ("list": expressions, spring bone groups, look-at, materials, and lighting with exact ranges and default values), set one or several parameters at once ("set": validates names and bounds strictly), or reset specific parameters, an entire section, or all parameters back to original ("reset").',
+        'Read every live adjustable parameter on the open VRM model and scene ("list": wardrobe visibility, expressions, spring bone groups, look-at, materials, and lighting with exact ranges and default values), set one or several parameters at once ("set": validates names and bounds strictly), or reset specific parameters, an entire section, or all parameters back to original ("reset").',
       inputSchema: {
         action: z
           .enum(['list', 'set', 'reset'])
           .describe('Parameter action: "list", "set", or "reset".'),
         section: LookParameterSectionSchema.optional().describe(
-          'Optional section filter for "list" or "reset": "expressions", "springBones", "lookAt", "materials", or "lighting".',
+          'Optional section filter for "list" or "reset": "wardrobe", "expressions", "springBones", "lookAt", "materials", or "lighting".',
         ),
         values: z
           .record(z.string().min(1), LookParameterValueSchema)

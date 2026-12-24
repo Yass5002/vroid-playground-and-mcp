@@ -63,6 +63,14 @@ import {
   patchVrmBinary,
   type VrmPatchSummary,
 } from './vrmRepair';
+import {
+  buildExtractedGlbFileName,
+  buildStrippedVrmFileName,
+  extractGlbBinary,
+  stripVrmBinary,
+  type ExtractGlbSummary,
+  type StripVrmSummary,
+} from './vrmWardrobeBinary';
 
 function toHealthSummary(report?: ModelHealthReport | null): ModelHealthSummary | undefined {
   if (!report) return undefined;
@@ -190,6 +198,79 @@ export class BenchCommandExecutor {
     };
   }
 
+  public async buildStrippedActiveVrm(options?: {
+    name?: string;
+    pruneOrphanSpringBones?: boolean;
+  }): Promise<{
+    fileName: string;
+    bytes: Uint8Array;
+    summary: StripVrmSummary;
+    sourceModel: LoadedModelInfo;
+  }> {
+    const engine = this.getEngine();
+    const active = engine?.getLoadedModelInfo() ?? null;
+    if (!engine || !active) {
+      throw new Error('NO_MODEL_LOADED');
+    }
+    const rawBuffer = await this.resolveRawModelBuffer(active.id);
+    if (!rawBuffer) {
+      throw new Error('Original .vrm file bytes are unavailable for this model.');
+    }
+    const { specs } = engine.buildWardrobeKeepSpecs('visible');
+    if (specs.length === 0) {
+      throw new Error('Cannot strip all geometry from a VRM. Keep at least one visible piece.');
+    }
+    const result = stripVrmBinary(rawBuffer, {
+      keepPrimitives: specs,
+      pruneOrphanSpringBones: options?.pruneOrphanSpringBones ?? true,
+    });
+    return {
+      fileName: buildStrippedVrmFileName(active.fileName, options?.name),
+      bytes: new Uint8Array(result.buffer),
+      summary: result.summary,
+      sourceModel: active,
+    };
+  }
+
+  public async buildExtractedGlb(options: {
+    scope: 'item' | 'selection' | 'visible';
+    itemId?: string;
+    itemIds?: string[];
+    name?: string;
+  }): Promise<{
+    fileName: string;
+    bytes: Uint8Array;
+    summary: ExtractGlbSummary;
+    sourceModel: LoadedModelInfo;
+  }> {
+    const engine = this.getEngine();
+    const active = engine?.getLoadedModelInfo() ?? null;
+    if (!engine || !active) {
+      throw new Error('NO_MODEL_LOADED');
+    }
+    const rawBuffer = await this.resolveRawModelBuffer(active.id);
+    if (!rawBuffer) {
+      throw new Error('Original .vrm file bytes are unavailable for this model.');
+    }
+    const targetIds =
+      options.itemIds && options.itemIds.length > 0
+        ? options.itemIds
+        : options.itemId
+          ? [options.itemId]
+          : undefined;
+    const { specs, itemLabel } = engine.buildWardrobeKeepSpecs(options.scope, targetIds);
+    if (specs.length === 0) {
+      throw new Error('No visible geometry selected to extract.');
+    }
+    const result = extractGlbBinary(rawBuffer, { keepPrimitives: specs });
+    return {
+      fileName: buildExtractedGlbFileName(active.fileName, itemLabel, options.name),
+      bytes: new Uint8Array(result.buffer),
+      summary: result.summary,
+      sourceModel: active,
+    };
+  }
+
   public buildSceneState(engine: VrmBenchEngine): SceneState {
     const store = useBenchStore.getState();
     const model = engine.getLoadedModelInfo();
@@ -204,6 +285,7 @@ export class BenchCommandExecutor {
       time: engine.getTimeState(),
       animation: engine.getAnimationState(),
       look: engine.getLookState(),
+      wardrobe: engine.getWardrobeState(),
       presets: store.presets,
       reference: toReferenceSummary(store.referenceMedia),
       poseSculpt: engine.getPoseSculptState(),
@@ -399,7 +481,7 @@ export class BenchCommandExecutor {
 
     // Content-hash duplicate detection so re-uploading the same model switches to it instead of duplicating
     const hash = await computeBytesHash(buffer);
-    let existing = null;
+    let existing: Awaited<ReturnType<typeof findStoredModelByHash>> = null;
     try {
       existing = await findStoredModelByHash(hash);
     } catch {
@@ -571,7 +653,7 @@ export class BenchCommandExecutor {
           ? await computeJsonHash(options.json)
           : await computeBytesHash(options.buffer!);
 
-      let existing = null;
+      let existing: Awaited<ReturnType<typeof findStoredAnimationByHash>> = null;
       try {
         existing = await findStoredAnimationByHash(hash);
       } catch {
@@ -1497,6 +1579,237 @@ export class BenchCommandExecutor {
             resetIds: res.resetIds,
             look: res.state,
             state: this.buildSceneState(engine),
+          });
+        }
+
+        case 'wardrobe.list': {
+          if (!engine.getLoadedModelInfo()) {
+            return errorResult('wardrobe.list', 'NO_MODEL_LOADED', 'No VRM model is currently open.', {
+              hint: 'Load a VRM model first with model_load.',
+            });
+          }
+          const input = parsed.data as CommandInputMap['wardrobe.list'];
+          return okResult('wardrobe.list', {
+            wardrobe: engine.getWardrobeState(input.category),
+          });
+        }
+
+        case 'wardrobe.set': {
+          if (!engine.getLoadedModelInfo()) {
+            return errorResult('wardrobe.set', 'NO_MODEL_LOADED', 'No VRM model is currently open.');
+          }
+          const input = parsed.data as CommandInputMap['wardrobe.set'];
+          if (input.items && input.items.length > 0) {
+            const res = engine.setWardrobeItems(input.items);
+            if (!res.ok) {
+              return errorResult('wardrobe.set', 'UNKNOWN_PARAMETER', res.message, {
+                hint: 'Call model_wardrobe with action="list" to see valid group/item IDs.',
+              });
+            }
+            useBenchStore.getState().setLookNotice(null);
+            return okResult('wardrobe.set', {
+              wardrobe: res.state,
+              state: this.buildSceneState(engine),
+            });
+          }
+          if (input.itemIds && input.itemIds.length > 0 && input.visible !== undefined) {
+            const updates = input.itemIds.map((id) => ({ itemId: id, visible: input.visible! }));
+            const res = engine.setWardrobeItems(updates);
+            if (!res.ok) {
+              return errorResult('wardrobe.set', 'UNKNOWN_PARAMETER', res.message, {
+                hint: 'Call model_wardrobe with action="list" to see valid group/item IDs.',
+              });
+            }
+            useBenchStore.getState().setLookNotice(null);
+            return okResult('wardrobe.set', {
+              wardrobe: res.state,
+              state: this.buildSceneState(engine),
+            });
+          }
+          if (input.itemId && input.visible !== undefined) {
+            const res = engine.setWardrobeItems([{ itemId: input.itemId, visible: input.visible }]);
+            if (!res.ok) {
+              return errorResult('wardrobe.set', 'UNKNOWN_PARAMETER', res.message, {
+                hint: 'Call model_wardrobe with action="list" to see valid group/item IDs.',
+              });
+            }
+            useBenchStore.getState().setLookNotice(null);
+            return okResult('wardrobe.set', {
+              wardrobe: res.state,
+              state: this.buildSceneState(engine),
+            });
+          }
+          if (input.category && input.visible !== undefined) {
+            const wardrobe = engine.setWardrobeCategory(input.category, input.visible);
+            useBenchStore.getState().setLookNotice(null);
+            return okResult('wardrobe.set', {
+              wardrobe,
+              state: this.buildSceneState(engine),
+            });
+          }
+          return errorResult('wardrobe.set', 'VALIDATION_ERROR', 'Provide items[] or visible with itemId/itemIds/category.');
+        }
+
+        case 'wardrobe.solo': {
+          if (!engine.getLoadedModelInfo()) {
+            return errorResult('wardrobe.solo', 'NO_MODEL_LOADED', 'No VRM model is currently open.');
+          }
+          const input = parsed.data as CommandInputMap['wardrobe.solo'];
+          const ids =
+            input.itemIds !== undefined
+              ? input.itemIds
+              : input.itemId
+                ? [input.itemId]
+                : null;
+          const res = engine.soloWardrobeTargets(ids);
+          if (!res.ok) {
+            return errorResult('wardrobe.solo', 'UNKNOWN_PARAMETER', res.message, {
+              hint: 'Call model_wardrobe with action="list" to see valid group/item IDs.',
+            });
+          }
+          useBenchStore.getState().setLookNotice(null);
+          return okResult('wardrobe.solo', {
+            wardrobe: res.state,
+            state: this.buildSceneState(engine),
+          });
+        }
+
+        case 'wardrobe.split': {
+          if (!engine.getLoadedModelInfo()) {
+            return errorResult('wardrobe.split', 'NO_MODEL_LOADED', 'No VRM model is currently open.');
+          }
+          const input = parsed.data as CommandInputMap['wardrobe.split'];
+          const res = engine.splitWardrobeItem(input.itemId, input.split);
+          if (!res.ok) {
+            return errorResult('wardrobe.split', 'VALIDATION_ERROR', res.message);
+          }
+          useBenchStore.getState().setLookNotice(null);
+          return okResult('wardrobe.split', {
+            shellCount: res.shellCount,
+            wardrobe: res.state,
+            state: this.buildSceneState(engine),
+          });
+        }
+
+        case 'wardrobe.focus': {
+          if (!engine.getLoadedModelInfo()) {
+            return errorResult('wardrobe.focus', 'NO_MODEL_LOADED', 'No VRM model is currently open.');
+          }
+          const input = parsed.data as CommandInputMap['wardrobe.focus'];
+          const ids = input.itemIds && input.itemIds.length > 0 ? input.itemIds : input.itemId ? [input.itemId] : [];
+          const camera = engine.focusWardrobeTargets(ids, isAi ? true : input.instant);
+          if (!camera) {
+            return errorResult(
+              'wardrobe.focus',
+              'UNKNOWN_PARAMETER',
+              `Wardrobe target "${ids.join(', ')}" was not found or has empty bounds.`,
+            );
+          }
+          return okResult('wardrobe.focus', {
+            camera,
+            state: this.buildSceneState(engine),
+          });
+        }
+
+        case 'wardrobe.undo': {
+          if (!engine.getLoadedModelInfo()) {
+            return errorResult('wardrobe.undo', 'NO_MODEL_LOADED', 'No VRM model is currently open.');
+          }
+          const wardrobe = engine.undoWardrobe();
+          useBenchStore.getState().setLookNotice(null);
+          return okResult('wardrobe.undo', {
+            wardrobe,
+            state: this.buildSceneState(engine),
+          });
+        }
+
+        case 'wardrobe.reset': {
+          if (!engine.getLoadedModelInfo()) {
+            return errorResult('wardrobe.reset', 'NO_MODEL_LOADED', 'No VRM model is currently open.');
+          }
+          const wardrobe = engine.resetWardrobe();
+          useBenchStore.getState().setLookNotice(null);
+          return okResult('wardrobe.reset', {
+            wardrobe,
+            state: this.buildSceneState(engine),
+          });
+        }
+
+        case 'wardrobe.stripVrm': {
+          if (!engine.getLoadedModelInfo()) {
+            return errorResult('wardrobe.stripVrm', 'NO_MODEL_LOADED', 'No VRM model is currently open.');
+          }
+          const input = parsed.data as CommandInputMap['wardrobe.stripVrm'];
+          const built = await this.buildStrippedActiveVrm({
+            name: input.name,
+            pruneOrphanSpringBones: input.pruneOrphanSpringBones,
+          });
+
+          if (input.mode === 'export') {
+            return okResult('wardrobe.stripVrm', {
+              mode: 'export',
+              fileName: built.fileName,
+              byteLength: built.bytes.byteLength,
+              summary: built.summary,
+              base64: uint8ArrayToBase64(built.bytes),
+            });
+          }
+
+          const baseTitle =
+            built.sourceModel.title.replace(/\s*\(Stripped\)$/i, '').trim() || built.sourceModel.title;
+          const displayName = input.name?.trim() || `${baseTitle} (Stripped)`;
+          const arrayBuf = built.bytes.buffer.slice(
+            built.bytes.byteOffset,
+            built.bytes.byteOffset + built.bytes.byteLength,
+          ) as ArrayBuffer;
+
+          const loadRes = await this.loadBufferInternal(
+            engine,
+            arrayBuf,
+            built.fileName,
+            'file',
+            isAi,
+            { displayName, suppressImportBanner: true },
+          );
+          if (!loadRes.ok) {
+            return errorResult('wardrobe.stripVrm', loadRes.error.code, loadRes.error.message, {
+              cause: loadRes.error.cause,
+              hint: loadRes.error.hint,
+            });
+          }
+
+          const removedK =
+            built.summary.removedTriangles >= 1000
+              ? `${(built.summary.removedTriangles / 1000).toFixed(1)}k`
+              : String(built.summary.removedTriangles);
+          useBenchStore
+            .getState()
+            .setLookNotice(`Saved "${displayName}" (−${removedK} tris).`);
+          return okResult('wardrobe.stripVrm', {
+            mode: 'saveCopy',
+            fileName: built.fileName,
+            summary: built.summary,
+            scene: loadRes.data,
+          });
+        }
+
+        case 'wardrobe.extractGlb': {
+          if (!engine.getLoadedModelInfo()) {
+            return errorResult('wardrobe.extractGlb', 'NO_MODEL_LOADED', 'No VRM model is currently open.');
+          }
+          const input = parsed.data as CommandInputMap['wardrobe.extractGlb'];
+          const built = await this.buildExtractedGlb({
+            scope: input.scope,
+            itemId: input.itemId,
+            itemIds: input.itemIds,
+            name: input.name,
+          });
+          return okResult('wardrobe.extractGlb', {
+            scope: input.scope,
+            fileName: built.fileName,
+            byteLength: built.bytes.byteLength,
+            summary: built.summary,
+            base64: uint8ArrayToBase64(built.bytes),
           });
         }
 

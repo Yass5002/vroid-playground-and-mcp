@@ -64,6 +64,7 @@ interface MaterialGroup {
 }
 
 const SECTION_ORDER: LookParameterSection[] = [
+  'wardrobe',
   'expressions',
   'springBones',
   'lookAt',
@@ -497,6 +498,51 @@ export class LookParameterController {
 
   private registerParam(param: InternalParam): void {
     this.params.set(param.descriptor.id, param);
+  }
+
+  public setWardrobeParams(
+    bindings: Array<{
+      id: string;
+      key: string;
+      label: string;
+      category: string;
+      visible: boolean;
+      apply: (visible: boolean) => void;
+      reset: () => void;
+    }>,
+  ): void {
+    for (const [id, entry] of Array.from(this.params.entries())) {
+      if (entry.descriptor.section === 'wardrobe') {
+        this.params.delete(id);
+      }
+    }
+
+    for (const binding of bindings) {
+      const desc: LookParameterDescriptor = {
+        id: binding.id,
+        section: 'wardrobe',
+        group: binding.category,
+        label: binding.label,
+        type: 'boolean',
+        value: binding.visible,
+        defaultValue: true,
+        changed: !binding.visible,
+      };
+      this.registerParam({
+        descriptor: desc,
+        apply: (val) => {
+          const vis = Boolean(val);
+          desc.value = vis;
+          desc.changed = !vis;
+          binding.apply(vis);
+        },
+        reset: () => {
+          desc.value = true;
+          desc.changed = false;
+          binding.reset();
+        },
+      });
+    }
   }
 
   private discoverExpressions(vrm: VRM): void {

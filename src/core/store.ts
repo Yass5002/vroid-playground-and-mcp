@@ -1,4 +1,4 @@
-import { create } from 'zustand';
+import { createStore } from 'zustand/vanilla';
 import { DEFAULT_INSPECT_SETTINGS } from './inspectUtils';
 import { computeLibraryStats } from './libraryStorage';
 import { getStoredSampleUrl, setStoredSampleUrl } from './sampleCache';
@@ -8,6 +8,7 @@ import {
   EMPTY_LIBRARY_STATS,
   EMPTY_LOOK_STATE,
   EMPTY_POSE_SCULPT_STATE,
+  EMPTY_WARDROBE_STATE,
   type AnimationState,
   type AvatarTransform,
   type BridgeConnectionStatus,
@@ -29,6 +30,9 @@ import {
   type SheetTab,
   type ThemeMode,
   type TransformMode,
+  type WardrobePickedTarget,
+  type WardrobePickLevel,
+  type WardrobeState,
 } from './types';
 
 const THEME_STORAGE_KEY = 'vrm-playground.theme';
@@ -50,9 +54,9 @@ function getInitialTheme(): ThemeMode {
     const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
     if (stored === 'dark' || stored === 'light') return stored;
   } catch {
-    // Default to light mode
+    // Default to dark mode (Google AI Studio signature look)
   }
-  return 'light';
+  return 'dark';
 }
 
 function getInitialSidebarWidth(): number {
@@ -115,7 +119,7 @@ function saveInspectSettings(settings: InspectSettings): void {
   }
 }
 
-interface BenchState {
+export interface BenchState {
   theme: ThemeMode;
   inspect: InspectSettings;
   cameraPreset: CameraPreset | 'custom';
@@ -130,6 +134,12 @@ interface BenchState {
   animation: AnimationState;
   animationError: string | null;
   look: LookState;
+  wardrobe: WardrobeState;
+  wardrobePickMode: boolean;
+  wardrobePickLevel: WardrobePickLevel;
+  wardrobeMultiSelect: boolean;
+  wardrobeSelectedIds: string[];
+  wardrobeHoveredTarget: WardrobePickedTarget | null;
   presets: ParameterPresetRecord[];
   lookNotice: string | null;
   infoModelId: string | null;
@@ -175,6 +185,13 @@ interface BenchState {
   setAnimation: (animation: AnimationState) => void;
   setAnimationError: (error: string | null) => void;
   setLook: (look: LookState) => void;
+  setWardrobe: (wardrobe: WardrobeState) => void;
+  setWardrobePickMode: (active: boolean) => void;
+  setWardrobePickLevel: (level: WardrobePickLevel) => void;
+  setWardrobeMultiSelect: (multi: boolean) => void;
+  setWardrobeSelectedIds: (ids: string[]) => void;
+  toggleWardrobeSelectedId: (id: string, additive: boolean) => void;
+  setWardrobeHoveredTarget: (target: WardrobePickedTarget | null) => void;
   setPresets: (presets: ParameterPresetRecord[]) => void;
   setLookNotice: (notice: string | null) => void;
   setInfoModelId: (modelId: string | null) => void;
@@ -210,7 +227,7 @@ interface BenchState {
   clearReferenceMedia: () => void;
 }
 
-export const useBenchStore = create<BenchState>((set) => ({
+export const useBenchStore = createStore<BenchState>((set) => ({
   theme: getInitialTheme(),
   inspect: getInitialInspectSettings(),
   cameraPreset: 'perspective',
@@ -225,6 +242,18 @@ export const useBenchStore = create<BenchState>((set) => ({
   animation: { ...EMPTY_ANIMATION_STATE, clips: [], layers: [] },
   animationError: null,
   look: { ...EMPTY_LOOK_STATE, sections: [], parameters: [], changedIds: [] },
+  wardrobe: {
+    ...EMPTY_WARDROBE_STATE,
+    groups: [],
+    items: [],
+    hiddenPieces: [],
+    splitPrimitiveIds: [],
+  },
+  wardrobePickMode: false,
+  wardrobePickLevel: 'mesh',
+  wardrobeMultiSelect: false,
+  wardrobeSelectedIds: [],
+  wardrobeHoveredTarget: null,
   presets: [],
   lookNotice: null,
   infoModelId: null,
@@ -316,7 +345,28 @@ export const useBenchStore = create<BenchState>((set) => ({
         activeModelId,
         models,
         modelHealth: model?.health ?? null,
-        ...(model ? {} : { repairPanelOpen: false, repairPreviewActive: false }),
+        ...(model
+          ? {
+              wardrobePickMode: false,
+              wardrobeMultiSelect: false,
+              wardrobeSelectedIds: [],
+              wardrobeHoveredTarget: null,
+            }
+          : {
+              repairPanelOpen: false,
+              repairPreviewActive: false,
+              wardrobePickMode: false,
+              wardrobeMultiSelect: false,
+              wardrobeSelectedIds: [],
+              wardrobeHoveredTarget: null,
+              wardrobe: {
+                ...EMPTY_WARDROBE_STATE,
+                groups: [],
+                items: [],
+                hiddenPieces: [],
+                splitPrimitiveIds: [],
+              },
+            }),
       };
     }),
   setModelLibrary: (models, activeModelId) =>
@@ -340,6 +390,32 @@ export const useBenchStore = create<BenchState>((set) => ({
     })),
   setAnimationError: (animationError) => set({ animationError }),
   setLook: (look) => set({ look }),
+  setWardrobe: (wardrobe) => set({ wardrobe }),
+  setWardrobePickMode: (wardrobePickMode) =>
+    set((state) => ({
+      wardrobePickMode,
+      ...(wardrobePickMode ? {} : { wardrobeHoveredTarget: null }),
+      wardrobeSelectedIds: wardrobePickMode ? state.wardrobeSelectedIds : state.wardrobeSelectedIds,
+    })),
+  setWardrobePickLevel: (wardrobePickLevel) => set({ wardrobePickLevel }),
+  setWardrobeMultiSelect: (wardrobeMultiSelect) => set({ wardrobeMultiSelect }),
+  setWardrobeSelectedIds: (wardrobeSelectedIds) => set({ wardrobeSelectedIds }),
+  toggleWardrobeSelectedId: (id, additive) =>
+    set((state) => {
+      if (!additive) {
+        if (state.wardrobeSelectedIds.length === 1 && state.wardrobeSelectedIds[0] === id) {
+          return { wardrobeSelectedIds: [] };
+        }
+        return { wardrobeSelectedIds: [id] };
+      }
+      const exists = state.wardrobeSelectedIds.includes(id);
+      return {
+        wardrobeSelectedIds: exists
+          ? state.wardrobeSelectedIds.filter((x) => x !== id)
+          : [...state.wardrobeSelectedIds, id],
+      };
+    }),
+  setWardrobeHoveredTarget: (wardrobeHoveredTarget) => set({ wardrobeHoveredTarget }),
   setPresets: (presets) => set({ presets }),
   setLookNotice: (lookNotice) => set({ lookNotice }),
   setInfoModelId: (infoModelId) => set({ infoModelId }),

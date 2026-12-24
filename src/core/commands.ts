@@ -589,12 +589,106 @@ export const AnimationExportVrmaInputSchema = z
 
 // Phase 4: Live Look parameters & offline presets
 export const LookParameterSectionSchema = z.enum([
+  'wardrobe',
   'expressions',
   'springBones',
   'lookAt',
   'materials',
   'lighting',
 ]);
+
+export const WardrobeCategorySchema = z.enum([
+  'hair',
+  'clothing',
+  'accessories',
+  'face',
+  'body',
+  'other',
+]);
+
+export const WardrobeListInputSchema = z
+  .object({
+    category: WardrobeCategorySchema.optional(),
+  })
+  .optional()
+  .default({});
+
+export const WardrobeSetInputSchema = z
+  .object({
+    itemId: z.string().min(1).optional(),
+    itemIds: z.array(z.string().min(1)).min(1).max(256).optional(),
+    visible: z.boolean().optional(),
+    category: WardrobeCategorySchema.optional(),
+    items: z
+      .array(
+        z.object({
+          itemId: z.string().min(1),
+          visible: z.boolean(),
+        }),
+      )
+      .min(1)
+      .max(256)
+      .optional(),
+  })
+  .refine(
+    (d) =>
+      (Boolean(d.items) && d.items!.length > 0) ||
+      (d.visible !== undefined &&
+        (Boolean(d.itemId) || (Boolean(d.itemIds) && d.itemIds!.length > 0) || Boolean(d.category))),
+    {
+      message: 'Provide items[] or visible with itemId/itemIds/category.',
+    },
+  );
+
+export const WardrobeSoloInputSchema = z.object({
+  itemId: z.string().min(1).nullable().optional(),
+  itemIds: z.array(z.string().min(1)).nullable().optional(),
+});
+
+export const WardrobeSplitInputSchema = z.object({
+  itemId: z.string().min(1),
+  split: z.boolean().optional().default(true),
+});
+
+export const WardrobeFocusInputSchema = z
+  .object({
+    itemId: z.string().min(1).optional(),
+    itemIds: z.array(z.string().min(1)).min(1).max(256).optional(),
+    instant: z.boolean().optional().default(false),
+  })
+  .refine((d) => Boolean(d.itemId) || (Boolean(d.itemIds) && d.itemIds!.length > 0), {
+    message: 'Provide itemId or itemIds to focus.',
+  });
+
+export const WardrobeUndoInputSchema = z.object({}).optional().default({});
+
+export const WardrobeResetInputSchema = z.object({}).optional().default({});
+
+export const WardrobeStripVrmInputSchema = z
+  .object({
+    mode: z.enum(['export', 'saveCopy']).optional().default('export'),
+    name: z.string().trim().min(1).max(160).optional(),
+    pruneOrphanSpringBones: z.boolean().optional().default(true),
+  })
+  .optional()
+  .default({ mode: 'export', pruneOrphanSpringBones: true });
+
+export const WardrobeExtractGlbInputSchema = z
+  .object({
+    scope: z.enum(['item', 'selection', 'visible']).optional().default('visible'),
+    itemId: z.string().min(1).optional(),
+    itemIds: z.array(z.string().min(1)).min(1).max(256).optional(),
+    name: z.string().trim().min(1).max(160).optional(),
+  })
+  .refine(
+    (d) =>
+      d.scope === 'visible' ||
+      Boolean(d.itemId) ||
+      (Boolean(d.itemIds) && d.itemIds!.length > 0),
+    {
+      message: 'itemId or itemIds is required when scope is "item" or "selection".',
+    },
+  );
 
 export const LookParameterValueSchema = z.union([z.number().finite(), z.boolean()]);
 
@@ -883,6 +977,15 @@ export const COMMAND_SCHEMAS = {
   'parameters.list': ParametersListInputSchema,
   'parameters.set': ParametersSetInputSchema,
   'parameters.reset': ParametersResetInputSchema,
+  'wardrobe.list': WardrobeListInputSchema,
+  'wardrobe.set': WardrobeSetInputSchema,
+  'wardrobe.solo': WardrobeSoloInputSchema,
+  'wardrobe.split': WardrobeSplitInputSchema,
+  'wardrobe.focus': WardrobeFocusInputSchema,
+  'wardrobe.undo': WardrobeUndoInputSchema,
+  'wardrobe.reset': WardrobeResetInputSchema,
+  'wardrobe.stripVrm': WardrobeStripVrmInputSchema,
+  'wardrobe.extractGlb': WardrobeExtractGlbInputSchema,
   'preset.list': PresetListInputSchema,
   'preset.save': PresetSaveInputSchema,
   'preset.apply': PresetApplyInputSchema,

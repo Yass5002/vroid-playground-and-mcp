@@ -59,6 +59,11 @@ import {
   type VrmaExportStats,
   type VrmHumanBoneName,
   type VrmRepairPatch,
+  type WardrobeCategory,
+  type WardrobePickedTarget,
+  type WardrobePickLevel,
+  type WardrobeState,
+  type PrimitiveKeepSpec,
 } from '../core';
 import {
   bindAnimationSourceToVrm,
@@ -91,6 +96,7 @@ import {
 } from './poseTelemetry';
 import { LiveWireframeController, renderSceneForPass } from './renderPasses';
 import { analyzeVrmHealth } from './vrmHealthAnalyzer';
+import { WardrobeController, type GltfParserAssociation } from './wardrobeController';
 
 export type AxisViewDirection = '+x' | '-x' | '+y' | '-y' | '+z' | '-z';
 
@@ -114,6 +120,9 @@ export interface EngineCallbacks {
   onTransformChange?: (transform: AvatarTransform) => void;
   onAnimationChange?: (state: AnimationState) => void;
   onLookChange?: (state: LookState) => void;
+  onWardrobeChange?: (state: WardrobeState) => void;
+  onWardrobePick?: (hit: { target: WardrobePickedTarget; shiftKey: boolean }) => void;
+  onWardrobeHoverTarget?: (target: WardrobePickedTarget | null) => void;
   onPoseSculptChange?: (state: PoseSculptState) => void;
   onCameraMetaChange?: (preset: CameraPreset | 'custom', projection: CameraProjection) => void;
   onPerfUpdate?: (stats: PerformanceStats) => void;
@@ -179,13 +188,13 @@ const INSPECT_VISUALS = {
 // Faithful studio calibration for both VRM MToon and glTF PBR (zero teal in 3D scene)
 const THEME_VISUALS: Record<ThemeMode, ThemeVisuals> = {
   light: {
-    background: 0xebece9,
-    fog: 0xebece9,
-    gridMajor: 0xaab0a8,
-    gridMinor: 0xc2c7c0,
-    rulerLine: 0x5c636b,
-    rulerAccent: 0x1c2024,
-    shadowOpacity: 0.15,
+    background: 0xfcfcfc,
+    fog: 0xfcfcfc,
+    gridMajor: 0xd0d0d0,
+    gridMinor: 0xe6e6e6,
+    rulerLine: 0x5e5e5e,
+    rulerAccent: 0x1c1c1c,
+    shadowOpacity: 0.14,
     hemiSky: 0xffffff,
     hemiGround: 0xc2c6cc,
     hemiIntensity: 0.42,
@@ -193,13 +202,13 @@ const THEME_VISUALS: Record<ThemeMode, ThemeVisuals> = {
     envIntensity: 0.18,
   },
   dark: {
-    background: 0x242729,
-    fog: 0x242729,
-    gridMajor: 0x4c535b,
-    gridMinor: 0x3d4349,
-    rulerLine: 0x9aa3b0,
-    rulerAccent: 0xf1f5f9,
-    shadowOpacity: 0.28,
+    background: 0x191919,
+    fog: 0x191919,
+    gridMajor: 0x363636,
+    gridMinor: 0x262626,
+    rulerLine: 0x8c8c8c,
+    rulerAccent: 0xd4d4d4,
+    shadowOpacity: 0.3,
     hemiSky: 0xf7f9fc,
     hemiGround: 0x7a8086,
     hemiIntensity: 0.36,
@@ -311,6 +320,12 @@ export class VrmBenchEngine implements EngineLifecycle {
   private readonly avatarRoot: THREE.Group;
   private readonly lookAtTargetObj: THREE.Object3D;
   private readonly lookController: LookParameterController;
+  private readonly wardrobeController = new WardrobeController();
+  private wardrobePickMode = false;
+  private wardrobePickLevel: WardrobePickLevel = 'mesh';
+  private lastWardrobeHoverMs = 0;
+  private lastWardrobeHoverId: string | null = null;
+  private wardrobePickFlashTimer: number | null = null;
   private readonly gltfLoader: GLTFLoader;
 
   private currentVrm: VRM | null = null;
@@ -399,6 +414,8 @@ export class VrmBenchEngine implements EngineLifecycle {
   private readonly boundContextLost: (e: Event) => void;
   private readonly boundContextRestored: () => void;
   private readonly boundPointerDown: (e: PointerEvent) => void;
+  private readonly boundPointerMove: (e: PointerEvent) => void;
+  private readonly boundPointerLeave: () => void;
   private readonly boundPointerUp: (e: PointerEvent) => void;
   private readonly boundPointerCancel: () => void;
 
@@ -684,6 +701,27 @@ export class VrmBenchEngine implements EngineLifecycle {
       const moveDist = Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY);
       const tapDuration = now - this.pointerDownTime;
 
+      if (this.wardrobePickMode && moveDist < 10 && tapDuration < 320) {
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+          const hit = this.wardrobeController.pickAtNdc(
+            ndcX,
+            ndcY,
+            this.activeCamera,
+            this.wardrobePickLevel,
+          );
+          if (hit) {
+            this.callbacks.onWardrobePick?.({
+              target: hit,
+              shiftKey: e.shiftKey || e.ctrlKey || e.metaKey,
+            });
+          }
+        }
+        return;
+      }
+
       if (moveDist < 12 && tapDuration < 260) {
         const sinceLast = now - this.lastTapTime;
         const distFromLast = Math.hypot(e.clientX - this.lastTapX, e.clientY - this.lastTapY);
@@ -698,11 +736,49 @@ export class VrmBenchEngine implements EngineLifecycle {
       }
     };
 
+    this.boundPointerMove = (e: PointerEvent) => {
+      if (!this.wardrobePickMode || !this.currentVrm) return;
+      if (e.pointerType === 'touch' || e.buttons !== 0 || this.isGizmoDragging) return;
+      const now = performance.now();
+      if (now - this.lastWardrobeHoverMs < 32) return;
+      this.lastWardrobeHoverMs = now;
+
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      const hit = this.wardrobeController.pickAtNdc(
+        ndcX,
+        ndcY,
+        this.activeCamera,
+        this.wardrobePickLevel,
+      );
+      const nextId = hit?.id ?? null;
+      if (nextId !== this.lastWardrobeHoverId) {
+        this.lastWardrobeHoverId = nextId;
+        this.wardrobeController.setHoveredTargets(nextId ? [nextId] : []);
+        this.callbacks.onWardrobeHoverTarget?.(hit);
+        this.renderLiveFrame();
+      }
+    };
+
+    this.boundPointerLeave = () => {
+      if (!this.wardrobePickMode) return;
+      if (this.lastWardrobeHoverId !== null) {
+        this.lastWardrobeHoverId = null;
+        this.wardrobeController.clearHighlight();
+        this.callbacks.onWardrobeHoverTarget?.(null);
+        if (!this.disposed) this.renderLiveFrame();
+      }
+    };
+
     this.boundPointerCancel = () => {
       this.activePointerCount = 0;
     };
 
     canvas.addEventListener('pointerdown', this.boundPointerDown);
+    canvas.addEventListener('pointermove', this.boundPointerMove);
+    canvas.addEventListener('pointerleave', this.boundPointerLeave);
     canvas.addEventListener('pointerup', this.boundPointerUp);
     canvas.addEventListener('pointercancel', this.boundPointerCancel);
 
@@ -1020,6 +1096,7 @@ export class VrmBenchEngine implements EngineLifecycle {
       this.currentVrm,
       isInspect && Boolean(this.inspectSettings.wireframe),
     );
+    this.wardrobeController.syncHighlightTransform();
     this.renderer.render(this.scene, this.activeCamera);
     this.renderLiveOverlay(pose);
   }
@@ -1174,6 +1251,13 @@ export class VrmBenchEngine implements EngineLifecycle {
       throw new Error('This file is a glTF/GLB asset, not a VRM avatar.');
     }
 
+    // Capture GLTF parser associations before optimization so Wardrobe maps 1:1 to raw binary primitives
+    const gltfAssociations = new Map<unknown, GltfParserAssociation>(
+      gltf.parser?.associations
+        ? (gltf.parser.associations as Map<unknown, GltfParserAssociation>).entries()
+        : [],
+    );
+
     // Optimize geometry & skeleton and unify VRM 0.x / 1.0 forward facing (+Z)
     VRMUtils.removeUnnecessaryVertices(gltf.scene);
     VRMUtils.combineSkeletons(gltf.scene);
@@ -1278,8 +1362,12 @@ export class VrmBenchEngine implements EngineLifecycle {
 
     this.currentModelInfo = info;
 
-    // Discover dynamic parameters (expressions, spring bones, look-at, materials) for the open model
+    // Discover dynamic parameters (expressions, spring bones, look-at, materials) and Wardrobe primitives
     this.lookController.attachVrm(vrm, this.avatarRoot);
+    this.wardrobeController.attachVrm(vrm, gltfAssociations);
+    this.setWardrobePickMode(false);
+    this.syncWardrobeLookParams();
+    this.emitWardrobeState();
     this.emitLookState();
 
     // Auto-render a clean rest-pose portrait thumbnail directly from the engine (ignoring embedded VRM thumbnail)
@@ -1563,12 +1651,16 @@ export class VrmBenchEngine implements EngineLifecycle {
       };
     }
 
+    this.clearWardrobeFlashTimer();
+    this.wardrobeController.attachVrm(null, null);
+    this.setWardrobePickMode(false);
     if (this.currentVrm) {
       this.avatarRoot.remove(this.currentVrm.scene);
       VRMUtils.deepDispose(this.currentVrm.scene);
       this.currentVrm = null;
     }
     this.lookController.attachVrm(null, null);
+    this.emitWardrobeState();
     this.restSoleBaseline = null;
     this.rawRestSoleBaseline = null;
     this.rawModelHealth = null;
@@ -3659,6 +3751,221 @@ export class VrmBenchEngine implements EngineLifecycle {
     return this.lookController.getState(section);
   }
 
+  private clearWardrobeFlashTimer(): void {
+    if (this.wardrobePickFlashTimer !== null) {
+      window.clearTimeout(this.wardrobePickFlashTimer);
+      this.wardrobePickFlashTimer = null;
+    }
+  }
+
+  private flashWardrobeHighlight(itemId: string): void {
+    this.clearWardrobeFlashTimer();
+    this.wardrobeController.setHoveredItem(itemId);
+    this.renderLiveFrame();
+    this.wardrobePickFlashTimer = window.setTimeout(() => {
+      this.wardrobePickFlashTimer = null;
+      this.wardrobeController.clearHighlight();
+      if (!this.disposed) this.renderLiveFrame();
+    }, 1100);
+  }
+
+  private syncWardrobeLookParams(): void {
+    this.lookController.setWardrobeParams(this.wardrobeController.getLookParameterBindings());
+  }
+
+  private emitWardrobeState(): void {
+    this.callbacks.onWardrobeChange?.(this.wardrobeController.getState());
+  }
+
+  public getWardrobeState(category?: WardrobeCategory): WardrobeState {
+    return this.wardrobeController.getState(category);
+  }
+
+  public setWardrobeHover(targetId: string | null): void {
+    this.clearWardrobeFlashTimer();
+    this.lastWardrobeHoverId = targetId;
+    this.wardrobeController.setHoveredItem(targetId);
+    this.renderLiveFrame();
+  }
+
+  public setWardrobeSelectedTargets(targetIds: string[]): void {
+    this.wardrobeController.setSelectedTargets(targetIds);
+    if (!this.disposed) this.renderLiveFrame();
+  }
+
+  public setWardrobePickMode(active: boolean): void {
+    this.wardrobePickMode = active;
+    if (!active) {
+      this.clearWardrobeFlashTimer();
+      this.lastWardrobeHoverId = null;
+      this.wardrobeController.clearHighlight();
+      this.callbacks.onWardrobeHoverTarget?.(null);
+    }
+    this.renderer.domElement.style.cursor = active ? 'crosshair' : '';
+    if (!this.disposed) this.renderLiveFrame();
+  }
+
+  public setWardrobePickLevel(level: WardrobePickLevel): void {
+    this.wardrobePickLevel = level;
+    if (this.lastWardrobeHoverId !== null) {
+      this.lastWardrobeHoverId = null;
+      this.wardrobeController.clearHighlight();
+      this.callbacks.onWardrobeHoverTarget?.(null);
+      if (!this.disposed) this.renderLiveFrame();
+    }
+  }
+
+  public describeWardrobeTarget(targetId: string): WardrobePickedTarget | null {
+    return this.wardrobeController.describeTarget(targetId);
+  }
+
+  public setWardrobeItems(
+    updates: Array<{ itemId: string; visible: boolean }>,
+  ): { ok: true; state: WardrobeState; updated: number } | { ok: false; message: string } {
+    // Group by target visibility so a batch hide/show records ONE clean undo step
+    const toShow = updates.filter((u) => u.visible).map((u) => u.itemId);
+    const toHide = updates.filter((u) => !u.visible).map((u) => u.itemId);
+    let updated = 0;
+    if (toShow.length > 0) {
+      const c = this.wardrobeController.setTargetsVisibility(toShow, true, true);
+      if (c === 0) {
+        return { ok: false, message: `Wardrobe target "${toShow[0]}" not found on the active model.` };
+      }
+      updated += c;
+    }
+    if (toHide.length > 0) {
+      const c = this.wardrobeController.setTargetsVisibility(toHide, false, true);
+      if (c === 0) {
+        return { ok: false, message: `Wardrobe target "${toHide[0]}" not found on the active model.` };
+      }
+      updated += c;
+    }
+    this.syncWardrobeLookParams();
+    this.backdropForceSample = true;
+    this.renderLiveFrame();
+    const state = this.wardrobeController.getState();
+    this.callbacks.onWardrobeChange?.(state);
+    this.emitLookState();
+    return { ok: true, state, updated };
+  }
+
+  public setWardrobeCategory(category: WardrobeCategory, visible: boolean): WardrobeState {
+    this.wardrobeController.setCategoryVisibility(category, visible);
+    this.syncWardrobeLookParams();
+    this.backdropForceSample = true;
+    this.renderLiveFrame();
+    const state = this.wardrobeController.getState();
+    this.callbacks.onWardrobeChange?.(state);
+    this.emitLookState();
+    return state;
+  }
+
+  public soloWardrobeTargets(
+    targetIds: string[] | null,
+  ): { ok: true; state: WardrobeState } | { ok: false; message: string } {
+    if (!this.wardrobeController.soloTargets(targetIds)) {
+      return {
+        ok: false,
+        message: `Wardrobe target "${targetIds?.[0] ?? ''}" not found on the active model.`,
+      };
+    }
+    this.syncWardrobeLookParams();
+    this.backdropForceSample = true;
+    this.renderLiveFrame();
+    const state = this.wardrobeController.getState();
+    this.callbacks.onWardrobeChange?.(state);
+    this.emitLookState();
+    return { ok: true, state };
+  }
+
+  public soloWardrobeItem(
+    itemId: string | null,
+  ): { ok: true; state: WardrobeState } | { ok: false; message: string } {
+    return this.soloWardrobeTargets(itemId ? [itemId] : null);
+  }
+
+  public undoWardrobe(): WardrobeState {
+    this.wardrobeController.undo();
+    this.syncWardrobeLookParams();
+    this.backdropForceSample = true;
+    this.renderLiveFrame();
+    const state = this.wardrobeController.getState();
+    this.callbacks.onWardrobeChange?.(state);
+    this.emitLookState();
+    return state;
+  }
+
+  public splitWardrobeItem(
+    itemId: string,
+    split: boolean,
+  ): { ok: true; state: WardrobeState; shellCount: number } | { ok: false; message: string } {
+    const res = this.wardrobeController.setPrimitiveSplit(itemId, split);
+    if (!res.ok) return { ok: false, message: res.message ?? 'Cannot split piece.' };
+    this.syncWardrobeLookParams();
+    this.backdropForceSample = true;
+    this.renderLiveFrame();
+    const state = this.wardrobeController.getState();
+    this.callbacks.onWardrobeChange?.(state);
+    this.emitLookState();
+    return { ok: true, state, shellCount: res.shellCount };
+  }
+
+  public focusWardrobeTargets(targetIds: string[], instant = false): CameraState | null {
+    const box = this.wardrobeController.computeTargetsWorldBounds(targetIds);
+    if (!box) return null;
+
+    box.getCenter(_center);
+    box.getSize(_size);
+    const spanY = Math.max(_size.y, 0.22);
+    const spanX = Math.max(_size.x, 0.22);
+    const spanZ = Math.max(_size.z, 0.22);
+
+    _goalTarget.copy(_center);
+    _offset.copy(this.activeCamera.position).sub(this.controls.target);
+    if (_offset.lengthSq() < 1e-6) {
+      _offset.set(0.25, 0.1, 1);
+    }
+    _offset.normalize();
+
+    const horizSpan = Math.abs(_offset.z) * spanX + Math.abs(_offset.x) * spanZ;
+    const dist = this.computeFramingDistance(spanY, Math.max(horizSpan, 0.22), 1.48, 1.38);
+    _goalPos.copy(_goalTarget).addScaledVector(_offset, Math.max(dist, 0.4));
+    this.goalOrthoHalfHeight = this.computeOrthoHalfHeight(
+      spanY,
+      Math.max(horizSpan, 0.22),
+      1.48,
+      1.38,
+    );
+
+    this.cameraPreset = 'custom';
+    this.orthoCamera.zoom = 1;
+    this.callbacks.onCameraMetaChange?.(this.cameraPreset, this.cameraProjection);
+    this.startCameraTransition(instant);
+    return this.getCameraState();
+  }
+
+  public focusWardrobeItem(itemId: string, instant = false): CameraState | null {
+    return this.focusWardrobeTargets([itemId], instant);
+  }
+
+  public resetWardrobe(): WardrobeState {
+    this.wardrobeController.resetAll();
+    this.syncWardrobeLookParams();
+    this.backdropForceSample = true;
+    this.renderLiveFrame();
+    const state = this.wardrobeController.getState();
+    this.callbacks.onWardrobeChange?.(state);
+    this.emitLookState();
+    return state;
+  }
+
+  public buildWardrobeKeepSpecs(
+    scope: 'visible' | 'selection' | 'item',
+    targetIds?: string[] | string,
+  ): { specs: PrimitiveKeepSpec[]; itemLabel?: string } {
+    return this.wardrobeController.buildKeepSpecs(scope, targetIds);
+  }
+
   public setLookParameters(
     values: Record<string, number | boolean>,
   ): { ok: true; state: LookState; updated: string[] } | { ok: false; error: ParameterApplyError } {
@@ -3672,6 +3979,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.renderLiveFrame();
     const state = this.lookController.getState();
     this.callbacks.onLookChange?.(state);
+    this.emitWardrobeState();
     return { ok: true, state, updated: res.updated };
   }
 
@@ -3687,6 +3995,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.renderLiveFrame();
     const state = this.lookController.getState();
     this.callbacks.onLookChange?.(state);
+    this.emitWardrobeState();
     return { applied, skipped, state };
   }
 
@@ -3696,6 +4005,12 @@ export class VrmBenchEngine implements EngineLifecycle {
   }): { ok: true; state: LookState; resetIds: string[] } | { ok: false; error: ParameterApplyError } {
     const res = this.lookController.resetParameters(options);
     if (!res.ok) return res;
+    if (!options?.section || options.section === 'wardrobe') {
+      if (!options?.ids) {
+        this.wardrobeController.resetAll();
+        this.syncWardrobeLookParams();
+      }
+    }
     if (this.currentVrm) {
       this.lookController.syncLookAtTargetPosition();
       this.currentVrm.update(0);
@@ -3704,6 +4019,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.renderLiveFrame();
     const state = this.lookController.getState();
     this.callbacks.onLookChange?.(state);
+    this.emitWardrobeState();
     return { ok: true, state, resetIds: res.resetIds };
   }
 
@@ -4277,14 +4593,14 @@ export class VrmBenchEngine implements EngineLifecycle {
           this.inspectSettings.canvasMode === 'inspect'
             ? '#2b3038'
             : this.currentTheme === 'dark'
-              ? '#242729'
-              : '#ebece9';
+              ? '#191919'
+              : '#fcfcfc';
         const borderColor =
           this.inspectSettings.canvasMode === 'inspect'
             ? '#4a525e'
             : this.currentTheme === 'dark'
-              ? '#3d4246'
-              : '#c8ccc8';
+              ? '#262626'
+              : '#e0e0e0';
 
         const drawMedia = (
           ctx: CanvasRenderingContext2D,
@@ -4876,6 +5192,8 @@ export class VrmBenchEngine implements EngineLifecycle {
     canvas.removeEventListener('webglcontextlost', this.boundContextLost);
     canvas.removeEventListener('webglcontextrestored', this.boundContextRestored);
     canvas.removeEventListener('pointerdown', this.boundPointerDown);
+    canvas.removeEventListener('pointermove', this.boundPointerMove);
+    canvas.removeEventListener('pointerleave', this.boundPointerLeave);
     canvas.removeEventListener('pointerup', this.boundPointerUp);
     canvas.removeEventListener('pointercancel', this.boundPointerCancel);
 
@@ -4883,9 +5201,11 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.backdropCanvas = null;
     this.backdropCtx = null;
 
+    this.clearWardrobeFlashTimer();
     this.liveWireframe.detach(this.scene);
     this.clearAllAnimations(false);
     this.unloadModel(false);
+    this.wardrobeController.dispose();
     this.transformControls.dispose();
     this.controls.dispose();
     this.grid.dispose();

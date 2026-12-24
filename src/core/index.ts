@@ -5,8 +5,10 @@ export {
   EMPTY_LIBRARY_STATS,
   EMPTY_LOOK_STATE,
   EMPTY_POSE_SCULPT_STATE,
+  EMPTY_WARDROBE_STATE,
   IDENTITY_VRM_REPAIR_PATCH,
   POSE_SCULPT_PRESET_IDS,
+  WARDROBE_CATEGORIES,
 } from './types';
 export type {
   ActiveAnimationLayer,
@@ -69,6 +71,14 @@ export type {
   VrmFileMetadata,
   VrmRepairPatch,
   VrmaExportStats,
+  WardrobeCategory,
+  WardrobeGltfRef,
+  WardrobeHiddenPiece,
+  WardrobeItem,
+  WardrobeMeshGroup,
+  WardrobePickedTarget,
+  WardrobePickLevel,
+  WardrobeState,
 } from './types';
 export {
   buildPatchedVrmFileName,
@@ -76,6 +86,27 @@ export {
   patchVrmBinary,
 } from './vrmRepair';
 export type { PatchedVrmResult, VrmPatchSummary } from './vrmRepair';
+export {
+  buildExtractedGlbFileName,
+  buildStrippedVrmFileName,
+  decomposeConnectedShells,
+  extractGlbBinary,
+  MAX_INDIVIDUAL_SHELLS,
+  packGlbBinary,
+  parseGlbBinary,
+  stripVrmBinary,
+} from './vrmWardrobeBinary';
+export type {
+  ConnectedShell,
+  ConnectedShellDecomposition,
+  ExtractGlbOptions,
+  ExtractGlbResult,
+  ExtractGlbSummary,
+  PrimitiveKeepSpec,
+  StripVrmOptions,
+  StripVrmResult,
+  StripVrmSummary,
+} from './vrmWardrobeBinary';
 export {
   assessModelWeight,
   BONE_MARKER_BY_ID,

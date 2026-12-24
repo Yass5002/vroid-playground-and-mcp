@@ -1,5 +1,4 @@
-import tailwindcss from '@tailwindcss/vite';
-import react from '@vitejs/plugin-react';
+import angular from '@analogjs/vite-plugin-angular';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -102,8 +101,7 @@ export default defineConfig(() => {
 
   return {
     plugins: [
-      react(),
-      tailwindcss(),
+      angular(),
       bridge.plugin,
       lanQrPlugin(bridge.getPairingToken),
       VitePWA({
@@ -121,8 +119,8 @@ export default defineConfig(() => {
           short_name: 'VRM Bench',
           description:
             'An offline-first, mobile-friendly Three.js test bench and debugger for VRM 0.x and 1.0 avatars.',
-          theme_color: '#f7f8f6',
-          background_color: '#ebece9',
+          theme_color: '#191919',
+          background_color: '#191919',
           display: 'standalone',
           start_url: '/',
           scope: '/',

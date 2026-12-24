@@ -1,0 +1,1567 @@
+import { computed, DestroyRef, effect, inject, Injectable, signal } from '@angular/core';
+import {
+  BenchBridgeClient,
+  BenchCommandExecutor,
+  clearCachedSamples,
+  getCachedSample,
+  useBenchStore,
+  type ActiveHandPresetId,
+  type AnimationRetargetSummary,
+  type CameraPreset,
+  type CameraProjection,
+  type ClipDiagnosticsReport,
+  type DprPreset,
+  type InspectSettings,
+  type LookParameterSection,
+  type PoseKeyframeMask,
+  type PoseSculptPresetId,
+  type PoseTelemetry,
+  type ReferenceMediaMode,
+  type ReferenceMediaPatch,
+  type RetargetConfig,
+  type ScreenshotResult,
+  type VrmHumanBoneName,
+  type VrmRepairPatch,
+  type WardrobePickLevel,
+} from '../../core';
+import { VrmBenchEngine } from '../../engine';
+import { BenchStateService } from './bench-state.service';
+
+export interface PaletteAction {
+  id: string;
+  label: string;
+  group: string;
+  shortcut?: string;
+  keywords?: string;
+  run: () => void;
+}
+
+export interface RetargetExportOptions {
+  includeLayers?: boolean;
+  includeLookExpressions?: boolean;
+  optimize?: boolean;
+}
+
+@Injectable({ providedIn: 'root' })
+export class BenchWorkbenchService {
+  private readonly destroyRef = inject(DestroyRef);
+  readonly state = inject(BenchStateService);
+
+  private engine: VrmBenchEngine | null = null;
+  private executor: BenchCommandExecutor | null = null;
+  private bridge: BenchBridgeClient | null = null;
+
+  private fileInputEl: HTMLInputElement | null = null;
+  private animationInputEl: HTMLInputElement | null = null;
+  private referenceInputEl: HTMLInputElement | null = null;
+
+  readonly engineReady = signal<boolean>(false);
+  readonly retargetSummary = signal<AnimationRetargetSummary | null>(null);
+  readonly retargetDiagnostics = signal<ClipDiagnosticsReport | null>(null);
+  readonly retargetError = signal<string | null>(null);
+
+  readonly poseTelemetry = signal<PoseTelemetry | null>(null);
+  readonly poseError = signal<string | null>(null);
+  readonly poseIncludeAllBones = signal<boolean>(false);
+  readonly sculptError = signal<string | null>(null);
+
+  readonly hasDesktopTimeline = computed(() => {
+    const model = this.state.model();
+    const anim = this.state.animation();
+    return Boolean(model && anim.clips.some((c) => c.id === anim.activeClipId));
+  });
+
+  private poseIntervalId: number | null = null;
+
+  constructor() {
+    // Sync HTML theme class (.dark-theme / .light-theme), theme-color meta, and Three.js engine backdrop
+    effect(() => {
+      const theme = this.state.theme();
+      const root = document.documentElement;
+      const isDark = theme === 'dark';
+      root.classList.toggle('dark-theme', isDark);
+      root.classList.toggle('light-theme', !isDark);
+      root.setAttribute('data-theme', theme);
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) {
+        metaTheme.setAttribute('content', isDark ? '#191919' : '#fcfcfc');
+      }
+      this.engine?.setTheme(theme);
+    });
+
+    // Auto-close manual pairing dialog once paired
+    effect(() => {
+      const status = this.state.bridgeStatus();
+      if (status === 'paired' || status === 'ai_connected') {
+        this.state.pairModalOpen.set(false);
+      }
+    });
+
+    // Check IndexedDB cache whenever sample URL changes
+    effect((onCleanup) => {
+      const url = this.state.sampleUrl();
+      let cancelled = false;
+      void getCachedSample(url).then((record) => {
+        if (!cancelled) {
+          useBenchStore.getState().setSampleCached(Boolean(record));
+        }
+      });
+      onCleanup(() => {
+        cancelled = true;
+      });
+    });
+
+    // Re-measure viewport when layout geometry changes
+    effect(() => {
+      this.state.desktopPanelOpen();
+      this.state.desktopPanelWidth();
+      this.hasDesktopTimeline();
+      const ref = this.state.referenceMedia();
+      void ref?.mode;
+      void ref?.visible;
+      this.handleViewportResize();
+    });
+
+    // Mobile bottom-sheet inset
+    effect((onCleanup) => {
+      const open = this.state.sheetOpen();
+      const ready = this.engineReady();
+      if (!ready || !this.engine) return;
+      const updateInset = () => {
+        if (!this.engine) return;
+        if (window.innerWidth < 768 && useBenchStore.getState().sheetOpen) {
+          this.engine.setViewportInset({ bottom: Math.round(window.innerHeight * 0.42), right: 0 });
+        } else {
+          this.engine.setViewportInset({ bottom: 0, right: 0 });
+        }
+      };
+      void open;
+      updateInset();
+      window.addEventListener('resize', updateInset);
+      onCleanup(() => window.removeEventListener('resize', updateInset));
+    });
+
+    // Sync Wardrobe pick level, selection, and pick mode
+    effect(() => {
+      const level = this.state.wardrobePickLevel();
+      if (this.engineReady()) {
+        this.engine?.setWardrobePickLevel(level);
+      }
+    });
+
+    effect(() => {
+      const ids = this.state.wardrobeSelectedIds();
+      if (this.engineReady()) {
+        this.engine?.setWardrobeSelectedTargets(ids);
+      }
+    });
+
+    effect((onCleanup) => {
+      const pickMode = this.state.wardrobePickMode();
+      if (!this.engineReady()) return;
+      this.engine?.setWardrobePickMode(pickMode);
+      if (!pickMode) {
+        this.engine?.setWardrobeHover(null);
+        useBenchStore.getState().setWardrobeHoveredTarget(null);
+        return;
+      }
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          useBenchStore.getState().setWardrobePickMode(false);
+          return;
+        }
+        if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+          const tag = (e.target as HTMLElement | null)?.tagName;
+          if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+          if (useBenchStore.getState().wardrobe.canUndo) {
+            e.preventDefault();
+            void this.executor?.execute('wardrobe.undo', {}, { source: 'human' });
+          }
+        }
+      };
+      window.addEventListener('keydown', onKeyDown);
+      onCleanup(() => window.removeEventListener('keydown', onKeyDown));
+    });
+
+    // Pose telemetry live refresh
+    effect(() => {
+      const open = this.state.poseCardOpen();
+      const activeId = this.state.activeModelId();
+      const anim = this.state.animation();
+      const lookChanged = this.state.look().changedCount;
+      this.retargetSummary();
+      this.poseIncludeAllBones();
+      void anim.activeClipId;
+      void anim.timeSec;
+      void anim.layers.length;
+      void lookChanged;
+
+      if (!open) return;
+      if (!activeId) {
+        useBenchStore.getState().setPoseCardOpen(false);
+        this.poseTelemetry.set(null);
+        return;
+      }
+      void this.refreshPoseTelemetry();
+    });
+
+    effect(() => {
+      const open = this.state.poseCardOpen();
+      const activeId = this.state.activeModelId();
+      const playing = this.state.animation().playing;
+      if (this.poseIntervalId !== null) {
+        window.clearInterval(this.poseIntervalId);
+        this.poseIntervalId = null;
+      }
+      if (open && activeId && playing) {
+        this.poseIntervalId = window.setInterval(() => {
+          void this.refreshPoseTelemetry();
+        }, 200);
+      }
+    });
+
+    // Retarget clip lifecycle
+    effect(() => {
+      const clipId = this.state.retargetClipId();
+      this.state.activeModelId();
+      const clips = this.state.animation().clips;
+      if (!clipId) {
+        this.retargetSummary.set(null);
+        this.retargetDiagnostics.set(null);
+        this.retargetError.set(null);
+        return;
+      }
+      const exists = clips.some((c) => c.id === clipId && c.retargetable);
+      if (!exists) {
+        useBenchStore.getState().setRetargetClipId(null);
+        return;
+      }
+      void this.refreshRetargetSummary(clipId);
+    });
+
+    // Global desktop keyboard shortcuts
+    const onGlobalKeyDown = (e: KeyboardEvent) => this.handleGlobalKeyDown(e);
+    window.addEventListener('keydown', onGlobalKeyDown);
+
+    this.destroyRef.onDestroy(() => {
+      window.removeEventListener('keydown', onGlobalKeyDown);
+      if (this.poseIntervalId !== null) {
+        window.clearInterval(this.poseIntervalId);
+        this.poseIntervalId = null;
+      }
+      this.unmountViewport();
+    });
+  }
+
+  getEngine(): VrmBenchEngine | null {
+    return this.engine;
+  }
+
+  registerFileInputs(
+    modelInput: HTMLInputElement | null,
+    animationInput: HTMLInputElement | null,
+    referenceInput: HTMLInputElement | null,
+  ): void {
+    this.fileInputEl = modelInput;
+    this.animationInputEl = animationInput;
+    this.referenceInputEl = referenceInput;
+  }
+
+  mountViewport(container: HTMLDivElement): void {
+    if (this.engine) return;
+    const executor = new BenchCommandExecutor(() => this.engine);
+    this.executor = executor;
+
+    try {
+      const initialState = useBenchStore.getState();
+      const engine = new VrmBenchEngine(
+        container,
+        initialState.theme,
+        {
+          onTransformChange: (transform) => useBenchStore.getState().setAvatarTransform(transform),
+          onAnimationChange: (animState) => useBenchStore.getState().setAnimation(animState),
+          onLookChange: (lookState) => useBenchStore.getState().setLook(lookState),
+          onWardrobeChange: (wardrobeState) => useBenchStore.getState().setWardrobe(wardrobeState),
+          onWardrobePick: ({ target, shiftKey }) => {
+            const store = useBenchStore.getState();
+            store.toggleWardrobeSelectedId(target.id, shiftKey || store.wardrobeMultiSelect);
+            if (window.innerWidth >= 768) {
+              store.setActiveTab('look');
+            }
+          },
+          onWardrobeHoverTarget: (target) =>
+            useBenchStore.getState().setWardrobeHoveredTarget(target),
+          onPoseSculptChange: (sculptState) => useBenchStore.getState().setPoseSculpt(sculptState),
+          onCameraMetaChange: (preset, projection) =>
+            useBenchStore.getState().setCameraMeta(preset, projection),
+          onPerfUpdate: (stats) => useBenchStore.getState().setPerf(stats),
+          onContextLost: () => {
+            useBenchStore.getState().setLoadStatus({
+              phase: 'error',
+              error: '3D view paused. Reload to restore.',
+            });
+          },
+          onContextRestored: () => {
+            useBenchStore.getState().setLoadStatus({ phase: 'idle' });
+          },
+        },
+        initialState.inspect,
+      );
+      this.engine = engine;
+      engine.setDprPreset(initialState.dprPreset);
+      useBenchStore.getState().setLook(engine.getLookState());
+      useBenchStore.getState().setWardrobe(engine.getWardrobeState());
+      this.engineReady.set(true);
+      void executor.hydrateFromLibrary();
+    } catch {
+      useBenchStore.getState().setWebglUnavailable(true);
+    }
+
+    const bridge = new BenchBridgeClient(executor);
+    this.bridge = bridge;
+    void bridge.start();
+  }
+
+  unmountViewport(): void {
+    this.engineReady.set(false);
+    this.bridge?.dispose();
+    this.bridge = null;
+    this.engine?.dispose();
+    this.engine = null;
+    this.executor = null;
+  }
+
+  handleViewportResize(): void {
+    requestAnimationFrame(() => this.engine?.handleResize());
+  }
+
+  // ---- File Pickers & Drag-and-Drop ----
+  openFilePicker(): void {
+    if (!this.fileInputEl) return;
+    this.fileInputEl.value = '';
+    this.fileInputEl.click();
+  }
+
+  openAnimationPicker(): void {
+    if (!this.animationInputEl) return;
+    this.animationInputEl.value = '';
+    this.animationInputEl.click();
+  }
+
+  openReferencePicker(): void {
+    if (!this.referenceInputEl) return;
+    this.referenceInputEl.value = '';
+    this.referenceInputEl.click();
+  }
+
+  async loadFile(file: File): Promise<void> {
+    await this.executor?.loadLocalFile(file);
+  }
+
+  async loadAnimationFile(file: File): Promise<void> {
+    await this.executor?.loadLocalAnimationFile(file);
+  }
+
+  async loadReferenceFile(file: File): Promise<void> {
+    const lower = file.name.toLowerCase();
+    const isVideo =
+      file.type.startsWith('video/') ||
+      lower.endsWith('.mp4') ||
+      lower.endsWith('.webm') ||
+      lower.endsWith('.mov') ||
+      lower.endsWith('.ogv');
+    const url = URL.createObjectURL(file);
+    await this.executor?.execute(
+      'reference.load',
+      {
+        url,
+        kind: isVideo ? 'video' : 'image',
+        name: file.name,
+        isObjectUrl: true,
+        mode: 'split',
+      },
+      { source: 'human' },
+    );
+  }
+
+  async dropFile(file: File): Promise<void> {
+    const lower = file.name.toLowerCase();
+    if (
+      file.type.startsWith('video/') ||
+      file.type.startsWith('image/') ||
+      /\.(mp4|webm|mov|ogv|png|jpg|jpeg|webp|gif)$/.test(lower)
+    ) {
+      await this.loadReferenceFile(file);
+      return;
+    }
+    if (/\.(vrma|fbx|glb|gltf|json)$/.test(lower)) {
+      useBenchStore.getState().setActiveTab('animation');
+      await this.loadAnimationFile(file);
+      return;
+    }
+    await this.loadFile(file);
+  }
+
+  // ---- Reference Media ----
+  configureReference(patch: ReferenceMediaPatch): void {
+    void this.executor?.execute('reference.configure', patch, { source: 'human' });
+  }
+
+  clearReference(): void {
+    void this.executor?.execute('reference.clear', {}, { source: 'human' });
+  }
+
+  toggleReferenceVisible(): void {
+    const current = useBenchStore.getState().referenceMedia;
+    if (!current) return;
+    void this.executor?.execute('reference.configure', { visible: !current.visible }, { source: 'human' });
+  }
+
+  // ---- Models & Library ----
+  async loadSample(): Promise<void> {
+    await this.executor?.execute('model.load', { source: 'sample' }, { source: 'human' });
+  }
+
+  unloadModel(): void {
+    void this.executor?.execute('model.unload', { resetView: true }, { source: 'human' });
+  }
+
+  selectModel(modelId: string): void {
+    void this.executor?.execute('model.select', { modelId, instant: false }, { source: 'human' });
+  }
+
+  removeModel(modelId?: string, all = false): void {
+    void this.executor?.execute(
+      'model.remove',
+      { ...(modelId ? { modelId } : {}), all },
+      { source: 'human' },
+    );
+  }
+
+  renameModel(modelId: string, name: string): void {
+    void this.executor?.execute('model.rename', { modelId, name }, { source: 'human' });
+  }
+
+  openModelInfo(modelId: string): void {
+    useBenchStore.getState().setInfoModelId(modelId);
+  }
+
+  async openModelRepair(modelId?: string): Promise<void> {
+    const store = useBenchStore.getState();
+    if (modelId && store.activeModelId !== modelId) {
+      const res = await this.executor?.execute(
+        'model.select',
+        { modelId, instant: false },
+        { source: 'human' },
+      );
+      if (!res?.ok) return;
+    }
+    const nextStore = useBenchStore.getState();
+    if (!nextStore.model || !nextStore.modelHealth) return;
+    nextStore.setImportCheckDismissedId(nextStore.model.id);
+    nextStore.setRepairPanelOpen(true);
+    if (window.innerWidth < 768) {
+      nextStore.setSheetOpen(false);
+    }
+  }
+
+  closeRepairPanel(): void {
+    this.engine?.setRepairPreview(null);
+    const store = useBenchStore.getState();
+    store.setRepairPreviewActive(false);
+    store.setRepairPanelOpen(false);
+  }
+
+  dismissImportCheck(): void {
+    const store = useBenchStore.getState();
+    if (store.model) {
+      store.setImportCheckDismissedId(store.model.id);
+    }
+  }
+
+  previewRepairPatch(patch: VrmRepairPatch | null): void {
+    if (!this.engine) return;
+    const active = this.engine.setRepairPreview(patch);
+    useBenchStore.getState().setRepairPreviewActive(active);
+  }
+
+  private downloadBinaryFile(bytes: Uint8Array, fileName: string, mime = 'model/gltf-binary'): void {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const blob = new Blob([copy], { type: mime });
+    const url = URL.createObjectURL(blob);
+    try {
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }
+
+  async exportFixedVrm(patch: VrmRepairPatch): Promise<void> {
+    if (!this.executor) throw new Error('Engine is not ready.');
+    const patched = await this.executor.buildPatchedActiveModel(patch);
+    this.downloadBinaryFile(patched.bytes, patched.fileName);
+    useBenchStore.getState().setLibraryNotice(`Exported "${patched.fileName}".`);
+  }
+
+  async saveFixedCopy(patch: VrmRepairPatch): Promise<void> {
+    if (!this.executor) throw new Error('Engine is not ready.');
+    const res = await this.executor.execute(
+      'model.repair',
+      {
+        action: 'saveCopy',
+        offsetX: patch.offsetX,
+        offsetY: patch.offsetY,
+        offsetZ: patch.offsetZ,
+        scale: patch.scale,
+      },
+      { source: 'human' },
+    );
+    if (!res.ok) throw new Error(res.error.message);
+    useBenchStore.getState().setRepairPanelOpen(false);
+  }
+
+  focusFeet(view: 'side' | 'front'): void {
+    this.engine?.focusFeetOrtho(view, false);
+  }
+
+  async clearStorage(): Promise<void> {
+    await this.executor?.execute('library.clear', { target: 'all' }, { source: 'human' });
+    await clearCachedSamples();
+    useBenchStore.getState().setSampleCached(false);
+  }
+
+  openLibrary(): void {
+    const store = useBenchStore.getState();
+    store.setActiveTab('model');
+    store.setSheetOpen(true);
+    store.setDesktopPanelOpen(true);
+  }
+
+  // ---- Look Parameters & Presets ----
+  setParameters(values: Record<string, number | boolean>): void {
+    void this.executor?.execute('parameters.set', { values }, { source: 'human' });
+  }
+
+  resetParameters(options?: { section?: LookParameterSection; ids?: string[] }): void {
+    void this.executor?.execute('parameters.reset', options ?? {}, { source: 'human' });
+  }
+
+  savePreset(name: string): void {
+    void this.executor?.execute('preset.save', { name, onlyChanged: true }, { source: 'human' });
+  }
+
+  applyPreset(presetId: string): void {
+    void this.executor?.execute('preset.apply', { presetId }, { source: 'human' });
+  }
+
+  renamePreset(presetId: string, name: string): void {
+    void this.executor?.execute('preset.rename', { presetId, name }, { source: 'human' });
+  }
+
+  deletePreset(presetId: string): void {
+    void this.executor?.execute('preset.delete', { presetId }, { source: 'human' });
+  }
+
+  importPreset(preset: {
+    format?: 'vrm-playground-preset';
+    version?: string;
+    name: string;
+    values: Record<string, number | boolean>;
+  }): void {
+    void this.executor?.execute('preset.import', { preset }, { source: 'human' });
+  }
+
+  // ---- Wardrobe ----
+  setWardrobeTargetsVisible(targetIds: string[], visible: boolean): void {
+    if (targetIds.length === 0) return;
+    void this.executor?.execute('wardrobe.set', { itemIds: targetIds, visible }, { source: 'human' });
+  }
+
+  soloWardrobeTargets(targetIds: string[] | null): void {
+    void this.executor?.execute(
+      'wardrobe.solo',
+      targetIds && targetIds.length > 0 ? { itemIds: targetIds } : { itemIds: null },
+      { source: 'human' },
+    );
+  }
+
+  focusWardrobeTargets(targetIds: string[]): void {
+    if (targetIds.length === 0) return;
+    void this.executor?.execute('wardrobe.focus', { itemIds: targetIds }, { source: 'human' });
+  }
+
+  hoverWardrobeTarget(targetId: string | null): void {
+    this.engine?.setWardrobeHover(targetId);
+  }
+
+  undoWardrobe(): void {
+    void this.executor?.execute('wardrobe.undo', {}, { source: 'human' });
+  }
+
+  resetWardrobe(): void {
+    void this.executor?.execute('wardrobe.reset', {}, { source: 'human' });
+  }
+
+  toggleWardrobePickMode(): void {
+    const store = useBenchStore.getState();
+    const next = !store.wardrobePickMode;
+    store.setWardrobePickMode(next);
+    if (next && window.innerWidth < 768) {
+      store.setSheetOpen(false);
+    }
+  }
+
+  exitWardrobePickMode(): void {
+    useBenchStore.getState().setWardrobePickMode(false);
+  }
+
+  setWardrobePickLevel(level: WardrobePickLevel): void {
+    useBenchStore.getState().setWardrobePickLevel(level);
+  }
+
+  toggleWardrobeMultiSelect(): void {
+    const store = useBenchStore.getState();
+    store.setWardrobeMultiSelect(!store.wardrobeMultiSelect);
+  }
+
+  clearWardrobeSelection(): void {
+    useBenchStore.getState().setWardrobeSelectedIds([]);
+  }
+
+  hideSelectedWardrobe(): void {
+    const store = useBenchStore.getState();
+    const ids = store.wardrobeSelectedIds;
+    if (ids.length === 0) return;
+    const anyVisible = ids.some((id) => {
+      const g = store.wardrobe.groups.find((gr) => gr.id === id);
+      if (g) return g.visibility !== 'hidden';
+      const it = store.wardrobe.items.find((i) => i.id === id);
+      if (it) return it.visible;
+      return !store.wardrobe.hiddenPieces.some((p) => p.id === id);
+    });
+    void this.executor?.execute('wardrobe.set', { itemIds: ids, visible: !anyVisible }, { source: 'human' });
+    if (anyVisible) {
+      store.setWardrobeSelectedIds([]);
+    }
+  }
+
+  soloSelectedWardrobe(): void {
+    const store = useBenchStore.getState();
+    const ids = store.wardrobeSelectedIds;
+    if (ids.length === 0) return;
+    const soloIds = store.wardrobe.soloIds;
+    const isSoloingThis =
+      Boolean(soloIds) &&
+      soloIds!.length === ids.length &&
+      ids.every((id) => soloIds!.includes(id));
+    void this.executor?.execute(
+      'wardrobe.solo',
+      { itemIds: isSoloingThis ? null : ids },
+      { source: 'human' },
+    );
+  }
+
+  async saveStrippedVrm(): Promise<void> {
+    if (!this.executor) throw new Error('Engine is not ready.');
+    const res = await this.executor.execute('wardrobe.stripVrm', { mode: 'saveCopy' }, { source: 'human' });
+    if (!res.ok) throw new Error(res.error.message);
+  }
+
+  async exportStrippedVrm(): Promise<void> {
+    if (!this.executor) throw new Error('Engine is not ready.');
+    const stripped = await this.executor.buildStrippedActiveVrm({ pruneOrphanSpringBones: true });
+    this.downloadBinaryFile(stripped.bytes, stripped.fileName);
+    useBenchStore.getState().setLookNotice(`Exported "${stripped.fileName}".`);
+  }
+
+  async extractWardrobeGlb(targetIds?: string[]): Promise<void> {
+    if (!this.executor) throw new Error('Engine is not ready.');
+    const extracted = await this.executor.buildExtractedGlb(
+      targetIds && targetIds.length > 0
+        ? { scope: 'selection', itemIds: targetIds }
+        : { scope: 'visible' },
+    );
+    this.downloadBinaryFile(extracted.bytes, extracted.fileName);
+    useBenchStore
+      .getState()
+      .setLookNotice(
+        `Extracted "${extracted.fileName}" (${extracted.summary.rigged ? 'rigged' : 'rigid'}).`,
+      );
+  }
+
+  async extractSelectedWardrobeGlb(): Promise<void> {
+    const ids = useBenchStore.getState().wardrobeSelectedIds;
+    if (ids.length === 0) return;
+    await this.extractWardrobeGlb(ids);
+  }
+
+  // ---- Animations & Retarget ----
+  renameAnimation(clipId: string, name: string): void {
+    void this.executor?.execute('animation.rename', { clipId, name }, { source: 'human' });
+  }
+
+  playAnimation(clipId?: string, restart = false): void {
+    void this.executor?.execute(
+      'animation.play',
+      { ...(clipId ? { clipId } : {}), restart },
+      { source: 'human' },
+    );
+  }
+
+  pauseAnimation(): void {
+    void this.executor?.execute('animation.pause', {}, { source: 'human' });
+  }
+
+  stopAnimation(): void {
+    void this.executor?.execute('animation.stop', { clearLayers: true }, { source: 'human' });
+  }
+
+  scrubAnimation(timeSec: number): void {
+    void this.executor?.execute('animation.scrub', { timeSec }, { source: 'human' });
+  }
+
+  stepAnimation(frames: number): void {
+    void this.executor?.execute('animation.step', { frames }, { source: 'human' });
+  }
+
+  configureAnimation(opts: { speed?: number; loop?: boolean }): void {
+    void this.executor?.execute('animation.configure', opts, { source: 'human' });
+  }
+
+  crossfadeAnimation(clipId: string): void {
+    void this.executor?.execute('animation.crossfade', { clipId, durationSec: 0.35 }, { source: 'human' });
+  }
+
+  layerAnimation(clipId: string, opts: { enabled: boolean; weight: number; additive: boolean }): void {
+    void this.executor?.execute(
+      'animation.layer',
+      { clipId, enabled: opts.enabled, weight: opts.weight, additive: opts.additive },
+      { source: 'human' },
+    );
+  }
+
+  unloadAnimation(clipId?: string, all = false): void {
+    void this.executor?.execute(
+      'animation.unload',
+      { ...(clipId ? { clipId } : {}), all },
+      { source: 'human' },
+    );
+  }
+
+  async refreshClipDiagnostics(clipId: string): Promise<void> {
+    const res = await this.executor?.execute(
+      'animation.analyze',
+      { clipId, evaluateRaw: false },
+      { source: 'human' },
+    );
+    if (res?.ok) {
+      this.retargetDiagnostics.set(res.data as ClipDiagnosticsReport);
+    }
+  }
+
+  async refreshRetargetSummary(clipId: string): Promise<void> {
+    const [summaryRes, diagRes] = await Promise.all([
+      this.executor?.execute('animation.retargetGet', { clipId }, { source: 'human' }),
+      this.executor?.execute('animation.analyze', { clipId, evaluateRaw: false }, { source: 'human' }),
+    ]);
+    if (summaryRes) {
+      if (summaryRes.ok) {
+        this.retargetSummary.set(summaryRes.data as AnimationRetargetSummary);
+        this.retargetError.set(null);
+      } else {
+        this.retargetError.set(summaryRes.error.message);
+      }
+    }
+    if (diagRes?.ok) {
+      this.retargetDiagnostics.set(diagRes.data as ClipDiagnosticsReport);
+    }
+  }
+
+  openRetarget(clipId: string): void {
+    useBenchStore.getState().setRetargetClipId(clipId);
+    this.retargetError.set(null);
+    void this.refreshRetargetSummary(clipId);
+  }
+
+  updateRetargetConfig(clipId: string, patch: Partial<RetargetConfig>): void {
+    void this.executor
+      ?.execute(
+        'animation.retargetSet',
+        { clipId, config: patch, reset: false, autoPolish: false },
+        { source: 'human' },
+      )
+      .then((res) => {
+        if (!res) return;
+        if (res.ok) {
+          const payload = res.data as { retarget?: AnimationRetargetSummary };
+          if (payload.retarget) this.retargetSummary.set(payload.retarget);
+          this.retargetError.set(null);
+          void this.refreshClipDiagnostics(clipId);
+        } else {
+          this.retargetError.set(res.error.message);
+        }
+      });
+  }
+
+  autoPolish(clipId: string): void {
+    void this.executor
+      ?.execute('animation.retargetSet', { clipId, autoPolish: true, reset: false }, { source: 'human' })
+      .then((res) => {
+        if (!res) return;
+        if (res.ok) {
+          const payload = res.data as {
+            retarget?: AnimationRetargetSummary;
+            diagnostics?: ClipDiagnosticsReport;
+          };
+          if (payload.retarget) this.retargetSummary.set(payload.retarget);
+          if (payload.diagnostics) this.retargetDiagnostics.set(payload.diagnostics);
+          else void this.refreshClipDiagnostics(clipId);
+          this.retargetError.set(null);
+        } else {
+          this.retargetError.set(res.error.message);
+        }
+      });
+  }
+
+  resetRetargetConfig(clipId: string): void {
+    void this.executor
+      ?.execute('animation.retargetSet', { clipId, reset: true, autoPolish: false }, { source: 'human' })
+      .then((res) => {
+        if (!res) return;
+        if (res.ok) {
+          const payload = res.data as { retarget?: AnimationRetargetSummary };
+          if (payload.retarget) this.retargetSummary.set(payload.retarget);
+          this.retargetError.set(null);
+          void this.refreshClipDiagnostics(clipId);
+        } else {
+          this.retargetError.set(res.error.message);
+        }
+      });
+  }
+
+  exportVrma(clipId: string, options?: RetargetExportOptions): void {
+    void this.executor
+      ?.execute(
+        'animation.exportVrma',
+        {
+          clipId,
+          includeLayers: options?.includeLayers ?? true,
+          includeLookExpressions: options?.includeLookExpressions ?? false,
+          ...(options?.optimize !== undefined ? { optimize: options.optimize } : {}),
+        },
+        { source: 'human' },
+      )
+      .then((res) => {
+        if (!res) return;
+        if (!res.ok) {
+          useBenchStore.getState().setAnimationError(res.error.message);
+          return;
+        }
+        const payload = res.data as { fileName: string; base64: string };
+        try {
+          const binary = atob(payload.base64);
+          const bytes = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i++) {
+            bytes[i] = binary.charCodeAt(i);
+          }
+          this.downloadBinaryFile(bytes, payload.fileName, 'application/octet-stream');
+        } catch {
+          useBenchStore.getState().setAnimationError('Could not save .vrma file.');
+        }
+      });
+  }
+
+  // ---- Pose Telemetry & Sculpt ----
+  async refreshPoseTelemetry(): Promise<void> {
+    const res = await this.executor?.execute(
+      'scene.getPose',
+      { includeAllBones: this.poseIncludeAllBones() },
+      { source: 'human' },
+    );
+    if (!res) return;
+    if (res.ok) {
+      this.poseTelemetry.set(res.data as PoseTelemetry);
+      this.poseError.set(null);
+    } else {
+      this.poseTelemetry.set(null);
+      this.poseError.set(res.error.message);
+    }
+  }
+
+  togglePoseCard(): void {
+    const store = useBenchStore.getState();
+    const nextOpen = !store.poseCardOpen;
+    store.setPoseCardOpen(nextOpen);
+    if (nextOpen) {
+      store.setActiveTab('animation');
+      store.setDesktopPanelOpen(true);
+      if (window.innerWidth < 768) store.setSheetOpen(true);
+      void this.refreshPoseTelemetry();
+    }
+  }
+
+  openSculpt(opts?: { timeSec?: number; clipId?: string; mask?: PoseKeyframeMask }): void {
+    this.sculptError.set(null);
+    useBenchStore.getState().setRetargetClipId(null);
+    void this.executor?.execute('pose.sculptStart', opts ?? {}, { source: 'human' }).then((res) => {
+      if (!res) return;
+      if (res.ok) {
+        useBenchStore.getState().setSculptModalOpen(true);
+      } else {
+        this.sculptError.set(res.error.message);
+      }
+    });
+  }
+
+  sculptSetBones(opts: {
+    bones?: Partial<Record<VrmHumanBoneName, [number, number, number]>>;
+    handPreset?: { hand: 'left' | 'right' | 'both'; preset: ActiveHandPresetId; strength?: number };
+    sculptPreset?: PoseSculptPresetId;
+    mask?: PoseKeyframeMask;
+  }): void {
+    void this.executor?.execute('pose.sculptSet', opts, { source: 'human' }).then((res) => {
+      if (res && !res.ok) this.sculptError.set(res.error.message);
+      else this.sculptError.set(null);
+    });
+  }
+
+  sculptMirror(direction: 'leftToRight' | 'rightToLeft'): void {
+    void this.executor?.execute('pose.sculptMirror', { direction }, { source: 'human' }).then((res) => {
+      if (res && !res.ok) this.sculptError.set(res.error.message);
+      else this.sculptError.set(null);
+    });
+  }
+
+  sculptReset(bones?: VrmHumanBoneName[]): void {
+    void this.executor
+      ?.execute('pose.sculptReset', bones ? { bones } : {}, { source: 'human' })
+      .then((res) => {
+        if (res && !res.ok) this.sculptError.set(res.error.message);
+        else this.sculptError.set(null);
+      });
+  }
+
+  sculptStamp(opts: {
+    startSec: number;
+    endSec: number;
+    fadeInSec: number;
+    fadeOutSec: number;
+    mask: PoseKeyframeMask;
+    label?: string;
+    exitAfterStamp?: boolean;
+  }): void {
+    void this.executor?.execute('pose.sculptStamp', opts, { source: 'human' }).then((res) => {
+      if (!res) return;
+      if (res.ok) {
+        this.sculptError.set(null);
+        const payload = res.data as { retarget?: AnimationRetargetSummary };
+        if (payload.retarget && useBenchStore.getState().retargetClipId === payload.retarget.clipId) {
+          this.retargetSummary.set(payload.retarget);
+        }
+      } else {
+        this.sculptError.set(res.error.message);
+      }
+    });
+  }
+
+  closeSculpt(): void {
+    useBenchStore.getState().setSculptModalOpen(false);
+    this.sculptError.set(null);
+    void this.executor?.execute('pose.sculptExit', { restoreFrame: true }, { source: 'human' });
+  }
+
+  // ---- Camera, Inspect & Viewport ----
+  resetScene(): void {
+    void this.executor?.execute('scene.reset', { instant: false }, { source: 'human' });
+  }
+
+  frameAvatar(): void {
+    void this.executor?.execute('camera.frame', { instant: false, keepAngle: true }, { source: 'human' });
+  }
+
+  setCameraPreset(preset: CameraPreset): void {
+    void this.executor?.execute('camera.preset', { preset, instant: false }, { source: 'human' });
+  }
+
+  cycleCameraAngle(): void {
+    const cycle: CameraPreset[] = ['perspective', 'front', 'side', 'top', 'face'];
+    const current = useBenchStore.getState().cameraPreset;
+    const idx = current === 'custom' ? -1 : cycle.indexOf(current);
+    const next = cycle[(idx + 1) % cycle.length];
+    this.setCameraPreset(next);
+  }
+
+  setCameraProjection(projection: CameraProjection): void {
+    void this.executor?.execute('camera.set', { projection, instant: true }, { source: 'human' });
+  }
+
+  toggleProjection(): void {
+    const current = useBenchStore.getState().cameraProjection;
+    const next: CameraProjection = current === 'orthographic' ? 'perspective' : 'orthographic';
+    this.setCameraProjection(next);
+  }
+
+  updateInspect(patch: Partial<InspectSettings>): void {
+    void this.executor?.execute('scene.setInspectSettings', patch, { source: 'human' });
+  }
+
+  toggleWireframe(): void {
+    const current = useBenchStore.getState().inspect.wireframe;
+    this.updateInspect({ wireframe: !current });
+  }
+
+  async captureCanvas(): Promise<boolean> {
+    const store = useBenchStore.getState();
+    const res = await this.executor?.execute(
+      'viewport.screenshot',
+      {
+        format: 'png',
+        maxWidth: 2048,
+        quality: 1,
+        includeReference: false,
+        includeHud: false,
+        pass:
+          store.inspect.canvasMode === 'inspect' && store.inspect.wireframe
+            ? 'wireframe'
+            : 'beauty',
+      },
+      { source: 'human' },
+    );
+    if (!res || !res.ok) return false;
+    const shot = res.data as ScreenshotResult;
+    try {
+      const binary = atob(shot.base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      const rawName = (store.model?.title || 'vrm-canvas')
+        .replace(/[^a-zA-Z0-9._-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48);
+      this.downloadBinaryFile(bytes, `${rawName || 'vrm-canvas'}-capture.png`, shot.mimeType);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  cycleModel(direction: -1 | 1): void {
+    const store = useBenchStore.getState();
+    if (store.models.length === 0) return;
+    if (store.loadStatus.phase === 'downloading' || store.loadStatus.phase === 'parsing') return;
+    const currentIdx = store.models.findIndex((m) => m.id === store.activeModelId);
+    const nextIdx =
+      currentIdx === -1
+        ? direction > 0
+          ? 0
+          : store.models.length - 1
+        : (currentIdx + direction + store.models.length) % store.models.length;
+    const target = store.models[nextIdx];
+    if (target && target.id !== store.activeModelId) {
+      this.selectModel(target.id);
+    }
+  }
+
+  setDprPreset(preset: DprPreset): void {
+    useBenchStore.getState().setDprPreset(preset);
+    this.engine?.setDprPreset(preset);
+  }
+
+  dismissError(): void {
+    useBenchStore.getState().setLoadStatus({ phase: 'idle' });
+  }
+
+  // ---- Bridge / AI Connect ----
+  submitPairingCode(code: string): void {
+    this.bridge?.submitPairingCode(code);
+  }
+
+  recheckLocalBridge(): Promise<boolean> {
+    return this.bridge?.recheckLocalBridge() ?? Promise.resolve(false);
+  }
+
+  regenerateCloudSession(): void {
+    this.bridge?.regenerateCloudSession();
+  }
+
+  // ---- Command Palette Actions ----
+  readonly paletteActions = computed<PaletteAction[]>(() => {
+    const model = this.state.model();
+    const models = this.state.models();
+    const activeModelId = this.state.activeModelId();
+    const animation = this.state.animation();
+    const referenceMedia = this.state.referenceMedia();
+    const inspect = this.state.inspect();
+    const look = this.state.look();
+    const wardrobePickMode = this.state.wardrobePickMode();
+    const theme = this.state.theme();
+    const desktopPanelOpen = this.state.desktopPanelOpen();
+    const showFps = this.state.showFps();
+
+    const items: PaletteAction[] = [
+      {
+        id: 'open-model',
+        label: 'Open model',
+        group: 'Model',
+        keywords: 'import load vrm file',
+        run: () => this.openFilePicker(),
+      },
+      {
+        id: 'load-sample',
+        label: 'Load sample',
+        group: 'Model',
+        keywords: 'demo sample vrm',
+        run: () => void this.loadSample(),
+      },
+      {
+        id: 'open-animation',
+        label: 'Open animation',
+        group: 'Animation',
+        keywords: 'import vrma fbx glb json mixamo',
+        run: () => this.openAnimationPicker(),
+      },
+      {
+        id: 'attach-reference',
+        label: 'Attach reference video or image',
+        group: 'Reference',
+        keywords: 'reference video image overlay ghost pip split pose compare',
+        run: () => this.openReferencePicker(),
+      },
+    ];
+
+    if (model) {
+      items.push({
+        id: 'check-fix-model',
+        label: 'Check & fix active model',
+        group: 'Model',
+        keywords: 'health diagnose repair floor feet origin scale export fixed vrm',
+        run: () => void this.openModelRepair(),
+      });
+    }
+
+    if (referenceMedia) {
+      items.push(
+        {
+          id: 'toggle-reference',
+          label: referenceMedia.visible ? 'Hide reference media' : 'Show reference media',
+          group: 'Reference',
+          keywords: 'reference overlay hide show',
+          run: () => this.toggleReferenceVisible(),
+        },
+        {
+          id: 'cycle-reference-mode',
+          label: 'Switch reference mode (Split / PiP / Ghost)',
+          group: 'Reference',
+          keywords: 'split pip ghost overlay reference',
+          run: () => {
+            const order: ReferenceMediaMode[] = ['split', 'pip', 'ghost'];
+            const next = order[(order.indexOf(referenceMedia.mode) + 1) % order.length];
+            this.configureReference({ mode: next, visible: true });
+          },
+        },
+        {
+          id: 'clear-reference',
+          label: 'Remove reference media',
+          group: 'Reference',
+          keywords: 'clear close remove reference video image',
+          run: () => this.clearReference(),
+        },
+      );
+    }
+
+    if (model) {
+      items.push({
+        id: 'frame-avatar',
+        label: 'Frame avatar',
+        group: 'View',
+        shortcut: 'F',
+        keywords: 'focus fit camera center',
+        run: () => this.frameAvatar(),
+      });
+    }
+
+    items.push(
+      {
+        id: 'reset-view',
+        label: 'Reset view',
+        group: 'View',
+        shortcut: 'R',
+        keywords: 'camera origin avatar',
+        run: () => this.resetScene(),
+      },
+      {
+        id: 'camera-front',
+        label: 'Camera: Front (Ortho)',
+        group: 'View',
+        keywords: 'front orthographic preset camera',
+        run: () => this.setCameraPreset('front'),
+      },
+      {
+        id: 'camera-side',
+        label: 'Camera: Side (Ortho)',
+        group: 'View',
+        keywords: 'side profile orthographic preset camera',
+        run: () => this.setCameraPreset('side'),
+      },
+      {
+        id: 'camera-top',
+        label: 'Camera: Top (Ortho)',
+        group: 'View',
+        keywords: 'top overhead orthographic preset camera',
+        run: () => this.setCameraPreset('top'),
+      },
+      {
+        id: 'camera-perspective',
+        label: 'Camera: 3/4 Perspective',
+        group: 'View',
+        keywords: 'perspective 3/4 preset camera',
+        run: () => this.setCameraPreset('perspective'),
+      },
+      {
+        id: 'camera-face',
+        label: 'Camera: Face close-up',
+        group: 'View',
+        keywords: 'face head portrait close-up preset camera',
+        run: () => this.setCameraPreset('face'),
+      },
+    );
+
+    if (inspect.canvasMode === 'inspect') {
+      items.push({
+        id: 'toggle-wireframe',
+        label: inspect.wireframe ? 'Wireframe: Turn off' : 'Wireframe: Show mesh & joints',
+        group: 'View',
+        keywords: 'wireframe mesh joints skeleton shoulders fingers skirts',
+        run: () => this.toggleWireframe(),
+      });
+    }
+
+    items.push(
+      {
+        id: 'capture-canvas',
+        label: 'Capture clean canvas PNG',
+        group: 'View',
+        keywords: 'capture screenshot save png image canvas',
+        run: () => void this.captureCanvas(),
+      },
+      {
+        id: 'toggle-canvas-mode',
+        label:
+          inspect.canvasMode === 'inspect'
+            ? 'Canvas: Switch to Studio mode'
+            : 'Canvas: Switch to Inspect mode',
+        group: 'View',
+        keywords: 'inspect studio neutral gray flat lighting background',
+        run: () =>
+          this.updateInspect({
+            canvasMode: inspect.canvasMode === 'inspect' ? 'studio' : 'inspect',
+          }),
+      },
+    );
+
+    if (model && animation.activeClipId) {
+      items.push(
+        {
+          id: 'play-pause',
+          label: animation.playing ? 'Pause animation' : 'Play animation',
+          group: 'Playback',
+          shortcut: 'Space',
+          run: () => (animation.playing ? this.pauseAnimation() : this.playAnimation()),
+        },
+        {
+          id: 'step-back',
+          label: 'Previous frame',
+          group: 'Playback',
+          shortcut: '←',
+          run: () => this.stepAnimation(-1),
+        },
+        {
+          id: 'step-forward',
+          label: 'Next frame',
+          group: 'Playback',
+          shortcut: '→',
+          run: () => this.stepAnimation(1),
+        },
+        {
+          id: 'toggle-loop',
+          label: animation.loop ? 'Disable loop' : 'Enable loop',
+          group: 'Playback',
+          shortcut: 'L',
+          run: () => this.configureAnimation({ loop: !animation.loop }),
+        },
+        {
+          id: 'stop-animation',
+          label: 'Stop animation (Rest pose)',
+          group: 'Playback',
+          shortcut: 'S',
+          keywords: 'none clear rest pose',
+          run: () => this.stopAnimation(),
+        },
+      );
+    }
+
+    const activeClip = animation.activeClipId
+      ? animation.clips.find((c) => c.id === animation.activeClipId) ?? null
+      : null;
+    if (activeClip?.retargetable) {
+      items.push({
+        id: 'retarget-active-animation',
+        label: 'Polish active animation',
+        group: 'Animation',
+        keywords: 'polish retarget fbx vrma ground denoise hands face blink yaw bone map in place',
+        run: () => this.openRetarget(activeClip.id),
+      });
+    }
+    if (
+      activeClip &&
+      (activeClip.format === 'fbx' || activeClip.format === 'json' || activeClip.format === 'vrma')
+    ) {
+      items.push({
+        id: 'export-active-vrma',
+        label: 'Export active animation as .vrma',
+        group: 'Animation',
+        keywords: 'download save vrma convert fbx',
+        run: () => this.exportVrma(activeClip.id),
+      });
+    }
+
+    for (const item of models) {
+      if (item.id === activeModelId) continue;
+      items.push({
+        id: `select-model-${item.id}`,
+        label: `Switch to ${item.name}`,
+        group: 'Models',
+        keywords: item.fileName,
+        run: () => this.selectModel(item.id),
+      });
+    }
+
+    if (model) {
+      items.push(
+        {
+          id: 'model-info',
+          label: 'Model information',
+          group: 'Model',
+          keywords: 'metadata author license copyright version vrm',
+          run: () => this.openModelInfo(model.id),
+        },
+        {
+          id: 'deselect-model',
+          label: 'Deselect model',
+          group: 'Model',
+          keywords: 'clear empty unload',
+          run: () => this.unloadModel(),
+        },
+      );
+    }
+
+    if (look.changedCount > 0) {
+      items.push({
+        id: 'reset-look',
+        label: 'Reset all look parameters',
+        group: 'Look',
+        keywords: 'expressions spring bones materials lighting wardrobe defaults',
+        run: () => this.resetParameters(),
+      });
+    }
+
+    if (model) {
+      items.push(
+        {
+          id: 'wardrobe-pick-mode',
+          label: wardrobePickMode ? 'Wardrobe: Exit pick mode' : 'Wardrobe: Pick piece on avatar',
+          group: 'Look',
+          keywords: 'wardrobe pick clothes garment hair mesh hide strip extract glb',
+          run: () => this.toggleWardrobePickMode(),
+        },
+        {
+          id: 'pose-telemetry',
+          label: 'Pose telemetry',
+          group: 'Animations',
+          keywords: 'pose bones mouth hand palm feet clearance inspect',
+          run: () => this.togglePoseCard(),
+        },
+      );
+    }
+
+    for (const clip of animation.clips) {
+      if (clip.id === animation.activeClipId) continue;
+      if (model && clip.compatible === false) continue;
+      items.push({
+        id: `play-clip-${clip.id}`,
+        label: `Play ${clip.name}`,
+        group: 'Animations',
+        keywords: clip.fileName,
+        run: () => this.playAnimation(clip.id, false),
+      });
+    }
+
+    items.push(
+      {
+        id: 'toggle-theme',
+        label: theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode',
+        group: 'Interface',
+        keywords: 'theme charcoal appearance',
+        run: () => useBenchStore.getState().toggleTheme(),
+      },
+      {
+        id: 'toggle-sidebar',
+        label: desktopPanelOpen ? 'Hide sidebar' : 'Show sidebar',
+        group: 'Interface',
+        shortcut: 'B',
+        keywords: 'panel controls',
+        run: () => useBenchStore.getState().setDesktopPanelOpen(!desktopPanelOpen),
+      },
+      {
+        id: 'toggle-fps',
+        label: showFps ? 'Hide FPS' : 'Show FPS',
+        group: 'Interface',
+        keywords: 'performance frames',
+        run: () => useBenchStore.getState().toggleFps(),
+      },
+      {
+        id: 'open-shortcuts',
+        label: 'Keyboard shortcuts',
+        group: 'Interface',
+        shortcut: '?',
+        keywords: 'keys hotkeys help',
+        run: () => useBenchStore.getState().setShortcutsOpen(true),
+      },
+    );
+
+    return items;
+  });
+
+  // ---- Desktop Keyboard Shortcuts ----
+  private handleGlobalKeyDown(e: KeyboardEvent): void {
+    if (window.innerWidth < 768) return;
+
+    const target = e.target as HTMLElement | null;
+    const inEditable =
+      Boolean(target) &&
+      (target!.tagName === 'INPUT' ||
+        target!.tagName === 'TEXTAREA' ||
+        target!.tagName === 'SELECT' ||
+        target!.isContentEditable);
+
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      const store = useBenchStore.getState();
+      store.setShortcutsOpen(false);
+      store.setPaletteOpen(!store.paletteOpen);
+      return;
+    }
+
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+      e.preventDefault();
+      const store = useBenchStore.getState();
+      store.setDesktopPanelOpen(!store.desktopPanelOpen);
+      return;
+    }
+
+    if (inEditable || e.metaKey || e.ctrlKey || e.altKey) return;
+
+    const store = useBenchStore.getState();
+    if (
+      store.paletteOpen ||
+      store.shortcutsOpen ||
+      store.infoModelId !== null ||
+      store.retargetClipId !== null ||
+      this.state.connectAiOpen() ||
+      this.state.pairModalOpen()
+    ) {
+      if (e.key === '?' && store.shortcutsOpen) {
+        e.preventDefault();
+        store.setShortcutsOpen(false);
+      }
+      return;
+    }
+
+    const key = e.key;
+    if (key === '?') {
+      e.preventDefault();
+      store.setShortcutsOpen(true);
+      return;
+    }
+
+    if (key === ' ') {
+      if (store.model && store.animation.activeClipId) {
+        e.preventDefault();
+        if (store.animation.playing) this.pauseAnimation();
+        else this.playAnimation();
+      }
+      return;
+    }
+
+    if (key === 'ArrowLeft') {
+      if (store.model && store.animation.activeClipId) {
+        e.preventDefault();
+        this.stepAnimation(e.shiftKey ? -5 : -1);
+      }
+      return;
+    }
+
+    if (key === 'ArrowRight') {
+      if (store.model && store.animation.activeClipId) {
+        e.preventDefault();
+        this.stepAnimation(e.shiftKey ? 5 : 1);
+      }
+      return;
+    }
+
+    const lower = key.toLowerCase();
+    if (lower === 's') {
+      if (store.model && (store.animation.activeClipId || store.animation.layers.length > 0)) {
+        e.preventDefault();
+        this.stopAnimation();
+      }
+      return;
+    }
+    if (lower === 'l') {
+      if (store.model && store.animation.activeClipId) {
+        e.preventDefault();
+        this.configureAnimation({ loop: !store.animation.loop });
+      }
+      return;
+    }
+    if (lower === 'f') {
+      e.preventDefault();
+      this.frameAvatar();
+      return;
+    }
+    if (lower === 'r' || key === '0') {
+      e.preventDefault();
+      this.resetScene();
+      return;
+    }
+    if (lower === 'b') {
+      e.preventDefault();
+      store.setDesktopPanelOpen(!store.desktopPanelOpen);
+      return;
+    }
+    if (key === '[') {
+      e.preventDefault();
+      this.cycleModel(-1);
+      return;
+    }
+    if (key === ']') {
+      e.preventDefault();
+      this.cycleModel(1);
+      return;
+    }
+    if (key >= '1' && key <= '9') {
+      const idx = Number(key) - 1;
+      const chosen = store.models[idx];
+      if (chosen && chosen.id !== store.activeModelId) {
+        e.preventDefault();
+        this.selectModel(chosen.id);
+      }
+    }
+  }
+}

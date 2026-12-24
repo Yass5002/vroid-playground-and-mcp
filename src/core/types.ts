@@ -105,11 +105,105 @@ export type DprPreset = 'auto' | 1 | 1.5 | 2;
 export type SheetTab = 'model' | 'look' | 'animation' | 'settings';
 
 export type LookParameterSection =
+  | 'wardrobe'
   | 'expressions'
   | 'springBones'
   | 'lookAt'
   | 'materials'
   | 'lighting';
+
+export const WARDROBE_CATEGORIES = [
+  'hair',
+  'clothing',
+  'accessories',
+  'face',
+  'body',
+  'other',
+] as const;
+
+export type WardrobeCategory = (typeof WARDROBE_CATEGORIES)[number];
+
+export type WardrobePickLevel = 'mesh' | 'material' | 'piece';
+
+export interface WardrobeGltfRef {
+  nodeIndex: number;
+  meshIndex: number;
+  primitiveIndex: number;
+  materialIndex: number | null;
+}
+
+export interface WardrobeItem {
+  id: string;
+  /** Stable slug used for Look Parameter IDs (`wardrobe.<key>.visible`). */
+  key: string;
+  /** Parent mesh object group ID (`group_mesh_<meshIndex>`). */
+  groupId: string;
+  label: string;
+  meshName: string;
+  materialName: string;
+  category: WardrobeCategory;
+  visible: boolean;
+  /** True when some (but not all) disconnected 3D islands inside this primitive are hidden. */
+  partiallyHidden: boolean;
+  hiddenPieceCount: number;
+  triangleCount: number;
+  rigged: boolean;
+  gltfRef: WardrobeGltfRef;
+  canSplit: boolean;
+  shellCount: number;
+  isSplit: boolean;
+  parentId?: string;
+  shellIndex?: number;
+  isSmallDetailsGroup?: boolean;
+}
+
+export interface WardrobeMeshGroup {
+  id: string;
+  label: string;
+  meshName: string;
+  meshIndex: number;
+  nodeIndex: number;
+  itemIds: string[];
+  materialCount: number;
+  triangleCount: number;
+  rigged: boolean;
+  visibility: 'visible' | 'hidden' | 'partial';
+  /** Auto-expand single giant VRoid-style merged container meshes; keep multi-material Booth objects collapsed. */
+  autoExpand: boolean;
+  /** True for base anatomy (Face/Body) so wearables sort first cleanly without fake categories. */
+  isBaseAnatomy: boolean;
+}
+
+export interface WardrobeHiddenPiece {
+  id: string;
+  parentItemId: string;
+  groupId: string;
+  label: string;
+  triangleCount: number;
+  rigged: boolean;
+}
+
+export interface WardrobePickedTarget {
+  id: string;
+  label: string;
+  level: WardrobePickLevel;
+  materialCount: number;
+  triangleCount: number;
+  rigged: boolean;
+}
+
+export interface WardrobeState {
+  groups: WardrobeMeshGroup[];
+  items: WardrobeItem[];
+  hiddenPieces: WardrobeHiddenPiece[];
+  soloIds: string[] | null;
+  soloItemId: string | null;
+  hiddenCount: number;
+  strippedTriangles: number;
+  totalTriangles: number;
+  canUndo: boolean;
+  splitPrimitiveIds: string[];
+}
 
 export interface LookParameterDescriptor {
   id: string;
@@ -554,6 +648,7 @@ export interface SceneState {
   time: TimeState;
   animation: AnimationState;
   look: LookState;
+  wardrobe: WardrobeState;
   presets: ParameterPresetRecord[];
   reference: ReferenceMediaSummary | null;
   poseSculpt: PoseSculptState;
@@ -612,6 +707,19 @@ export const EMPTY_LOOK_STATE: LookState = {
   parameters: [],
   changedCount: 0,
   changedIds: [],
+};
+
+export const EMPTY_WARDROBE_STATE: WardrobeState = {
+  groups: [],
+  items: [],
+  hiddenPieces: [],
+  soloIds: null,
+  soloItemId: null,
+  hiddenCount: 0,
+  strippedTriangles: 0,
+  totalTriangles: 0,
+  canUndo: false,
+  splitPrimitiveIds: [],
 };
 
 export const EMPTY_POSE_SCULPT_STATE: PoseSculptState = {

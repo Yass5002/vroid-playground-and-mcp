@@ -1,0 +1,927 @@
+/* ==========================================================================
+   VRM Playground — Angular Material M3 + Google AI Studio Component CSS
+   Zero Tailwind CSS. Strictly uses Google AI Studio tokens (--v4-*, --color-v3-*, --mat-sys-*).
+   ========================================================================== */
+
+@use '@angular/material' as mat;
+
+@include mat.core();
+
+$ais-light-theme: mat.define-theme((
+  color: (
+    theme-type: light,
+    primary: mat.$azure-palette,
+    tertiary: mat.$blue-palette,
+  ),
+  typography: (
+    plain-family: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+    brand-family: '"Inter Tight", "Inter", sans-serif',
+  ),
+  density: (
+    scale: -2,
+  ),
+));
+
+$ais-dark-theme: mat.define-theme((
+  color: (
+    theme-type: dark,
+    primary: mat.$azure-palette,
+    tertiary: mat.$blue-palette,
+  ),
+  typography: (
+    plain-family: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+    brand-family: '"Inter Tight", "Inter", sans-serif',
+  ),
+  density: (
+    scale: -2,
+  ),
+));
+
+:root,
+.light-theme,
+[data-theme="light"] {
+  @include mat.all-component-themes($ais-light-theme);
+}
+
+.dark-theme,
+[data-theme="dark"] {
+  @include mat.all-component-colors($ais-dark-theme);
+}
+
+/* --------------------------------------------------------------------------
+   Base Document & Typography
+   -------------------------------------------------------------------------- */
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background-color: var(--v4-bg-stage);
+  color: var(--v4-text-primary);
+  font-family: var(--font-family-ui);
+  font-size: 14px;
+  line-height: 20px;
+  letter-spacing: var(--v4-letter-spacing-body);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+app-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--v4-bg-stage);
+  color: var(--v4-text-primary);
+}
+
+button, input, select, textarea {
+  font-family: inherit;
+  color: inherit;
+}
+
+.mono,
+.ais-mono {
+  font-family: var(--font-family-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Material Symbols Outlined (AI Studio weight 300, optical 20) */
+.material-symbols-outlined {
+  font-family: var(--font-family-icons);
+  font-weight: normal;
+  font-style: normal;
+  font-size: 18px;
+  line-height: 1;
+  letter-spacing: normal;
+  text-transform: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  word-wrap: normal;
+  direction: ltr;
+  user-select: none;
+  font-variation-settings: 'FILL' 0, 'wght' 300, 'GRAD' 0, 'opsz' 20;
+}
+
+.material-symbols-outlined.icon-sm {
+  font-size: 16px;
+}
+
+.material-symbols-outlined.icon-md {
+  font-size: 18px;
+}
+
+.material-symbols-outlined.icon-lg {
+  font-size: 20px;
+}
+
+.material-symbols-outlined.filled {
+  font-variation-settings: 'FILL' 1, 'wght' 300, 'GRAD' 0, 'opsz' 20;
+}
+
+/* Custom subtle AI Studio scrollbars */
+.ais-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--v4-border-strong) transparent;
+}
+.ais-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.ais-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ais-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--v4-border-strong);
+  border-radius: var(--radius-pill);
+}
+
+/* --------------------------------------------------------------------------
+   Google AI Studio Buttons (Exact spec from components.md)
+   -------------------------------------------------------------------------- */
+.ais-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  font: 500 13px/18px var(--font-family-ui);
+  letter-spacing: var(--v4-letter-spacing-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--v4-text-primary);
+  cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background-color var(--duration-fast) var(--ease-v4-out),
+              border-color var(--duration-fast) var(--ease-v4-out),
+              color var(--duration-fast) var(--ease-v4-out),
+              opacity var(--duration-fast) var(--ease-v4-out);
+}
+
+.ais-btn:focus-visible {
+  outline: 2px solid var(--v4-composer-focus-ring);
+  outline-offset: 2px;
+}
+
+.ais-btn--sm {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.ais-btn--xs {
+  min-height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+  line-height: 14px;
+}
+
+.ais-btn--block {
+  width: 100%;
+}
+
+.ais-btn--primary {
+  background: var(--v4-composer-send-bg);
+  color: var(--v4-composer-send-fg);
+}
+.ais-btn--primary:hover:not(:disabled) {
+  background: var(--v4-composer-send-bg-hover);
+}
+.ais-btn--primary:active:not(:disabled) {
+  background: var(--v4-composer-send-bg-active);
+}
+
+.ais-btn--tonal {
+  background: var(--color-v3-button-container);
+  color: var(--v4-text-primary);
+  border-color: var(--v4-border-subtle);
+}
+.ais-btn--tonal:hover:not(:disabled) {
+  background: var(--color-v3-button-container-high);
+}
+
+.ais-btn--outlined {
+  background: transparent;
+  color: var(--v4-text-primary);
+  border-color: var(--v4-border-strong);
+}
+.ais-btn--outlined:hover:not(:disabled) {
+  background: var(--v4-bg-hover);
+}
+
+.ais-btn--ghost {
+  background: transparent;
+  color: var(--v4-text-secondary);
+}
+.ais-btn--ghost:hover:not(:disabled) {
+  background: var(--v4-bg-hover);
+  color: var(--v4-text-primary);
+}
+
+.ais-btn--accent {
+  background: var(--color-v3-button-container-accent);
+  color: var(--v4-text-link);
+  border-color: transparent;
+}
+.ais-btn--accent:hover:not(:disabled) {
+  background: var(--color-v3-button-container-accent-hover);
+}
+
+.ais-btn--danger {
+  background: transparent;
+  color: var(--color-v3-error);
+  border-color: var(--v4-border-strong);
+}
+.ais-btn--danger:hover:not(:disabled) {
+  background: var(--color-v3-orchestrator-status-error-container);
+  border-color: var(--color-v3-error);
+}
+
+.ais-btn:disabled {
+  background: var(--v4-composer-send-disabled-bg);
+  color: var(--v4-composer-send-disabled-fg);
+  border-color: var(--v4-border-subtle);
+  cursor: not-allowed;
+}
+
+.ais-btn--ghost:disabled {
+  background: transparent;
+  border-color: transparent;
+  opacity: 0.4;
+}
+
+/* Icon utility button (32px desktop, 44px mobile touch target via media query) */
+.ais-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--v4-header-icon-radius);
+  background: transparent;
+  color: var(--v4-text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--duration-fast) var(--ease-v4-out),
+              color var(--duration-fast) var(--ease-v4-out),
+              border-color var(--duration-fast) var(--ease-v4-out);
+}
+.ais-icon-btn:hover:not(:disabled) {
+  background: var(--v4-bg-hover);
+  color: var(--v4-text-primary);
+}
+.ais-icon-btn:focus-visible {
+  outline: 2px solid var(--v4-composer-focus-ring);
+  outline-offset: 2px;
+}
+.ais-icon-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+.ais-icon-btn--active {
+  background: var(--color-v3-button-container-accent);
+  color: var(--v4-text-link);
+}
+.ais-icon-btn--sm {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+}
+.ais-icon-btn--danger:hover:not(:disabled) {
+  color: var(--color-v3-error);
+  background: var(--color-v3-orchestrator-status-error-container);
+}
+
+@media (max-width: 767px) {
+  .ais-btn {
+    min-height: 44px;
+  }
+  .ais-btn--sm {
+    min-height: 38px;
+  }
+  .ais-icon-btn {
+    min-width: 40px;
+    min-height: 40px;
+  }
+  .ais-touch-target {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+/* Links */
+.ais-link {
+  color: var(--v4-text-link);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+}
+.ais-link:focus-visible {
+  outline: 2px solid var(--v4-composer-focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+
+/* --------------------------------------------------------------------------
+   Segmented Control, Cards, Badges, Inputs, Sliders, Keyboard Hints
+   -------------------------------------------------------------------------- */
+.ais-segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--color-v3-surface-container);
+  border: 1px solid var(--v4-border-subtle);
+}
+
+.ais-segmented--full {
+  display: grid;
+  width: 100%;
+}
+
+.ais-segmented__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--v4-text-secondary);
+  font: 500 12px/16px var(--font-family-ui);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--duration-fast) var(--ease-v4-out),
+              color var(--duration-fast) var(--ease-v4-out);
+}
+.ais-segmented__btn:hover:not(:disabled) {
+  color: var(--v4-text-primary);
+}
+.ais-segmented__btn--active {
+  background: var(--v4-bg-active);
+  color: var(--v4-text-primary);
+}
+.ais-segmented__btn:focus-visible {
+  outline: 2px solid var(--v4-composer-focus-ring);
+  outline-offset: -2px;
+}
+.ais-segmented__btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.ais-card {
+  background: var(--v4-bg-elevated);
+  border: 1px solid var(--v4-border-subtle);
+  border-radius: var(--radius-md);
+  box-shadow: var(--v4-shadow-card);
+}
+
+.ais-card--padded {
+  padding: 12px 14px;
+}
+
+.ais-card--subtle {
+  background: var(--v4-bg-subtle);
+  border: 1px solid var(--v4-border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.ais-section-eyebrow {
+  font: 500 11px/16px var(--font-family-ui);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--v4-text-secondary);
+}
+
+.ais-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  font: 500 11px/16px var(--font-family-ui);
+  background: var(--v4-bg-subtle-strong);
+  color: var(--v4-text-secondary);
+  white-space: nowrap;
+}
+
+.ais-badge--blue {
+  background: var(--color-v3-button-container-accent);
+  color: var(--v4-text-link);
+}
+
+.ais-badge--success {
+  background: var(--color-markdown-alert-tip-bg);
+  color: var(--color-markdown-alert-tip);
+}
+
+.ais-badge--warning {
+  background: var(--color-markdown-alert-warning-bg);
+  color: var(--color-markdown-alert-warning);
+}
+
+.ais-badge--error {
+  background: var(--color-markdown-alert-caution-bg);
+  color: var(--color-markdown-alert-caution);
+}
+
+.ais-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--v4-border-strong);
+  background: var(--v4-bg-subtle);
+  color: var(--v4-text-primary);
+  font: 500 11px/16px var(--font-family-mono);
+}
+
+.ais-input,
+.ais-select {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  background: var(--v4-bg-control);
+  color: var(--v4-text-primary);
+  border: 1px solid var(--v4-border-subtle);
+  font: 400 13px/18px var(--font-family-ui);
+  transition: border-color var(--duration-fast) var(--ease-v4-out);
+}
+.ais-input:hover:not(:disabled),
+.ais-select:hover:not(:disabled) {
+  border-color: var(--v4-border-strong);
+}
+.ais-input:focus-visible,
+.ais-select:focus-visible {
+  outline: 2px solid var(--v4-composer-focus-ring);
+  outline-offset: 1px;
+  border-color: var(--v4-composer-focus-ring);
+}
+.ais-input--sm,
+.ais-select--sm {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+/* Native compact precision range slider styled strictly with AI Studio tokens */
+.ais-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--v4-border-strong);
+  outline: none;
+  cursor: pointer;
+}
+.ais-range:focus-visible {
+  outline: 2px solid var(--v4-composer-focus-ring);
+  outline-offset: 4px;
+}
+.ais-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--v4-composer-send-bg);
+  border: 2px solid var(--v4-bg-elevated);
+  box-shadow: var(--v3-shadow-xs);
+  cursor: pointer;
+  transition: transform var(--duration-fast) var(--ease-v4-out);
+}
+.ais-range::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+.ais-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--v4-composer-send-bg);
+  border: 2px solid var(--v4-bg-elevated);
+  box-shadow: var(--v3-shadow-xs);
+  cursor: pointer;
+}
+.ais-range:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* Native checkbox styled with AI Studio monochrome / blue focus */
+.ais-checkbox {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--v4-text-link);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+/* --------------------------------------------------------------------------
+   Frosted-Glass Viewport HUD (Floating pills/dock over 3D canvas ONLY)
+   -------------------------------------------------------------------------- */
+.ais-frosted-hud {
+  background: color-mix(in srgb, var(--v4-bg-elevated) 78%, transparent);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  border: 1px solid var(--color-v3-dialog-border);
+  box-shadow: var(--v3-shadow-popover);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .ais-frosted-hud {
+    background: var(--v4-bg-elevated);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+/* Mobile Adaptive Frosted Bottom Sheet */
+.ais-mobile-sheet {
+  background-color: rgba(31, 31, 31, 0.88);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  border-top: 1px solid var(--color-v3-dialog-border);
+  color: var(--v4-text-primary);
+  box-shadow: var(--v3-shadow-dialog);
+}
+.light-theme .ais-mobile-sheet {
+  background-color: rgba(255, 255, 255, 0.88);
+}
+.ais-mobile-sheet[data-sheet-tone="dark"] {
+  background-color: rgba(31, 31, 31, 0.84);
+}
+.ais-mobile-sheet[data-sheet-tone="light"] {
+  background-color: rgba(255, 255, 255, 0.84);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .ais-mobile-sheet,
+  .ais-mobile-sheet[data-sheet-tone="dark"],
+  .ais-mobile-sheet[data-sheet-tone="light"] {
+    background-color: var(--v4-bg-elevated);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Angular Material M3 Overrides -> Exact Google AI Studio Token Alignment
+   -------------------------------------------------------------------------- */
+/* Tabs */
+.mat-mdc-tab-group.ais-tabs {
+  --mdc-tab-indicator-active-indicator-color: var(--v4-text-link);
+  --mdc-tab-indicator-active-indicator-height: 2px;
+  --mat-tab-header-active-label-text-color: var(--v4-text-primary);
+  --mat-tab-header-active-focus-label-text-color: var(--v4-text-primary);
+  --mat-tab-header-active-hover-label-text-color: var(--v4-text-primary);
+  --mat-tab-header-inactive-label-text-color: var(--v4-text-secondary);
+  --mat-tab-header-inactive-hover-label-text-color: var(--v4-text-primary);
+  --mat-tab-header-inactive-focus-label-text-color: var(--v4-text-primary);
+  --mat-tab-header-active-ripple-color: transparent;
+  --mat-tab-header-inactive-ripple-color: transparent;
+  --mat-tab-header-divider-color: var(--v4-border-subtle);
+  --mat-tab-header-divider-height: 1px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.mat-mdc-tab-group.ais-tabs .mat-mdc-tab-header {
+  background: var(--v4-bg-elevated);
+  flex-shrink: 0;
+}
+
+.mat-mdc-tab-group.ais-tabs .mat-mdc-tab {
+  min-width: 0;
+  padding: 0 10px;
+  height: 40px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: var(--v4-letter-spacing-sm);
+}
+
+.mat-mdc-tab-group.ais-tabs .mat-mdc-tab-body-wrapper {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.mat-mdc-tab-group.ais-tabs .mat-mdc-tab-body-content {
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px;
+}
+
+/* Material Slide Toggle (AI Studio exact monochrome pill toggle) */
+.mat-mdc-slide-toggle.ais-toggle {
+  --mdc-switch-selected-track-color: var(--v4-composer-send-bg);
+  --mdc-switch-selected-hover-track-color: var(--v4-composer-send-bg-hover);
+  --mdc-switch-selected-focus-track-color: var(--v4-composer-send-bg);
+  --mdc-switch-selected-pressed-track-color: var(--v4-composer-send-bg);
+  --mdc-switch-selected-handle-color: var(--v4-composer-send-fg);
+  --mdc-switch-selected-hover-handle-color: var(--v4-composer-send-fg);
+  --mdc-switch-selected-focus-handle-color: var(--v4-composer-send-fg);
+  --mdc-switch-selected-pressed-handle-color: var(--v4-composer-send-fg);
+  --mdc-switch-unselected-track-color: var(--v4-bg-subtle-strong);
+  --mdc-switch-unselected-hover-track-color: var(--v4-bg-hover);
+  --mdc-switch-unselected-focus-track-color: var(--v4-bg-subtle-strong);
+  --mdc-switch-unselected-handle-color: var(--v4-text-secondary);
+  --mdc-switch-unselected-hover-handle-color: var(--v4-text-primary);
+  --mdc-switch-track-height: 20px;
+  --mdc-switch-track-width: 36px;
+  --mdc-switch-handle-height: 14px;
+  --mdc-switch-handle-width: 14px;
+  --mdc-switch-state-layer-size: 28px;
+}
+
+/* Material Expansion Panels (AI Studio Inspector Accordion) */
+.mat-accordion.ais-accordion .mat-expansion-panel {
+  background: var(--v4-bg-stage);
+  color: var(--v4-text-primary);
+  border: 1px solid var(--v4-border-subtle);
+  border-radius: var(--radius-md) !important;
+  box-shadow: none !important;
+  margin-bottom: 8px;
+  overflow: hidden;
+}
+
+.mat-accordion.ais-accordion .mat-expansion-panel:last-child {
+  margin-bottom: 0;
+}
+
+.mat-accordion.ais-accordion .mat-expansion-panel-header {
+  padding: 0 12px;
+  height: 40px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--v4-text-primary);
+}
+
+.mat-accordion.ais-accordion .mat-expansion-panel-header:hover:not([aria-disabled="true"]) {
+  background: var(--v4-bg-hover) !important;
+}
+
+.mat-accordion.ais-accordion .mat-expansion-panel-header-title {
+  color: var(--v4-text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  gap: 8px;
+  align-items: center;
+  margin-right: 8px;
+}
+
+.mat-accordion.ais-accordion .mat-expansion-panel-header-description {
+  margin-right: 4px;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  color: var(--v4-text-secondary);
+}
+
+.mat-accordion.ais-accordion .mat-expansion-indicator::after,
+.mat-accordion.ais-accordion .mat-expansion-indicator svg {
+  color: var(--v4-text-secondary);
+  fill: var(--v4-text-secondary);
+}
+
+.mat-accordion.ais-accordion .mat-expansion-panel-body {
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--v4-border-subtle);
+  background: var(--v4-bg-elevated);
+}
+
+/* Material Dialogs -> AI Studio Dialog Spec (#282828 dark / #fff light) */
+.cdk-overlay-dark-backdrop {
+  background: rgba(0, 0, 0, 0.54);
+  backdrop-filter: blur(4px);
+}
+
+.ais-dialog-panel .mat-mdc-dialog-surface {
+  background: var(--color-v3-dialog-surface) !important;
+  color: var(--v4-text-primary) !important;
+  border: 1px solid var(--color-v3-dialog-border) !important;
+  border-radius: var(--radius-lg) !important;
+  box-shadow: var(--v3-shadow-dialog) !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+}
+
+.ais-dialog-panel--palette .mat-mdc-dialog-surface {
+  border-radius: var(--radius-md) !important;
+}
+
+.ais-dialog-panel--floating .mat-mdc-dialog-surface {
+  pointer-events: auto;
+  max-height: calc(100dvh - 100px);
+}
+
+/* Material Menu -> AI Studio Context Menu Spec */
+.mat-mdc-menu-panel.ais-menu-panel {
+  background: var(--v4-bg-elevated) !important;
+  border: 1px solid var(--v4-border-subtle);
+  border-radius: var(--radius-sm) !important;
+  box-shadow: var(--v4-composer-shadow-dropdown) !important;
+  min-width: 180px !important;
+}
+
+.mat-mdc-menu-panel.ais-menu-panel .mat-mdc-menu-content {
+  padding: 4px !important;
+}
+
+.mat-mdc-menu-panel.ais-menu-panel .mat-mdc-menu-item {
+  min-height: 34px !important;
+  border-radius: 6px;
+  color: var(--v4-text-primary);
+  font-size: 13px;
+}
+
+.mat-mdc-menu-panel.ais-menu-panel .mat-mdc-menu-item:hover:not([disabled]) {
+  background: var(--v4-bg-hover);
+}
+
+.mat-mdc-menu-panel.ais-menu-panel .mat-mdc-menu-item.ais-menu-item--danger {
+  color: var(--color-v3-error);
+}
+
+/* Material Progress Bar */
+.mat-mdc-progress-bar.ais-progress {
+  --mdc-linear-progress-active-indicator-color: var(--v4-text-link);
+  --mdc-linear-progress-track-color: var(--v4-bg-subtle-strong);
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+  height: 4px;
+}
+
+/* Material Tooltip */
+.mdc-tooltip__surface {
+  background: var(--color-v3-dialog-surface) !important;
+  color: var(--v4-text-primary) !important;
+  border: 1px solid var(--v4-border-strong);
+  font-family: var(--font-family-ui) !important;
+  font-size: 11px !important;
+  border-radius: 6px !important;
+  box-shadow: var(--v3-shadow-md);
+}
+
+/* Common Layout Helpers */
+.ais-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ais-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ais-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ais-divider {
+  height: 1px;
+  width: 100%;
+  background: var(--v4-border-subtle);
+  border: 0;
+  margin: 0;
+}
+
+.ais-notice {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  line-height: 17px;
+  border: 1px solid var(--v4-border-subtle);
+  background: var(--v4-bg-subtle);
+  color: var(--v4-text-primary);
+}
+
+.ais-notice--info {
+  background: var(--color-markdown-alert-note-bg);
+  color: var(--color-markdown-alert-note);
+  border-color: transparent;
+}
+
+.ais-notice--warning {
+  background: var(--color-markdown-alert-warning-bg);
+  color: var(--color-markdown-alert-warning);
+  border-color: transparent;
+}
+
+.ais-notice--error {
+  background: var(--color-markdown-alert-caution-bg);
+  color: var(--color-markdown-alert-caution);
+  border-color: transparent;
+}
+
+.ais-notice--success {
+  background: var(--color-markdown-alert-tip-bg);
+  color: var(--color-markdown-alert-tip);
+  border-color: transparent;
+}
+
+/* Dialog standard internal layout */
+.ais-dlg {
+  display: flex;
+  flex-direction: column;
+  max-height: min(86dvh, 760px);
+  width: 100%;
+  background: var(--color-v3-dialog-surface);
+  color: var(--v4-text-primary);
+}
+
+.ais-dlg__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--v4-border-subtle);
+  flex-shrink: 0;
+}
+
+.ais-dlg__title {
+  margin: 0;
+  font: 500 15px/20px var(--font-family-display);
+  letter-spacing: var(--v4-letter-spacing-sm);
+  color: var(--v4-text-primary);
+}
+
+.ais-dlg__subtitle {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--v4-text-secondary);
+}
+
+.ais-dlg__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px;
+}
+
+.ais-dlg__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--v4-border-subtle);
+  flex-shrink: 0;
+}
