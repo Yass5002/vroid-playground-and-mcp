@@ -53,8 +53,8 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
-      height: 56px;
+      gap: 12px;
+      height: 52px;
       flex-shrink: 0;
       padding: 0 12px;
       background: var(--v4-bg-stage);
@@ -70,62 +70,105 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
     .app-header__left {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       min-width: 0;
     }
 
     .app-header__title {
+      margin: 0;
       font-family: var(--font-family-display);
-      font-size: 16px;
+      font-size: 15px;
       font-weight: 500;
+      line-height: 20px;
       letter-spacing: -0.01em;
       white-space: nowrap;
       flex-shrink: 0;
       color: var(--v4-text-primary);
     }
 
-    .app-header__status {
-      font-size: 12px;
-      white-space: nowrap;
-      color: var(--v4-text-secondary);
-    }
-
-    .app-header__status--connected {
-      color: var(--v4-text-link);
-      font-weight: 500;
-    }
-
-    .app-header__pair-btn {
+    .app-header__offline {
       display: inline-flex;
       align-items: center;
-      min-height: 44px;
-      padding: 0 4px;
-      border: none;
-      background: transparent;
-      color: var(--v4-text-link);
+      gap: 5px;
+      height: 22px;
+      padding: 0 8px;
+      border-radius: var(--radius-pill);
+      background: var(--v4-bg-subtle-strong);
+      color: var(--v4-text-secondary);
+      font-size: 11px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .app-header__ai-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 30px;
+      padding: 0 11px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--v4-border-strong);
+      background: var(--v4-bg-elevated);
+      color: var(--v4-text-primary);
       font-family: var(--font-family-ui);
       font-size: 12px;
       font-weight: 500;
+      letter-spacing: var(--v4-letter-spacing-sm);
       white-space: nowrap;
       cursor: pointer;
+      transition: background-color var(--duration-fast) var(--ease-v4-out),
+                  border-color var(--duration-fast) var(--ease-v4-out);
     }
 
-    .app-header__pair-btn:hover {
-      text-decoration: underline;
-      text-underline-offset: 2px;
+    .app-header__ai-btn:hover {
+      background: var(--v4-bg-hover);
+      border-color: var(--v4-text-secondary);
     }
 
-    .app-header__mode-chip {
-      display: inline-flex;
-      align-items: center;
-      padding: 2px 6px;
-      border-radius: var(--radius-xs);
-      background: rgba(0, 0, 0, 0.16);
-      font-family: var(--font-family-mono);
-      font-size: 10px;
-      font-weight: 600;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
+    .app-header__ai-btn:focus-visible {
+      outline: 2px solid var(--v4-composer-focus-ring);
+      outline-offset: 2px;
+    }
+
+    .app-header__ai-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: var(--v4-text-secondary);
+    }
+
+    .app-header__ai-dot--connected {
+      background: var(--color-markdown-alert-tip);
+    }
+
+    .app-header__ai-dot--warn {
+      background: var(--color-markdown-alert-warning);
+    }
+
+    .app-header__ai-label-short {
+      display: inline;
+    }
+
+    .app-header__ai-label-full {
+      display: none;
+    }
+
+    @media (min-width: 480px) {
+      .app-header__ai-label-short {
+        display: none;
+      }
+      .app-header__ai-label-full {
+        display: inline;
+      }
+    }
+
+    .app-header__divider {
+      width: 1px;
+      height: 16px;
+      margin: 0 2px;
+      background: var(--v4-border-subtle);
+      flex-shrink: 0;
     }
 
     .app-header__right {
@@ -169,12 +212,14 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
       <input
         #modelInput
         type="file"
+        multiple
         class="app-hidden-input"
         (change)="onModelFileChange($event)"
       />
       <input
         #animationInput
         type="file"
+        multiple
         class="app-hidden-input"
         (change)="onAnimationFileChange($event)"
       />
@@ -186,36 +231,52 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
         (change)="onReferenceFileChange($event)"
       />
 
-      <!-- 56px AI Studio Top Bar -->
+      <!-- 52px Clean AI Studio Top Bar -->
       <header class="app-header">
         <div class="app-header__left">
-          <span class="app-header__title">{{ appName }}</span>
-
+          <h1 class="app-header__title">{{ appName }}</h1>
           @if (!state.isOnline()) {
-            <span class="app-header__status">· Offline</span>
-          } @else if (state.bridgeStatus() === 'ai_connected') {
-            <span class="app-header__status app-header__status--connected">· Connected</span>
-          } @else if (state.bridgeStatus() === 'pairing_required') {
-            <button type="button" class="app-header__pair-btn" (click)="openPairDialog()">
-              · Pair
-            </button>
-          }
-
-          @if (state.bridgeMcpUrl() || state.bridgeMode()) {
-            <button
-              type="button"
-              class="ais-btn ais-btn--sm ais-btn--primary"
-              (click)="openConnectAi()"
-            >
-              <span>Connect AI</span>
-              @if (state.bridgeMode(); as mode) {
-                <span class="app-header__mode-chip">{{ mode }}</span>
-              }
-            </button>
+            <span class="app-header__offline">Offline</span>
           }
         </div>
 
         <div class="app-header__right">
+          @if (state.isOnline() && state.bridgeStatus() === 'pairing_required') {
+            <button
+              type="button"
+              class="app-header__ai-btn"
+              matTooltip="Pair this device with your local AI bridge"
+              (click)="openPairDialog()"
+            >
+              <span class="app-header__ai-dot app-header__ai-dot--warn"></span>
+              <span>Pair AI</span>
+            </button>
+            <span class="app-header__divider" aria-hidden="true"></span>
+          } @else if (state.bridgeMcpUrl() || state.bridgeMode()) {
+            <button
+              type="button"
+              class="app-header__ai-btn"
+              [matTooltip]="
+                state.bridgeStatus() === 'ai_connected'
+                  ? 'AI agent connected (' + (state.bridgeMode() || 'bridge') + ')'
+                  : 'Connect an AI agent (' + (state.bridgeMode() || 'bridge') + ')'
+              "
+              (click)="openConnectAi()"
+            >
+              <span
+                class="app-header__ai-dot"
+                [class.app-header__ai-dot--connected]="state.bridgeStatus() === 'ai_connected'"
+              ></span>
+              <span class="app-header__ai-label-full">
+                {{ state.bridgeStatus() === 'ai_connected' ? 'AI connected' : 'Connect AI' }}
+              </span>
+              <span class="app-header__ai-label-short">
+                {{ state.bridgeStatus() === 'ai_connected' ? 'Connected' : 'AI' }}
+              </span>
+            </button>
+            <span class="app-header__divider" aria-hidden="true"></span>
+          }
+
           <button
             type="button"
             class="ais-icon-btn app-desktop-only"
@@ -292,15 +353,15 @@ export class AppComponent implements AfterViewInit {
 
   onModelFileChange(e: Event): void {
     const input = e.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (file) void this.workbench.loadFile(file);
+    const files = Array.from(input.files ?? []);
+    if (files.length > 0) void this.workbench.loadFiles(files);
     input.value = '';
   }
 
   onAnimationFileChange(e: Event): void {
     const input = e.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (file) void this.workbench.loadAnimationFile(file);
+    const files = Array.from(input.files ?? []);
+    if (files.length > 0) void this.workbench.loadAnimationFiles(files);
     input.value = '';
   }
 

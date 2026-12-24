@@ -101,7 +101,9 @@ export default defineConfig(() => {
 
   return {
     plugins: [
-      angular(),
+      angular({
+        tsconfig: path.resolve(__dirname, 'tsconfig.app.json'),
+      }),
       bridge.plugin,
       lanQrPlugin(bridge.getPairingToken),
       VitePWA({

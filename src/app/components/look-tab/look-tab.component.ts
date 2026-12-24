@@ -111,172 +111,205 @@ function downloadPresetJson(preset: ParameterPresetRecord): void {
         </div>
       }
 
-      <mat-accordion multi class="ais-accordion">
-        <!-- Presets section -->
-        <mat-expansion-panel
-          [expanded]="!!openSections()['presets']"
-          (expandedChange)="setSectionOpen('presets', $event)"
-        >
-          <mat-expansion-panel-header>
-            <mat-panel-title>
-              <span class="accordion-title">
-                Presets{{ state.presets().length > 0 ? ' (' + state.presets().length + ')' : '' }}
-              </span>
-            </mat-panel-title>
-            <mat-panel-description>
-              <div class="header-actions" (click)="$event.stopPropagation()">
-                <button
-                  type="button"
-                  class="ais-btn ais-btn--xs"
-                  [class.ais-btn--accent]="state.look().changedCount > 0"
-                  [class.ais-btn--ghost]="state.look().changedCount === 0"
-                  [disabled]="state.look().changedCount === 0"
-                  (click)="workbench.resetParameters()"
-                  [attr.aria-label]="
-                    state.look().changedCount > 0
-                      ? 'Reset all (' + state.look().changedCount + ' changed)'
-                      : 'All parameters at default'
-                  "
-                  [matTooltip]="
-                    state.look().changedCount > 0
-                      ? 'Reset all (' + state.look().changedCount + ' changed)'
-                      : 'All parameters at default'
-                  "
-                >
-                  <span class="material-symbols-outlined icon-sm">restart_alt</span>
-                  @if (state.look().changedCount > 0) {
-                    <span class="mono">{{ state.look().changedCount }}</span>
-                  }
-                </button>
-
-                <button
-                  type="button"
-                  class="ais-btn ais-btn--xs ais-btn--tonal"
-                  (click)="toggleSavePreset()"
-                  aria-label="Save preset"
-                  matTooltip="Save preset"
-                >
-                  <span class="material-symbols-outlined icon-sm">bookmark_add</span>
-                  <span>Save</span>
-                </button>
-
-                <button
-                  type="button"
-                  class="ais-icon-btn ais-icon-btn--sm"
-                  (click)="triggerImportPreset()"
-                  aria-label="Import preset JSON"
-                  matTooltip="Import preset JSON"
-                >
-                  <span class="material-symbols-outlined icon-sm">upload</span>
-                </button>
-              </div>
-            </mat-panel-description>
-          </mat-expansion-panel-header>
-
-          <div class="accordion-body">
-            @if (savingPreset()) {
-              <form class="inline-form" (ngSubmit)="submitSavePreset()">
-                <input
-                  type="text"
-                  class="ais-input ais-input--sm flex-1"
-                  [ngModel]="newPresetName()"
-                  (ngModelChange)="newPresetName.set($event)"
-                  name="newPresetName"
-                  placeholder="Preset name"
-                  aria-label="Preset name"
-                  maxlength="160"
-                  (keydown.escape)="cancelSavePreset($event)"
-                />
-                <button
-                  type="submit"
-                  class="ais-icon-btn ais-icon-btn--sm confirm-btn"
-                  aria-label="Confirm save preset"
-                  title="Save"
-                >
-                  <span class="material-symbols-outlined icon-sm">check</span>
-                </button>
-                <button
-                  type="button"
-                  class="ais-icon-btn ais-icon-btn--sm"
-                  (click)="cancelSavePreset($event)"
-                  aria-label="Cancel"
-                  title="Cancel"
-                >
-                  <span class="material-symbols-outlined icon-sm">close</span>
-                </button>
-              </form>
+      <!-- Presets: non-expandable compact action bar when empty, expandable panel once saved or saving -->
+      @if (!canExpandPresets()) {
+        <div class="presets-bar">
+          <span class="accordion-title">Presets</span>
+          <div class="header-actions">
+            @if (state.look().changedCount > 0) {
+              <button
+                type="button"
+                class="ais-btn ais-btn--xs ais-btn--accent"
+                (click)="workbench.resetParameters()"
+                [attr.aria-label]="'Reset all (' + state.look().changedCount + ' changed)'"
+                [matTooltip]="'Reset all (' + state.look().changedCount + ' changed)'"
+              >
+                <span class="material-symbols-outlined icon-sm">restart_alt</span>
+                <span class="mono">{{ state.look().changedCount }}</span>
+              </button>
             }
 
-            @for (preset of state.presets(); track preset.id) {
-              <div class="preset-row">
-                @if (editingPresetId() === preset.id) {
-                  <form class="inline-form" (ngSubmit)="submitRenamePreset(preset.id)">
-                    <input
-                      type="text"
-                      class="ais-input ais-input--sm flex-1"
-                      [ngModel]="presetNameDraft()"
-                      (ngModelChange)="presetNameDraft.set($event)"
-                      name="presetRename"
-                      [attr.aria-label]="'Rename ' + preset.name"
-                      maxlength="160"
-                      (keydown.escape)="editingPresetId.set(null)"
-                    />
-                    <button
-                      type="submit"
-                      class="ais-icon-btn ais-icon-btn--sm confirm-btn"
-                      aria-label="Save name"
-                      title="Save"
-                    >
-                      <span class="material-symbols-outlined icon-sm">check</span>
-                    </button>
+            <button
+              type="button"
+              class="ais-btn ais-btn--xs ais-btn--tonal"
+              (click)="toggleSavePreset()"
+              aria-label="Save preset"
+              matTooltip="Save current look as preset"
+            >
+              <span class="material-symbols-outlined icon-sm">bookmark_add</span>
+              <span>Save</span>
+            </button>
+
+            <button
+              type="button"
+              class="ais-icon-btn ais-icon-btn--sm"
+              (click)="triggerImportPreset()"
+              aria-label="Import preset JSON"
+              matTooltip="Import preset JSON"
+            >
+              <span class="material-symbols-outlined icon-sm">upload</span>
+            </button>
+          </div>
+        </div>
+      }
+
+      <mat-accordion multi class="ais-accordion">
+        <!-- Expandable Presets section (only when saving or presets exist) -->
+        @if (canExpandPresets()) {
+          <mat-expansion-panel
+            [expanded]="savingPreset() || !!openSections()['presets']"
+            (expandedChange)="setSectionOpen('presets', $event)"
+          >
+            <mat-expansion-panel-header>
+              <mat-panel-title>
+                <span class="accordion-title">
+                  Presets{{ state.presets().length > 0 ? ' (' + state.presets().length + ')' : '' }}
+                </span>
+              </mat-panel-title>
+              <mat-panel-description>
+                <div class="header-actions" (click)="$event.stopPropagation()">
+                  @if (state.look().changedCount > 0) {
                     <button
                       type="button"
-                      class="ais-icon-btn ais-icon-btn--sm"
-                      (click)="editingPresetId.set(null)"
-                      aria-label="Cancel"
-                      title="Cancel"
+                      class="ais-btn ais-btn--xs ais-btn--accent"
+                      (click)="workbench.resetParameters()"
+                      [attr.aria-label]="'Reset all (' + state.look().changedCount + ' changed)'"
+                      [matTooltip]="'Reset all (' + state.look().changedCount + ' changed)'"
                     >
-                      <span class="material-symbols-outlined icon-sm">close</span>
+                      <span class="material-symbols-outlined icon-sm">restart_alt</span>
+                      <span class="mono">{{ state.look().changedCount }}</span>
                     </button>
-                  </form>
-                } @else {
+                  }
+
                   <button
                     type="button"
-                    class="preset-apply"
-                    (click)="workbench.applyPreset(preset.id)"
+                    class="ais-btn ais-btn--xs ais-btn--tonal"
+                    (click)="toggleSavePreset()"
+                    aria-label="Save preset"
+                    matTooltip="Save current look as preset"
                   >
-                    <span class="preset-name truncate" [title]="preset.name">{{ preset.name }}</span>
-                    <span class="preset-count mono">
-                      {{ presetValueCount(preset) }}
-                      {{ presetValueCount(preset) === 1 ? 'value' : 'values' }}
-                    </span>
+                    <span class="material-symbols-outlined icon-sm">bookmark_add</span>
+                    <span>Save</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    class="ais-icon-btn ais-icon-btn--sm"
+                    (click)="triggerImportPreset()"
+                    aria-label="Import preset JSON"
+                    matTooltip="Import preset JSON"
+                  >
+                    <span class="material-symbols-outlined icon-sm">upload</span>
+                  </button>
+                </div>
+              </mat-panel-description>
+            </mat-expansion-panel-header>
+
+            <div class="accordion-body">
+              @if (savingPreset()) {
+                <form class="inline-form" (ngSubmit)="submitSavePreset()">
+                  <input
+                    type="text"
+                    class="ais-input ais-input--sm flex-1"
+                    [ngModel]="newPresetName()"
+                    (ngModelChange)="newPresetName.set($event)"
+                    name="newPresetName"
+                    placeholder="Preset name"
+                    aria-label="Preset name"
+                    maxlength="160"
+                    (keydown.escape)="cancelSavePreset($event)"
+                  />
+                  <button
+                    type="submit"
+                    class="ais-icon-btn ais-icon-btn--sm confirm-btn"
+                    aria-label="Confirm save preset"
+                    title="Save"
+                  >
+                    <span class="material-symbols-outlined icon-sm">check</span>
                   </button>
                   <button
                     type="button"
                     class="ais-icon-btn ais-icon-btn--sm"
-                    [matMenuTriggerFor]="presetMenu"
-                    [attr.aria-label]="'Actions for ' + preset.name"
-                    title="Actions"
+                    (click)="cancelSavePreset($event)"
+                    aria-label="Cancel"
+                    title="Cancel"
                   >
-                    <span class="material-symbols-outlined icon-sm">more_horiz</span>
+                    <span class="material-symbols-outlined icon-sm">close</span>
                   </button>
-                  <mat-menu #presetMenu="matMenu" panelClass="ais-menu-panel">
-                    <button mat-menu-item (click)="workbench.applyPreset(preset.id)">Apply</button>
-                    <button mat-menu-item (click)="exportPreset(preset)">Export JSON</button>
-                    <button mat-menu-item (click)="startRenamePreset(preset)">Rename</button>
+                </form>
+              }
+
+              @for (preset of state.presets(); track preset.id) {
+                <div class="preset-row">
+                  @if (editingPresetId() === preset.id) {
+                    <form class="inline-form" (ngSubmit)="submitRenamePreset(preset.id)">
+                      <input
+                        type="text"
+                        class="ais-input ais-input--sm flex-1"
+                        [ngModel]="presetNameDraft()"
+                        (ngModelChange)="presetNameDraft.set($event)"
+                        name="presetRename"
+                        [attr.aria-label]="'Rename ' + preset.name"
+                        maxlength="160"
+                        (keydown.escape)="editingPresetId.set(null)"
+                      />
+                      <button
+                        type="submit"
+                        class="ais-icon-btn ais-icon-btn--sm confirm-btn"
+                        aria-label="Save name"
+                        title="Save"
+                      >
+                        <span class="material-symbols-outlined icon-sm">check</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="ais-icon-btn ais-icon-btn--sm"
+                        (click)="editingPresetId.set(null)"
+                        aria-label="Cancel"
+                        title="Cancel"
+                      >
+                        <span class="material-symbols-outlined icon-sm">close</span>
+                      </button>
+                    </form>
+                  } @else {
                     <button
-                      mat-menu-item
-                      class="ais-menu-item--danger"
-                      (click)="workbench.deletePreset(preset.id)"
+                      type="button"
+                      class="preset-apply"
+                      (click)="workbench.applyPreset(preset.id)"
                     >
-                      Delete
+                      <span class="preset-name truncate" [title]="preset.name">{{ preset.name }}</span>
+                      <span class="preset-count mono">
+                        {{ presetValueCount(preset) }}
+                        {{ presetValueCount(preset) === 1 ? 'value' : 'values' }}
+                      </span>
                     </button>
-                  </mat-menu>
-                }
-              </div>
-            }
-          </div>
-        </mat-expansion-panel>
+                    <button
+                      type="button"
+                      class="ais-icon-btn ais-icon-btn--sm"
+                      [matMenuTriggerFor]="presetMenu"
+                      [attr.aria-label]="'Actions for ' + preset.name"
+                      title="Actions"
+                    >
+                      <span class="material-symbols-outlined icon-sm">more_horiz</span>
+                    </button>
+                    <mat-menu #presetMenu="matMenu" panelClass="ais-menu-panel">
+                      <button mat-menu-item (click)="workbench.applyPreset(preset.id)">Apply</button>
+                      <button mat-menu-item (click)="exportPreset(preset)">Export JSON</button>
+                      <button mat-menu-item (click)="startRenamePreset(preset)">Rename</button>
+                      <button
+                        mat-menu-item
+                        class="ais-menu-item--danger"
+                        (click)="workbench.deletePreset(preset.id)"
+                      >
+                        Delete
+                      </button>
+                    </mat-menu>
+                  }
+                </div>
+              }
+            </div>
+          </mat-expansion-panel>
+        }
 
         <!-- Dynamic Look sections -->
         @for (section of state.look().sections; track section) {
@@ -480,6 +513,7 @@ function downloadPresetJson(preset: ParameterPresetRecord): void {
                           <span class="param-label truncate">{{ enabledParam.label }}</span>
                           <mat-slide-toggle
                             class="ais-toggle"
+                            [hideIcon]="true"
                             [checked]="!!enabledParam.value"
                             [aria-label]="enabledParam.label"
                             (change)="setSingleParam(enabledParam.id, $event.checked)"
@@ -695,40 +729,16 @@ function downloadPresetJson(preset: ParameterPresetRecord): void {
       flex: 1;
     }
 
-    .accordion-card {
-      border-radius: var(--radius-md);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
-      overflow: hidden;
-    }
-
-    .accordion-header {
+    .presets-bar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 6px;
-      padding: 4px 8px;
-      min-height: 40px;
-    }
-
-    .accordion-trigger {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex: 1 1 auto;
-      min-width: 0;
-      min-height: 32px;
-      padding: 0;
-      border: 0;
-      background: transparent;
-      color: var(--v4-text-primary);
-      text-align: left;
-      cursor: pointer;
-    }
-
-    .accordion-chev {
-      color: var(--v4-text-secondary);
-      flex-shrink: 0;
+      gap: 8px;
+      height: 40px;
+      padding: 0 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--v4-border-subtle);
+      background: var(--v4-bg-stage);
     }
 
     .accordion-title {
@@ -991,6 +1001,10 @@ export class LookTabComponent {
 
   readonly editingExprId = signal<string | null>(null);
   readonly exprDraft = signal('');
+
+  readonly canExpandPresets = computed(
+    () => this.state.presets().length > 0 || this.savingPreset(),
+  );
 
   readonly paramsBySection = computed(() => {
     const map = new Map<LookParameterSection, LookParameterDescriptor[]>();

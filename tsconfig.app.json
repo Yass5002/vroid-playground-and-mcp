@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "outDir": "./out-tsc/app",
+    "noEmit": false,
+    "allowImportingTsExtensions": false,
+    "types": ["vite/client", "vite-plugin-pwa/client"]
+  },
+  "files": ["src/main.ts"],
+  "include": ["src/**/*.ts", "src/**/*.d.ts"]
+}

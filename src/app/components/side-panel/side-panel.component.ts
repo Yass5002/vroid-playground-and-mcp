@@ -17,7 +17,7 @@ import { BenchWorkbenchService } from '../../services/bench-workbench.service';
     @if (state.desktopPanelOpen()) {
       <aside
         aria-label="Controls"
-        class="ais-side-panel"
+        class="ais-side-panel ais-enter-panel"
         [style.width.px]="state.desktopPanelWidth()"
       >
         <div

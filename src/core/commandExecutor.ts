@@ -474,7 +474,12 @@ export class BenchCommandExecutor {
     fileName: string,
     source: 'file' | 'sample' | 'cache' | 'url',
     instantFrame: boolean,
-    options?: { displayName?: string; suppressImportBanner?: boolean },
+    options?: {
+      displayName?: string;
+      suppressImportBanner?: boolean;
+      statusLabel?: string;
+      statusProgress?: number | null;
+    },
   ): Promise<CommandResult<SceneState>> {
     const store = useBenchStore.getState();
     store.setLibraryNotice(null);
@@ -507,8 +512,8 @@ export class BenchCommandExecutor {
     const sourceAction = source === 'sample' || source === 'cache' ? 'sample' : source === 'url' ? 'url' : 'file';
     store.setLoadStatus({
       phase: 'parsing',
-      label: `Opening ${fileName}`,
-      progress: null,
+      label: options?.statusLabel ?? `Opening ${fileName}`,
+      progress: options?.statusProgress ?? null,
       targetModelId: null,
       sourceAction,
     });
@@ -604,7 +609,10 @@ export class BenchCommandExecutor {
     }
   }
 
-  public async loadLocalFile(file: File): Promise<CommandResult<SceneState>> {
+  public async loadLocalFile(
+    file: File,
+    options?: { label?: string; progress?: number | null },
+  ): Promise<CommandResult<SceneState>> {
     const engine = this.getEngine();
     if (!engine) {
       return errorResult('model.load', 'ENGINE_UNAVAILABLE', '3D viewport engine is not ready.');
@@ -612,15 +620,18 @@ export class BenchCommandExecutor {
     const store = useBenchStore.getState();
     store.setLoadStatus({
       phase: 'parsing',
-      label: `Opening ${file.name}`,
-      progress: null,
+      label: options?.label ?? `Opening ${file.name}`,
+      progress: options?.progress ?? null,
       targetModelId: null,
       sourceAction: 'file',
     });
     await yieldPaintFrame();
     try {
       const buffer = await file.arrayBuffer();
-      return await this.loadBufferInternal(engine, buffer, file.name, 'file', false);
+      return await this.loadBufferInternal(engine, buffer, file.name, 'file', false, {
+        statusLabel: options?.label,
+        statusProgress: options?.progress,
+      });
     } catch (err) {
       const message = `Could not read "${file.name}".`;
       useBenchStore.getState().setLoadStatus({
@@ -722,7 +733,10 @@ export class BenchCommandExecutor {
     }
   }
 
-  public async loadLocalAnimationFile(file: File): Promise<CommandResult<SceneState>> {
+  public async loadLocalAnimationFile(
+    file: File,
+    options?: { autoPlay?: boolean },
+  ): Promise<CommandResult<SceneState>> {
     const engine = this.getEngine();
     if (!engine) {
       return errorResult('animation.load', 'ENGINE_UNAVAILABLE', '3D viewport engine is not ready.');
@@ -732,7 +746,7 @@ export class BenchCommandExecutor {
       return await this.loadAnimationInternal(engine, {
         fileName: file.name,
         buffer,
-        autoPlay: true,
+        autoPlay: options?.autoPlay ?? true,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : `Could not load "${file.name}".`;

@@ -89,7 +89,7 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
       pointer-events: none;
       position: absolute;
       top: 12px;
-      left: 12px;
+      left: 72px;
       z-index: 10;
       padding: 6px 10px;
       border-radius: var(--radius-sm);
@@ -98,6 +98,13 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
       line-height: 1;
       font-variant-numeric: tabular-nums;
       color: var(--v4-text-primary);
+    }
+
+    @media (min-width: 768px) {
+      .vp-fps {
+        top: 16px;
+        left: 76px;
+      }
     }
 
     .vp-fps__sep {
@@ -109,11 +116,19 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
       pointer-events: none;
       position: absolute;
       top: 12px;
-      left: 12px;
+      left: 72px;
       right: 12px;
       z-index: 20;
       display: flex;
       justify-content: center;
+    }
+
+    @media (min-width: 768px) {
+      .vp-pick-anchor {
+        top: 16px;
+        left: 76px;
+        right: 76px;
+      }
     }
 
     .vp-pick-bar {
@@ -158,7 +173,7 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
 
     .vp-health-btn {
       position: absolute;
-      left: 12px;
+      left: 72px;
       top: 12px;
       z-index: 20;
       display: inline-flex;
@@ -179,6 +194,16 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
 
     .vp-health-btn--below-fps {
       top: 46px;
+    }
+
+    @media (min-width: 768px) {
+      .vp-health-btn {
+        left: 76px;
+        top: 16px;
+      }
+      .vp-health-btn--below-fps {
+        top: 50px;
+      }
     }
 
     .vp-gizmo-anchor {
@@ -208,72 +233,91 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
       }
     }
 
-    .vp-quick-tools {
+    /* Material 3 Vertical Floating Toolbar (top-left) */
+    .vp-m3-toolbar {
       position: absolute;
-      right: 12px;
-      bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+      top: 12px;
+      left: 12px;
       z-index: 20;
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 6px;
+      gap: 3px;
+      padding: 5px;
+      border-radius: var(--radius-pill);
     }
 
     @media (min-width: 768px) {
-      .vp-quick-tools {
-        right: 16px;
-        bottom: 16px;
-        flex-direction: row;
+      .vp-m3-toolbar {
+        top: 16px;
+        left: 16px;
       }
     }
 
-    .vp-hud-btn {
+    .vp-m3-toolbar__divider {
+      width: 22px;
+      height: 1px;
+      margin: 2px 0;
+      background: var(--v4-border-subtle);
+      flex-shrink: 0;
+    }
+
+    .vp-m3-tool {
       display: inline-flex;
+      flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 6px;
-      width: 44px;
-      height: 44px;
+      gap: 1px;
+      width: 42px;
+      height: 42px;
       padding: 0;
+      border: 0;
       border-radius: var(--radius-pill);
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--v4-text-primary);
-      white-space: nowrap;
+      background: transparent;
+      color: var(--v4-text-secondary);
       cursor: pointer;
-      transition: background-color 150ms var(--ease-v4-out), border-color 150ms var(--ease-v4-out), color 150ms var(--ease-v4-out);
-    }
-
-    .vp-hud-btn:hover {
-      background: var(--v4-bg-hover);
-      border-color: var(--v4-border-strong);
-    }
-
-    .vp-hud-btn--active {
-      background: var(--v4-composer-send-bg);
-      color: var(--v4-composer-send-fg);
-      border-color: transparent;
-      font-weight: 600;
-    }
-
-    .vp-hud-btn--active:hover {
-      opacity: 0.92;
-      background: var(--v4-composer-send-bg);
-    }
-
-    .vp-hud-btn__label {
-      display: none;
+      transition: background-color var(--duration-fast) var(--ease-v4-out),
+                  color var(--duration-fast) var(--ease-v4-out),
+                  transform var(--duration-fast) var(--ease-v4-out);
     }
 
     @media (min-width: 768px) {
-      .vp-hud-btn {
-        width: auto;
-        height: 36px;
-        padding: 0 12px;
+      .vp-m3-tool {
+        width: 40px;
+        height: 40px;
       }
-      .vp-hud-btn__label {
-        display: inline;
-      }
+    }
+
+    .vp-m3-tool:hover {
+      background: var(--v4-bg-hover);
+      color: var(--v4-text-primary);
+    }
+
+    .vp-m3-tool:active {
+      transform: scale(0.94);
+    }
+
+    .vp-m3-tool:focus-visible {
+      outline: 2px solid var(--v4-composer-focus-ring);
+      outline-offset: -2px;
+    }
+
+    .vp-m3-tool--active {
+      background: var(--color-v3-button-container-accent);
+      color: var(--v4-text-link);
+    }
+
+    .vp-m3-tool--active:hover {
+      background: var(--color-v3-button-container-accent-hover);
+      color: var(--v4-text-link);
+    }
+
+    .vp-m3-tool__tag {
+      font-family: var(--font-family-mono);
+      font-size: 9px;
+      font-weight: 500;
+      line-height: 1;
+      letter-spacing: -0.02em;
     }
 
     .vp-center-card-anchor {
@@ -281,16 +325,19 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
       position: absolute;
       left: 0;
       right: 0;
-      bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+      top: 46%;
+      transform: translateY(-50%);
       z-index: 15;
       display: flex;
       justify-content: center;
-      padding: 0 64px 0 16px;
+      padding: 0 24px;
     }
 
     @media (min-width: 768px) {
       .vp-center-card-anchor {
-        bottom: 40px;
+        top: auto;
+        transform: none;
+        bottom: 72px;
         padding: 0 16px;
       }
     }
@@ -348,7 +395,13 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
       }
 
       <div class="vp-canvas-wrap">
-        <div #mountRef class="vp-webgl-mount"></div>
+        <div
+          #mountRef
+          class="vp-webgl-mount"
+          (pointerdown)="onCanvasPointerDown($event)"
+          (pointerup)="onCanvasPointerUp($event)"
+          (pointercancel)="onCanvasPointerCancel()"
+        ></div>
 
         @if (!isSplitReference()) {
           <vrm-reference-overlay />
@@ -383,7 +436,7 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
         <!-- Interactive 3D Wardrobe Pick Bar -->
         @if (state.wardrobePickMode() && state.model() && !state.webglUnavailable()) {
           <div class="vp-pick-anchor">
-            <div role="region" aria-label="3D Wardrobe Pick tools" class="vp-pick-bar ais-frosted-hud">
+            <div role="region" aria-label="3D Wardrobe Pick tools" class="vp-pick-bar ais-frosted-hud ais-enter-popover">
               <div class="vp-pick-row">
                 <div role="radiogroup" aria-label="Pick scope" class="ais-segmented">
                   @for (scope of scopeItems; track scope.id) {
@@ -553,74 +606,80 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
           }
         }
 
-        <!-- Floating quick-tools — vertical icon-only rail on phone, horizontal labeled row on desktop -->
+        <!-- Material 3 Vertical Floating Toolbar (top-left) -->
         @if (!state.webglUnavailable()) {
           <div
             role="toolbar"
+            aria-orientation="vertical"
             aria-label="Viewport tools"
-            class="vp-quick-tools"
-            [class.vp-hide-mobile]="state.sheetOpen()"
+            class="vp-m3-toolbar ais-frosted-hud ais-enter-popover"
           >
             <button
               type="button"
-              class="vp-hud-btn ais-frosted-hud"
+              class="vp-m3-tool"
+              [class.vp-m3-tool--active]="state.cameraPreset() !== 'perspective'"
               [attr.aria-label]="'Switch camera angle (current: ' + cameraAngleLabel() + ')'"
-              matTooltip="Switch camera angle (3/4 · Front · Side · Top · Face)"
+              [matTooltip]="'Camera angle: ' + cameraAngleLabel() + ' (click to cycle)'"
+              matTooltipPosition="right"
               (click)="workbench.cycleCameraAngle()"
             >
-              <span class="material-symbols-outlined icon-md">3d_rotation</span>
-              <span class="vp-hud-btn__label">{{ cameraAngleLabel() }}</span>
+              <span class="material-symbols-outlined icon-sm">3d_rotation</span>
+              <span class="vp-m3-tool__tag">{{ cameraAngleLabel() }}</span>
             </button>
 
             <button
               type="button"
-              class="vp-hud-btn ais-frosted-hud"
-              [class.vp-hud-btn--active]="isOrtho()"
+              class="vp-m3-tool"
+              [class.vp-m3-tool--active]="isOrtho()"
               [attr.aria-pressed]="isOrtho()"
               [attr.aria-label]="isOrtho() ? 'Switch to Perspective' : 'Switch to Orthographic'"
-              [matTooltip]="isOrtho() ? 'Orthographic (true proportions) — click for Perspective' : 'Perspective (normal depth) — click for Orthographic'"
+              [matTooltip]="isOrtho() ? 'Orthographic — click for Perspective' : 'Perspective — click for Orthographic'"
+              matTooltipPosition="right"
               (click)="workbench.toggleProjection()"
             >
-              <span class="material-symbols-outlined icon-md">view_in_ar</span>
-              <span class="vp-hud-btn__label">{{ isOrtho() ? 'Ortho' : 'Persp' }}</span>
+              <span class="material-symbols-outlined icon-md" [class.filled]="isOrtho()">view_in_ar</span>
             </button>
 
             @if (canvasMode() === 'inspect') {
               <button
                 type="button"
-                class="vp-hud-btn ais-frosted-hud"
-                [class.vp-hud-btn--active]="wireframe()"
+                class="vp-m3-tool"
+                [class.vp-m3-tool--active]="wireframe()"
                 [attr.aria-pressed]="wireframe()"
                 [attr.aria-label]="wireframe() ? 'Disable wireframe' : 'Enable wireframe'"
-                matTooltip="Wireframe mesh & joint structure (inspect shoulders, fingers, skirts)"
+                matTooltip="Wireframe overlay"
+                matTooltipPosition="right"
                 (click)="workbench.toggleWireframe()"
               >
                 <span class="material-symbols-outlined icon-md">polyline</span>
-                <span class="vp-hud-btn__label">Wireframe</span>
               </button>
             }
 
+            <span class="vp-m3-toolbar__divider" aria-hidden="true"></span>
+
             <button
               type="button"
-              class="vp-hud-btn ais-frosted-hud"
-              [class.vp-hud-btn--active]="captureSaved()"
+              class="vp-m3-tool"
+              [class.vp-m3-tool--active]="captureSaved()"
               aria-label="Capture clean canvas image"
-              matTooltip="Capture clean PNG of only the canvas (no interface)"
+              [matTooltip]="captureSaved() ? 'PNG saved' : 'Capture clean PNG'"
+              matTooltipPosition="right"
               (click)="handleCaptureClick()"
             >
-              <span class="material-symbols-outlined icon-md">{{ captureSaved() ? 'check' : 'photo_camera' }}</span>
-              <span class="vp-hud-btn__label">{{ captureSaved() ? 'Saved' : 'Capture' }}</span>
+              <span class="material-symbols-outlined icon-md" [class.filled]="captureSaved()">
+                {{ captureSaved() ? 'check' : 'photo_camera' }}
+              </span>
             </button>
 
             <button
               type="button"
-              class="vp-hud-btn ais-frosted-hud"
+              class="vp-m3-tool"
               aria-label="Reset view"
               matTooltip="Reset view & avatar"
+              matTooltipPosition="right"
               (click)="workbench.resetScene()"
             >
               <span class="material-symbols-outlined icon-md">restart_alt</span>
-              <span class="vp-hud-btn__label">Reset</span>
             </button>
           </div>
         }
@@ -628,10 +687,15 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
         <!-- Quiet zero-state card -->
         @if (showEmpty()) {
           <div class="vp-center-card-anchor" [class.vp-hide-mobile]="state.sheetOpen()">
-            <div class="vp-center-card ais-frosted-hud">
-              <button type="button" class="ais-btn ais-btn--primary ais-btn--block" (click)="workbench.openFilePicker()">
+            <div class="vp-center-card ais-frosted-hud ais-enter-popover">
+              <button
+                type="button"
+                class="ais-btn ais-btn--primary ais-btn--block"
+                matTooltip="Select one or more .vrm files"
+                (click)="workbench.openFilePicker()"
+              >
                 <span class="material-symbols-outlined icon-md">folder_open</span>
-                <span>Open model</span>
+                <span>Open models</span>
               </button>
 
               <button type="button" class="ais-btn ais-btn--outlined ais-btn--block" (click)="workbench.loadSample()">
@@ -652,13 +716,18 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
         <!-- Loading progress card -->
         @if (isLoading()) {
           <div class="vp-center-card-anchor" [class.vp-hide-mobile]="state.sheetOpen()">
-            <div role="status" aria-live="polite" class="vp-center-card ais-frosted-hud">
+            <div role="status" aria-live="polite" class="vp-center-card ais-frosted-hud ais-enter-popover">
               <div class="ais-row-between" style="font-size: 13px; font-weight: 500">
-                <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
-                  {{ state.loadStatus().label || 'Opening model' }}
+                <span class="ais-row" style="min-width: 0; gap: 8px">
+                  <svg class="ais-oaas-spinner" viewBox="0 0 66 66" aria-hidden="true">
+                    <circle class="ais-oaas-spinner__path" cx="33" cy="33" r="30" fill="none" stroke-width="6"></circle>
+                  </svg>
+                  <span class="truncate">
+                    {{ state.loadStatus().label || 'Opening model' }}
+                  </span>
                 </span>
                 @if (loadProgressPct() !== null) {
-                  <span class="ais-mono" style="font-size: 12px; color: var(--v4-text-secondary)">
+                  <span class="ais-mono" style="font-size: 12px; color: var(--v4-text-secondary); flex-shrink: 0">
                     {{ loadProgressPct() }}%
                   </span>
                 }
@@ -677,7 +746,7 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
           <div class="vp-center-card-anchor" [class.vp-hide-mobile]="state.sheetOpen()">
             <div
               role="alert"
-              class="vp-center-card ais-frosted-hud"
+              class="vp-center-card ais-frosted-hud ais-enter-popover"
               style="max-width: 340px; border-color: var(--color-v3-error)"
             >
               <div class="ais-row-between" style="align-items: flex-start">
@@ -714,7 +783,7 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
       </div>
 
       @if (isDraggingOver()) {
-        <div class="vp-drop-overlay">Drop model, animation, or reference media</div>
+        <div class="vp-drop-overlay ais-enter-popover">Drop models, animations, or reference media</div>
       }
     </div>
   `,
@@ -728,6 +797,8 @@ export class ViewportCanvasComponent implements AfterViewInit {
   readonly isDraggingOver = signal(false);
   readonly captureSaved = signal(false);
   readonly pickExtracting = signal(false);
+
+  private canvasTapStart: { x: number; y: number; time: number; pointerId: number } | null = null;
 
   protected readonly scopeItems: ReadonlyArray<{
     id: WardrobePickLevel;
@@ -843,6 +914,42 @@ export class ViewportCanvasComponent implements AfterViewInit {
     this.workbench.mountViewport(this.mountRef.nativeElement);
   }
 
+  onCanvasPointerDown(e: PointerEvent): void {
+    if (window.innerWidth >= 768 || !this.state.sheetOpen() || this.state.wardrobePickMode()) {
+      this.canvasTapStart = null;
+      return;
+    }
+    if (!e.isPrimary) {
+      // Multi-touch (pinch/pan) cancels single-tap dismiss
+      this.canvasTapStart = null;
+      return;
+    }
+    this.canvasTapStart = {
+      x: e.clientX,
+      y: e.clientY,
+      time: performance.now(),
+      pointerId: e.pointerId,
+    };
+  }
+
+  onCanvasPointerUp(e: PointerEvent): void {
+    const start = this.canvasTapStart;
+    this.canvasTapStart = null;
+    if (!start || start.pointerId !== e.pointerId) return;
+    if (window.innerWidth >= 768 || !this.state.sheetOpen() || this.state.wardrobePickMode()) return;
+
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    const elapsed = performance.now() - start.time;
+    if (dx * dx + dy * dy <= 64 && elapsed < 350) {
+      useBenchStore.getState().setSheetOpen(false);
+    }
+  }
+
+  onCanvasPointerCancel(): void {
+    this.canvasTapStart = null;
+  }
+
   onDragOver(e: DragEvent): void {
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
@@ -858,9 +965,9 @@ export class ViewportCanvasComponent implements AfterViewInit {
   onDrop(e: DragEvent): void {
     e.preventDefault();
     this.isDraggingOver.set(false);
-    const file = e.dataTransfer?.files?.[0];
-    if (file) {
-      void this.workbench.dropFile(file);
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    if (files.length > 0) {
+      void this.workbench.dropFiles(files);
     }
   }
 

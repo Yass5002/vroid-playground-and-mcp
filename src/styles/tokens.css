@@ -251,11 +251,11 @@
   --v4-text-primary: #1c1c1c;
   --v4-text-secondary: rgba(28, 28, 28, 0.68);
   --v4-text-disabled: rgba(28, 28, 28, 0.56);
-  --v4-text-link: #0b6dd3;
+  --v4-text-link: #d63384;
 
   --color-v3-text: #1c1c1c;
   --color-v3-text-var: rgba(28, 28, 28, 0.68);
-  --color-v3-text-link: #0b6dd3;
+  --color-v3-text-link: #d63384;
   --color-v3-text-on-button-reverse: #ffffff;
   --color-v3-chat-separator: rgba(28, 28, 28, 0.17);
 
@@ -267,16 +267,16 @@
   --color-v3-outline: rgba(28, 28, 28, 0.17);
   --color-v3-outline-var: rgba(28, 28, 28, 0.06);
   --color-v3-outline-active: rgba(28, 28, 28, 0.31);
-  --color-v3-outline-accent: #0b6dd3;
+  --color-v3-outline-accent: #d63384;
 
   /* Actions & Buttons */
-  --v4-button-container-cta: #1a73e8;
-  --v4-button-container-cta-hover: #155ec2;
+  --v4-button-container-cta: #e84393;
+  --v4-button-container-cta-hover: #c92a76;
   --color-v3-button-container: #ffffff;
   --color-v3-button-container-high: #eaeaea;
   --color-v3-button-container-highest: #e0e0e0;
-  --color-v3-button-container-accent: #dbeafe;
-  --color-v3-button-container-accent-hover: #bfdbfe;
+  --color-v3-button-container-accent: #ffe0ef;
+  --color-v3-button-container-accent-hover: #ffc6e2;
 
   /* Nav Rail */
   --v4-nav-control-bg: transparent;
@@ -300,10 +300,10 @@
   --v4-composer-icon-primary: #1c1c1c;
   --v4-composer-icon-secondary: rgba(28, 28, 28, 0.68);
   --v4-composer-icon-tertiary: rgba(28, 28, 28, 0.56);
-  --v4-composer-focus-ring: #0b6dd3;
-  --v4-composer-accent-400: #0b6dd3;
-  --v4-composer-accent-500: #1680f3;
-  --v4-composer-gradient-primary: linear-gradient(180deg, #1680f3, #126fd4);
+  --v4-composer-focus-ring: #d63384;
+  --v4-composer-accent-400: #d63384;
+  --v4-composer-accent-500: #e84393;
+  --v4-composer-gradient-primary: linear-gradient(180deg, #ff7eb6, #e84393);
   --v4-composer-send-bg: #1c1c1c;
   --v4-composer-send-bg-hover: #2e2e2e;
   --v4-composer-send-bg-active: #111111;
@@ -339,15 +339,15 @@
   --color-v3-warning-text: #2a1700;
   --color-v3-analytics-error: #c5221f;
 
-  --color-v3-mode-blue: #0b6dd3;
+  --color-v3-mode-blue: #d63384;
   --color-v3-mode-green: #00854a;
   --color-v3-mode-amber: #aa6300;
   --color-v3-mode-purple: #7547d0;
   --color-v3-mode-red: #cd2834;
 
   --color-v3-orchestrator-bubble: #f0f0f0;
-  --color-v3-orchestrator-bubble-self: #d3e3fd;
-  --color-v3-orchestrator-bubble-self-text: #041e49;
+  --color-v3-orchestrator-bubble-self: #ffe0ef;
+  --color-v3-orchestrator-bubble-self-text: #590d35;
   --color-v3-orchestrator-status-success: #10ab61;
   --color-v3-orchestrator-status-pending: #da830e;
   --color-v3-orchestrator-status-error: #e72e3b;
@@ -356,8 +356,8 @@
   --color-v3-orchestrator-text-warning: #aa6300;
 
   /* Markdown Callout Alerts */
-  --color-markdown-alert-note: #254597;
-  --color-markdown-alert-note-bg: #e4edff;
+  --color-markdown-alert-note: #b8256e;
+  --color-markdown-alert-note-bg: #ffebf4;
   --color-markdown-alert-tip: #1e6531;
   --color-markdown-alert-tip-bg: #e5ffee;
   --color-markdown-alert-important: #68557f;
@@ -368,10 +368,10 @@
   --color-markdown-alert-caution-bg: #ffedef;
 
   /* Banner & Recorder */
-  --color-banner-background: #0842a0;
-  --color-banner-button-highlight: #2054a9;
-  --color-banner-content: #e2e2e5;
-  --color-banner-link: #87a9ff;
+  --color-banner-background: #8f1d56;
+  --color-banner-button-highlight: #ad266a;
+  --color-banner-content: #ffeef6;
+  --color-banner-link: #ff9ec9;
   --color-recorder-active: #de3730;
   --color-recorder-active-icon: #ffffff;
   --color-recorder-inactive: #690005;
@@ -458,11 +458,11 @@
   --v4-text-primary: #d4d4d4;
   --v4-text-secondary: #8c8c8c;
   --v4-text-disabled: #575757;
-  --v4-text-link: #87a9ff;
+  --v4-text-link: #ff7eb6;
 
   --color-v3-text: #d4d4d4;
   --color-v3-text-var: #8c8c8c;
-  --color-v3-text-link: #87a9ff;
+  --color-v3-text-link: #ff7eb6;
   --color-v3-chat-separator: #8c8c8c;
 
   /* Borders & Outlines */
@@ -473,16 +473,16 @@
   --color-v3-outline: #333333;
   --color-v3-outline-var: #262626;
   --color-v3-outline-active: #333333;
-  --color-v3-outline-accent: #87a9ff;
+  --color-v3-outline-accent: #ff7eb6;
 
   /* Actions & Buttons */
-  --v4-button-container-cta: #1d6ce0;
-  --v4-button-container-cta-hover: #175bc2;
+  --v4-button-container-cta: #e84393;
+  --v4-button-container-cta-hover: #d63384;
   --color-v3-button-container: #323232;
   --color-v3-button-container-high: #424242;
   --color-v3-button-container-highest: #555555;
-  --color-v3-button-container-accent: #393f51;
-  --color-v3-button-container-accent-hover: #454d63;
+  --color-v3-button-container-accent: #4a2538;
+  --color-v3-button-container-accent-hover: #5c2e46;
 
   /* Nav Rail */
   --v4-nav-control-bg: #1f1f1f;
@@ -506,10 +506,10 @@
   --v4-composer-icon-primary: #d4d4d4;
   --v4-composer-icon-secondary: #9a9a9a;
   --v4-composer-icon-tertiary: #575757;
-  --v4-composer-focus-ring: #87a9ff;
-  --v4-composer-accent-400: #87a9ff;
-  --v4-composer-accent-500: #2b7fff;
-  --v4-composer-gradient-primary: linear-gradient(180deg, #2b7fff, #155dfc);
+  --v4-composer-focus-ring: #ff7eb6;
+  --v4-composer-accent-400: #ff7eb6;
+  --v4-composer-accent-500: #ff5ca8;
+  --v4-composer-gradient-primary: linear-gradient(180deg, #ff7eb6, #e84393);
   --v4-composer-send-bg: #f1f3f5;
   --v4-composer-send-bg-hover: #ffffff;
   --v4-composer-send-bg-active: #dfe3e8;
@@ -535,28 +535,28 @@
   --mat-sys-on-success: #00381f;
   --mat-sys-warning: #fcbd00;
   --mat-sys-on-warning: #4d2600;
-  --mat-sys-info-container: #04409f;
-  --mat-sys-on-info-container: #d0e4ff;
+  --mat-sys-info-container: #5c193b;
+  --mat-sys-on-info-container: #ffd6ea;
 
   --color-v3-error: #ffb4ab;
   --color-v3-analytics-error: #ff8590;
-  --color-v3-mode-blue: #87a9ff;
+  --color-v3-mode-blue: #ff7eb6;
   --color-v3-mode-green: #3ddb85;
   --color-v3-mode-amber: #fcbd00;
   --color-v3-mode-purple: #c597ff;
   --color-v3-mode-red: #f28b82;
 
   --color-v3-orchestrator-bubble: #282a2c;
-  --color-v3-orchestrator-bubble-self: #0842a0;
-  --color-v3-orchestrator-bubble-self-text: #d3e3fd;
+  --color-v3-orchestrator-bubble-self: #6b1d45;
+  --color-v3-orchestrator-bubble-self-text: #ffd6ea;
   --color-v3-orchestrator-status-success: #22c55e;
   --color-v3-orchestrator-status-pending: #f59e0b;
   --color-v3-orchestrator-status-error: #ef4444;
   --color-v3-orchestrator-text-warning: #e2b04a;
 
   /* Markdown Callout Alerts */
-  --color-markdown-alert-note: #7f9fef;
-  --color-markdown-alert-note-bg: #262d3d;
+  --color-markdown-alert-note: #ff8fc2;
+  --color-markdown-alert-note-bg: #3a2230;
   --color-markdown-alert-tip: #3cd07f;
   --color-markdown-alert-tip-bg: #1a2f23;
   --color-markdown-alert-important: #c093f7;

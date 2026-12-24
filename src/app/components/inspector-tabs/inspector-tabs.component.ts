@@ -62,12 +62,13 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
               [class.ais-btn--tonal]="isModelLoading() && !isImportingFile()"
               [disabled]="isModelLoading()"
               [attr.aria-busy]="isImportingFile()"
+              title="Select one or more .vrm files"
               (click)="workbench.openFilePicker()"
             >
               <span class="material-symbols-outlined icon-sm" [class.spin]="isImportingFile()">
                 {{ isImportingFile() ? 'progress_activity' : 'folder_open' }}
               </span>
-              <span>{{ isImportingFile() ? 'Opening…' : 'Open model' }}</span>
+              <span>{{ isImportingFile() ? 'Opening…' : 'Open models' }}</span>
             </button>
 
             <button
@@ -211,6 +212,7 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
                             [class.thumb-box--active]="
                               item.id === state.activeModelId() || loadingModelId() === item.id
                             "
+                            [class.ms-skeleton]="loadingModelId() === item.id && !thumbnailFor(item)"
                           >
                             @if (thumbnailFor(item); as thumb) {
                               <img [src]="thumb" alt="" class="thumb-img" loading="lazy" />
@@ -368,6 +370,8 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
                 }
               </div>
             </section>
+          } @else {
+            <p class="empty-hint">Drop one or more .vrm files anywhere on the viewport or load the sample.</p>
           }
         </div>
       </mat-tab>
@@ -391,10 +395,11 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
               <button
                 type="button"
                 class="ais-btn ais-btn--primary flex-1"
+                title="Select one or more animation files"
                 (click)="workbench.openAnimationPicker()"
               >
                 <span class="material-symbols-outlined icon-sm">movie</span>
-                <span>Open animation</span>
+                <span>Open animations</span>
               </button>
               <button
                 type="button"
@@ -867,6 +872,8 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
                 }
               </div>
             </section>
+          } @else {
+            <p class="empty-hint">Drop one or more .vrma, .fbx, or .glb animations to preview and polish.</p>
           }
         </div>
       </mat-tab>
@@ -919,13 +926,12 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
                 }
               </div>
             </div>
-            <div class="preset-grid-5">
+            <div class="ais-segmented ais-segmented--full seg-5">
               @for (preset of cameraPresetOptions; track preset.id) {
                 <button
                   type="button"
-                  class="ais-btn ais-btn--xs"
-                  [class.ais-btn--accent]="state.cameraPreset() === preset.id"
-                  [class.ais-btn--tonal]="state.cameraPreset() !== preset.id"
+                  class="ais-segmented__btn seg-xs"
+                  [class.ais-segmented__btn--active]="state.cameraPreset() === preset.id"
                   (click)="workbench.setCameraPreset(preset.id)"
                 >
                   {{ preset.label }}
@@ -940,6 +946,7 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
               <span class="setting-title">Floor grid</span>
               <mat-slide-toggle
                 class="ais-toggle"
+                [hideIcon]="true"
                 aria-label="Floor grid"
                 [checked]="state.inspect().showGrid"
                 (change)="workbench.updateInspect({ showGrid: $event.checked })"
@@ -995,6 +1002,7 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
                 <span class="muted-text">Bone markers (#IDs)</span>
                 <mat-slide-toggle
                   class="ais-toggle"
+                  [hideIcon]="true"
                   aria-label="Bone markers"
                   [checked]="state.inspect().showBoneMarkers"
                   (change)="workbench.updateInspect({ showBoneMarkers: $event.checked })"
@@ -1004,6 +1012,7 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
                 <span class="muted-text">Height ruler (eye / mouth)</span>
                 <mat-slide-toggle
                   class="ais-toggle"
+                  [hideIcon]="true"
                   aria-label="Height ruler"
                   [checked]="state.inspect().showHeightRuler"
                   (change)="workbench.updateInspect({ showHeightRuler: $event.checked })"
@@ -1013,6 +1022,7 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
                 <span class="muted-text">Measurements &amp; floor alerts</span>
                 <mat-slide-toggle
                   class="ais-toggle"
+                  [hideIcon]="true"
                   aria-label="Measurements and floor alerts"
                   [checked]="state.inspect().showMeasurements"
                   (change)="workbench.updateInspect({ showMeasurements: $event.checked })"
@@ -1027,6 +1037,7 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
               <span class="setting-title">Show FPS</span>
               <mat-slide-toggle
                 class="ais-toggle"
+                [hideIcon]="true"
                 aria-label="Show FPS"
                 [checked]="state.showFps()"
                 (change)="state.store.toggleFps()"
@@ -1541,10 +1552,11 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
       color: var(--v4-text-primary);
     }
 
-    .preset-grid-5 {
-      display: grid;
-      grid-template-columns: repeat(5, minmax(0, 1fr));
-      gap: 4px;
+    .empty-hint {
+      margin: 4px 2px 0;
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--v4-text-secondary);
     }
 
     .toggle-list {

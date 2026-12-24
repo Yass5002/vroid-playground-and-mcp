@@ -359,8 +359,86 @@ export class BenchWorkbenchService {
     await this.executor?.loadLocalFile(file);
   }
 
+  async loadFiles(files: readonly File[]): Promise<{ imported: number; failed: string[] }> {
+    if (files.length === 0) return { imported: 0, failed: [] };
+    if (files.length === 1) {
+      const res = await this.executor?.loadLocalFile(files[0]);
+      return res?.ok
+        ? { imported: 1, failed: [] }
+        : { imported: 0, failed: [files[0].name] };
+    }
+
+    let imported = 0;
+    const failed: string[] = [];
+    const total = files.length;
+
+    for (let i = 0; i < total; i++) {
+      const file = files[i];
+      const progress = Math.round((i / total) * 100);
+      const res = await this.executor?.loadLocalFile(file, {
+        label: `Opening ${i + 1} / ${total}: ${file.name}`,
+        progress,
+      });
+      if (res?.ok) {
+        imported++;
+      } else {
+        failed.push(file.name);
+      }
+    }
+
+    const store = useBenchStore.getState();
+    if (imported > 0) {
+      store.setLoadStatus({ phase: 'idle' });
+      const summary =
+        failed.length === 0
+          ? `Imported ${imported} models.`
+          : `Imported ${imported} of ${total} models (failed: ${failed.join(', ')}).`;
+      store.setLibraryNotice(summary);
+    }
+    return { imported, failed };
+  }
+
   async loadAnimationFile(file: File): Promise<void> {
     await this.executor?.loadLocalAnimationFile(file);
+  }
+
+  async loadAnimationFiles(files: readonly File[]): Promise<{ imported: number; failed: string[] }> {
+    if (files.length === 0) return { imported: 0, failed: [] };
+    if (files.length === 1) {
+      const res = await this.executor?.loadLocalAnimationFile(files[0]);
+      return res?.ok
+        ? { imported: 1, failed: [] }
+        : { imported: 0, failed: [files[0].name] };
+    }
+
+    let imported = 0;
+    const failed: string[] = [];
+    const total = files.length;
+
+    for (let i = 0; i < total; i++) {
+      const file = files[i];
+      const res = await this.executor?.loadLocalAnimationFile(file, {
+        autoPlay: i === total - 1,
+      });
+      if (res?.ok) {
+        imported++;
+      } else {
+        failed.push(file.name);
+      }
+    }
+
+    const store = useBenchStore.getState();
+    if (imported > 0) {
+      const summary =
+        failed.length === 0
+          ? `Imported ${imported} animations.`
+          : `Imported ${imported} of ${total} animations (failed: ${failed.join(', ')}).`;
+      store.setLibraryNotice(summary);
+      if (failed.length > 0) {
+        store.setAnimationError(`Could not load: ${failed.join(', ')}`);
+      }
+    }
+    return { imported, failed };
   }
 
   async loadReferenceFile(file: File): Promise<void> {
@@ -386,21 +464,57 @@ export class BenchWorkbenchService {
   }
 
   async dropFile(file: File): Promise<void> {
-    const lower = file.name.toLowerCase();
-    if (
-      file.type.startsWith('video/') ||
-      file.type.startsWith('image/') ||
-      /\.(mp4|webm|mov|ogv|png|jpg|jpeg|webp|gif)$/.test(lower)
-    ) {
-      await this.loadReferenceFile(file);
-      return;
+    await this.dropFiles([file]);
+  }
+
+  async dropFiles(files: readonly File[]): Promise<void> {
+    if (files.length === 0) return;
+
+    const referenceFiles: File[] = [];
+    const animationFiles: File[] = [];
+    const modelFiles: File[] = [];
+
+    for (const file of files) {
+      const lower = file.name.toLowerCase();
+      if (
+        file.type.startsWith('video/') ||
+        file.type.startsWith('image/') ||
+        /\.(mp4|webm|mov|ogv|png|jpg|jpeg|webp|gif)$/.test(lower)
+      ) {
+        referenceFiles.push(file);
+      } else if (/\.(vrma|fbx|glb|gltf|json)$/.test(lower)) {
+        animationFiles.push(file);
+      } else {
+        modelFiles.push(file);
+      }
     }
-    if (/\.(vrma|fbx|glb|gltf|json)$/.test(lower)) {
+
+    // Load models first so any animations dropped alongside them bind cleanly to the loaded avatar
+    const modelOutcome = modelFiles.length > 0 ? await this.loadFiles(modelFiles) : null;
+
+    let animOutcome: { imported: number; failed: string[] } | null = null;
+    if (animationFiles.length > 0) {
       useBenchStore.getState().setActiveTab('animation');
-      await this.loadAnimationFile(file);
-      return;
+      animOutcome = await this.loadAnimationFiles(animationFiles);
     }
-    await this.loadFile(file);
+
+    if (referenceFiles.length > 0) {
+      await this.loadReferenceFile(referenceFiles[referenceFiles.length - 1]);
+    }
+
+    // Combined summary when both models and animations were dropped together
+    if (modelOutcome && animOutcome && (modelOutcome.imported > 0 || animOutcome.imported > 0)) {
+      const parts: string[] = [];
+      if (modelOutcome.imported > 0) {
+        parts.push(`${modelOutcome.imported} model${modelOutcome.imported === 1 ? '' : 's'}`);
+      }
+      if (animOutcome.imported > 0) {
+        parts.push(`${animOutcome.imported} animation${animOutcome.imported === 1 ? '' : 's'}`);
+      }
+      const failedCount = modelOutcome.failed.length + animOutcome.failed.length;
+      const suffix = failedCount > 0 ? ` (${failedCount} failed)` : '';
+      useBenchStore.getState().setLibraryNotice(`Imported ${parts.join(' and ')}${suffix}.`);
+    }
   }
 
   // ---- Reference Media ----

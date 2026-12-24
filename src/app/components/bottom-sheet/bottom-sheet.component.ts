@@ -28,7 +28,8 @@ const MOBILE_TABS: ReadonlyArray<{ id: SheetTab; label: string; icon: string }> 
         <section
           #sheetEl
           aria-label="Controls"
-          class="ais-mobile-sheet ais-mobile-sheet__drawer"
+          class="ais-mobile-sheet ais-mobile-sheet__drawer ais-enter-sheet"
+          [class.is-dragging]="isDragging()"
           [attr.data-sheet-tone]="sheetTone()"
           [style.transform]="dragOffsetY() > 0 ? 'translateY(' + dragOffsetY() + 'px)' : null"
         >
@@ -42,11 +43,12 @@ const MOBILE_TABS: ReadonlyArray<{ id: SheetTab; label: string; icon: string }> 
             <div class="ais-mobile-sheet__pill"></div>
             <button
               type="button"
-              class="ais-icon-btn ais-mobile-sheet__close"
+              class="ais-icon-btn ais-icon-btn--sm ais-mobile-sheet__close"
               aria-label="Close panel"
+              (pointerdown)="$event.stopPropagation()"
               (click)="closeSheet()"
             >
-              <span class="material-symbols-outlined icon-md">expand_more</span>
+              <span class="material-symbols-outlined icon-sm">expand_more</span>
             </button>
           </div>
 
@@ -55,12 +57,11 @@ const MOBILE_TABS: ReadonlyArray<{ id: SheetTab; label: string; icon: string }> 
           </div>
         </section>
       } @else {
-        <nav aria-label="Workbench tabs" class="ais-mobile-sheet ais-mobile-dock">
+        <nav aria-label="Workbench tabs" class="ais-mobile-sheet ais-mobile-dock ais-enter-dock">
           @for (tab of tabs; track tab.id) {
             <button
               type="button"
               class="ais-mobile-dock__btn"
-              [class.is-active]="state.activeTab() === tab.id"
               (click)="openTab(tab.id)"
             >
               <span class="material-symbols-outlined icon-md">{{ tab.icon }}</span>
@@ -127,7 +128,11 @@ const MOBILE_TABS: ReadonlyArray<{ id: SheetTab; label: string; icon: string }> 
         border-top-left-radius: var(--radius-lg);
         border-top-right-radius: var(--radius-lg);
         padding-bottom: env(safe-area-inset-bottom, 0px);
-        transition: transform var(--duration-normal) var(--ease-v4-out);
+        transition: transform var(--duration-normal) var(--ease-m3-emphasized);
+      }
+
+      .ais-mobile-sheet__drawer.is-dragging {
+        transition: none;
       }
 
       .ais-mobile-sheet__handle-bar {
@@ -135,7 +140,7 @@ const MOBILE_TABS: ReadonlyArray<{ id: SheetTab; label: string; icon: string }> 
         display: flex;
         align-items: center;
         justify-content: center;
-        min-height: 36px;
+        min-height: 28px;
         flex-shrink: 0;
         touch-action: none;
         cursor: grab;
@@ -150,7 +155,7 @@ const MOBILE_TABS: ReadonlyArray<{ id: SheetTab; label: string; icon: string }> 
 
       .ais-mobile-sheet__close {
         position: absolute;
-        right: 6px;
+        right: 8px;
         top: 50%;
         transform: translateY(-50%);
       }
@@ -172,6 +177,7 @@ export class BottomSheetComponent {
 
   readonly tabs = MOBILE_TABS;
   readonly dragOffsetY = signal(0);
+  readonly isDragging = signal(false);
   readonly sheetTone = signal<'dark' | 'light'>('dark');
 
   private dragStartY: number | null = null;
@@ -222,6 +228,7 @@ export class BottomSheetComponent {
   onHandlePointerDown(e: PointerEvent): void {
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     this.dragStartY = e.clientY;
+    this.isDragging.set(true);
   }
 
   onHandlePointerMove(e: PointerEvent): void {
@@ -237,8 +244,10 @@ export class BottomSheetComponent {
       el.releasePointerCapture(e.pointerId);
     }
     const offset = this.dragOffsetY();
+    const moved = Math.abs(e.clientY - this.dragStartY);
     this.dragStartY = null;
-    if (offset > 72) {
+    this.isDragging.set(false);
+    if (offset > 64 || moved < 6) {
       this.closeSheet();
     } else {
       this.dragOffsetY.set(0);
