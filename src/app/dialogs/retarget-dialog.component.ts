@@ -138,6 +138,7 @@ const COMMON_EXPRESSIONS = [
     }
 
     .rt-toolbar {
+      flex-shrink: 0;
       display: flex;
       flex-direction: column;
       gap: 8px;
@@ -148,7 +149,9 @@ const COMMON_EXPRESSIONS = [
 
     .rt-body {
       flex: 1 1 auto;
+      min-height: 0;
       overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
       padding: 12px 14px 16px;
       display: flex;
       flex-direction: column;
@@ -156,6 +159,7 @@ const COMMON_EXPRESSIONS = [
     }
 
     .rt-acc {
+      flex-shrink: 0;
       border-radius: var(--radius-sm);
       border: 1px solid var(--v4-border-subtle);
       background: var(--v4-bg-stage);
@@ -163,12 +167,13 @@ const COMMON_EXPRESSIONS = [
     }
 
     .rt-acc__btn {
+      flex-shrink: 0;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
       width: 100%;
-      min-height: 40px;
+      min-height: 44px;
       padding: 6px 12px;
       border: none;
       background: transparent;
@@ -193,12 +198,14 @@ const COMMON_EXPRESSIONS = [
     }
 
     .rt-acc__list {
+      flex-shrink: 0;
       border-top: 1px solid var(--v4-border-subtle);
       display: flex;
       flex-direction: column;
     }
 
     .rt-acc__row {
+      flex-shrink: 0;
       padding: 10px 12px;
       border-bottom: 1px solid var(--v4-border-subtle);
       display: flex;
@@ -303,6 +310,7 @@ const COMMON_EXPRESSIONS = [
     }
 
     .rt-ac-card {
+      flex-shrink: 0;
       border-top: 1px solid var(--v4-border-subtle);
       padding: 10px 12px;
       display: flex;
@@ -568,14 +576,43 @@ const COMMON_EXPRESSIONS = [
                   <span>Automatic cleanup</span>
                 </span>
                 @if (autoCleanupBadgeText()) {
-                  <span class="ais-mono" style="font-size: 11px; color: var(--v4-text-link)">
-                    {{ autoCleanupBadgeText() }}
+                  <span
+                    class="ais-mono"
+                    style="font-size: 11px; flex-shrink: 0"
+                    [class.rt-diag-warn]="hasActiveModel() && (sum.autoCleanupReport?.unresolvedCount ?? 0) > 0"
+                    [class.rt-diag-ok]="hasActiveModel() && (sum.autoCleanupReport?.unresolvedCount ?? 0) === 0 && (sum.autoCleanupReport?.fixedCount ?? 0) > 0"
+                    [style.color]="!hasActiveModel() || ((sum.autoCleanupReport?.unresolvedCount ?? 0) === 0 && (sum.autoCleanupReport?.fixedCount ?? 0) === 0) ? 'var(--v4-text-secondary)' : null"
+                  >
+                    {{ hasActiveModel() ? autoCleanupBadgeText() : 'Waiting for avatar' }}
                   </span>
                 }
               </button>
 
               @if (autoCleanupOpen()) {
                 <div class="rt-acc__list">
+                  @if (!hasActiveModel()) {
+                    <div class="rt-acc__row" style="background: var(--v4-bg-elevated)">
+                      <div class="ais-row-between" style="gap: 10px; flex-wrap: wrap">
+                        <div class="ais-col" style="gap: 2px; min-width: 0; flex: 1">
+                          <span style="font-size: 12px; font-weight: 600; color: var(--v4-text-primary)">
+                            Waiting for an avatar
+                          </span>
+                          <span style="font-size: 11px; line-height: 15px; color: var(--v4-text-secondary)">
+                            Load a VRM avatar to match this animation to its exact height, shoes, and body.
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          class="ais-btn ais-btn--sm ais-btn--primary"
+                          style="min-height: 44px; flex-shrink: 0"
+                          (click)="openModelPicker()"
+                        >
+                          <span class="material-symbols-outlined icon-sm">person_add</span>
+                          <span>Open model</span>
+                        </button>
+                      </div>
+                    </div>
+                  }
                   <div class="rt-acc__row">
                     <div class="ais-row-between" style="min-height: 44px">
                       <label class="ais-row" style="gap: 8px; cursor: pointer; font-size: 12px; font-weight: 500">
@@ -603,8 +640,10 @@ const COMMON_EXPRESSIONS = [
                       </div>
                     </div>
 
-                    @if (sum.autoCleanupReport; as acRep) {
+                    @if (hasActiveModel() && sum.autoCleanupReport; as acRep) {
                       <div class="rt-ac-summary ais-mono" style="margin-top: 4px">
+                        <span>Fitted to {{ state.model()?.title }}</span>
+                        <span>·</span>
                         <span>{{ acRep.fixedCount }} fixed</span>
                         <span>·</span>
                         <span>{{ acRep.cleanCount }} clean</span>
@@ -1945,7 +1984,8 @@ export class RetargetDialogComponent {
 
   fmtSignedCm(meters: number): string {
     const cm = meters * 100;
-    return `${cm >= 0 ? '+' : ''}${cm.toFixed(1)}cm`;
+    if (Math.abs(cm) < 0.05) return '0.0cm';
+    return `${cm > 0 ? '+' : ''}${cm.toFixed(1)}cm`;
   }
 
   numVal(e: Event): number {
@@ -2316,5 +2356,9 @@ export class RetargetDialogComponent {
 
   jumpToIssue(timeSec: number): void {
     this.workbench.scrubAnimation(Math.max(0, timeSec));
+  }
+
+  openModelPicker(): void {
+    this.workbench.openModelPicker();
   }
 }

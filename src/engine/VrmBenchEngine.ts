@@ -101,6 +101,13 @@ import {
 } from './poseTelemetry';
 import { LiveWireframeController, renderSceneForPass } from './renderPasses';
 import { STUDIO_MARBLE_CONFIG, StudioRoom } from './studioRoom';
+import {
+  applyRealtimeSoleGrounding,
+  createSkinnedSoleGrounder,
+  sampleLiveSoleMinY,
+  type RealtimeGroundMode,
+  type SkinnedSoleGrounder,
+} from './soleGrounder';
 import { buildStudioPalette, clampStudioGloss, normalizeStudioColor } from './studioPalette';
 import { analyzeVrmHealth } from './vrmHealthAnalyzer';
 import { WardrobeController, type GltfParserAssociation } from './wardrobeController';
@@ -339,6 +346,7 @@ export class VrmBenchEngine implements EngineLifecycle {
   private currentVrm: VRM | null = null;
   private currentModelInfo: LoadedModelInfo | null = null;
   private restSoleBaseline: RestSoleBaseline | null = null;
+  private soleGrounder: SkinnedSoleGrounder | null = null;
   private geometryProfile: AvatarGeometryProfile | null = null;
   private lastSpringGuardAdded: {
     addedBodyColliders: VrmHumanBoneName[];
@@ -1137,7 +1145,50 @@ export class VrmBenchEngine implements EngineLifecycle {
     ctx.restore();
   }
 
+  private syncRealtimeSoleGrounding(): void {
+    const vrm = this.currentVrm;
+    if (!vrm || !this.soleGrounder || this.soleGrounder.samples.length === 0) return;
+    if (this.sculptActive) return;
+
+    const activeRec = this.activeClipId ? this.clips.get(this.activeClipId) : null;
+    if (!activeRec) {
+      applyRealtimeSoleGrounding(vrm, this.avatarRoot, this.soleGrounder, 'off');
+      return;
+    }
+
+    const cfg = normalizeRetargetConfig(activeRec.source.retargetConfig ?? DEFAULT_RETARGET_CONFIG);
+    if (cfg.bypassRaw) {
+      applyRealtimeSoleGrounding(vrm, this.avatarRoot, this.soleGrounder, 'off');
+      return;
+    }
+
+    const wantsFullGround =
+      cfg.grounding.mode === 'ground' ||
+      (cfg.autoCleanup.enabled && cfg.autoCleanup.cases.case1FloorContact);
+    const wantsClamp = cfg.grounding.mode === 'clamp';
+
+    let mode: RealtimeGroundMode = 'off';
+    if (wantsFullGround) {
+      // Preserve intentional airborne jumps & floor-work poses when detected on the active clip
+      const ac = activeRec.source.lastRetargeted?.autoCleanupReport;
+      const hasAirborne = Boolean(ac && ac.postureSummary.airborneFrames > 0);
+      if (hasAirborne) {
+        const scaleY = Math.max(1e-4, this.avatarRoot.scale.y);
+        const live = sampleLiveSoleMinY(this.soleGrounder);
+        const rawRelY = live.minY - vrm.scene.position.y * scaleY - this.avatarRoot.position.y;
+        mode = rawRelY > 0.055 ? 'clamp' : 'ground';
+      } else {
+        mode = 'ground';
+      }
+    } else if (wantsClamp) {
+      mode = 'clamp';
+    }
+
+    applyRealtimeSoleGrounding(vrm, this.avatarRoot, this.soleGrounder, mode);
+  }
+
   private renderLiveFrame(): void {
+    this.syncRealtimeSoleGrounding();
     const isInspect = this.inspectSettings.canvasMode === 'inspect';
     const needPose =
       Boolean(this.currentVrm) &&
@@ -1415,6 +1466,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.avatarRoot.updateMatrixWorld(true);
     this.restSoleBaseline = measureRestSoleBaseline(vrm, this.avatarRoot);
     this.rawRestSoleBaseline = this.restSoleBaseline;
+    this.soleGrounder = createSkinnedSoleGrounder(vrm, this.avatarRoot);
     this.geometryProfile = profileVrmAvatar(vrm);
     this.lastSpringGuardAdded = null;
     this.repairPreviewPatch = null;
@@ -1777,6 +1829,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.emitWardrobeState();
     this.restSoleBaseline = null;
     this.rawRestSoleBaseline = null;
+    this.soleGrounder = null;
     this.rawModelHealth = null;
     this.repairPreviewPatch = null;
     this.mixer = null;
@@ -4678,6 +4731,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     }
 
     // Update live studio contact shadow & satin reflection right before beauty screenshot
+    this.syncRealtimeSoleGrounding();
     const prevStudioVisShot = this.studioRoom.group.visible;
     if (!isInspect && pass === 'beauty') {
       this.studioRoom.updateBeforeRender({

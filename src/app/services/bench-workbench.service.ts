@@ -268,6 +268,10 @@ export class BenchWorkbenchService {
     this.referenceInputEl = referenceInput;
   }
 
+  openModelPicker(): void {
+    this.fileInputEl?.click();
+  }
+
   mountViewport(container: HTMLDivElement): void {
     if (this.engine) return;
     const executor = new BenchCommandExecutor(() => this.engine);

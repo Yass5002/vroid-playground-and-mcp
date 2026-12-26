@@ -356,8 +356,11 @@ export function runCase7Balance(
     }
 
     if (denom < 0.2) continue;
-    const zmpX = (numX - lDotZ) / denom;
-    const zmpZ = (numZ + lDotX) / denom;
+    // Exact Y-up Newton-Euler ZMP: (r_c - p) x m*(r'' - g_vec) + L' = 0 (g_vec = (0, -g, 0))
+    // Z-component => p_x = (sum m_i*(x_i*(y''+g) - y_i*x'') + L'_z) / sum m_i*(y''+g)
+    // X-component => p_z = (sum m_i*(z_i*(y''+g) - y_i*z'') - L'_x) / sum m_i*(y''+g)
+    const zmpX = (numX + lDotZ) / denom;
+    const zmpZ = (numZ - lDotX) / denom;
 
     const poly = supportPolygonSignedDistance(pts, zmpX, zmpZ, SUPPORT_MARGIN_M);
     if (poly.outsideDist > 0.015) {
