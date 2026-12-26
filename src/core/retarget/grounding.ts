@@ -467,12 +467,32 @@ export function applyAvatarGrounding(
     accumulateFootStance(postFk.leftSoleY, postFk.leftFootXZ, postFk.hasLeft);
     accumulateFootStance(postFk.rightSoleY, postFk.rightFootXZ, postFk.hasRight);
 
+    // Smooth anti-skate hips XZ shifts [0.25, 0.5, 0.25] twice so stance transitions never buzz
+    const applyCorrX = new Float32Array(frameCount);
+    const applyCorrZ = new Float32Array(frameCount);
     for (let f = 0; f < frameCount; f++) {
       if (weightSum[f] > 1e-4) {
         const inv = strength / Math.max(1, weightSum[f]);
-        hipsPositions[f * 3] += corrX[f] * inv;
-        hipsPositions[f * 3 + 2] += corrZ[f] * inv;
+        applyCorrX[f] = corrX[f] * inv;
+        applyCorrZ[f] = corrZ[f] * inv;
       }
+    }
+    const tmpX = new Float32Array(frameCount);
+    const tmpZ = new Float32Array(frameCount);
+    for (let pass = 0; pass < 2; pass++) {
+      for (let f = 0; f < frameCount; f++) {
+        const f0 = Math.max(0, f - 1);
+        const f1 = Math.min(frameCount - 1, f + 1);
+        tmpX[f] = 0.25 * applyCorrX[f0] + 0.5 * applyCorrX[f] + 0.25 * applyCorrX[f1];
+        tmpZ[f] = 0.25 * applyCorrZ[f0] + 0.5 * applyCorrZ[f] + 0.25 * applyCorrZ[f1];
+      }
+      applyCorrX.set(tmpX);
+      applyCorrZ.set(tmpZ);
+    }
+
+    for (let f = 0; f < frameCount; f++) {
+      hipsPositions[f * 3] += applyCorrX[f];
+      hipsPositions[f * 3 + 2] += applyCorrZ[f];
     }
   }
 

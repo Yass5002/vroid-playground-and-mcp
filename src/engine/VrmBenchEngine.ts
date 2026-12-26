@@ -104,7 +104,7 @@ import { STUDIO_MARBLE_CONFIG, StudioRoom } from './studioRoom';
 import {
   applyRealtimeSoleGrounding,
   createSkinnedSoleGrounder,
-  sampleLiveSoleMinY,
+  resetSoleGrounderSmoothing,
   type RealtimeGroundMode,
   type SkinnedSoleGrounder,
 } from './soleGrounder';
@@ -347,6 +347,7 @@ export class VrmBenchEngine implements EngineLifecycle {
   private currentModelInfo: LoadedModelInfo | null = null;
   private restSoleBaseline: RestSoleBaseline | null = null;
   private soleGrounder: SkinnedSoleGrounder | null = null;
+  private lastSoleGroundMs = 0;
   private geometryProfile: AvatarGeometryProfile | null = null;
   private lastSpringGuardAdded: {
     addedBodyColliders: VrmHumanBoneName[];
@@ -1145,7 +1146,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     ctx.restore();
   }
 
-  private syncRealtimeSoleGrounding(): void {
+  private syncRealtimeSoleGrounding(snap = false): void {
     const vrm = this.currentVrm;
     if (!vrm || !this.soleGrounder || this.soleGrounder.samples.length === 0) return;
     if (this.sculptActive) return;
@@ -1168,27 +1169,36 @@ export class VrmBenchEngine implements EngineLifecycle {
     const wantsClamp = cfg.grounding.mode === 'clamp';
 
     let mode: RealtimeGroundMode = 'off';
+    const ac = activeRec.source.lastRetargeted?.autoCleanupReport;
+    // Preserve jumps & floor-work (e.g. handstands) even when Auto-Polish runs without Auto Cleanup!
+    const allowAirborneLift =
+      !ac ||
+      ac.postureSummary.airborneFrames > 0 ||
+      ac.postureSummary.floorWorkFrames > 0;
     if (wantsFullGround) {
-      // Preserve intentional airborne jumps & floor-work poses when detected on the active clip
-      const ac = activeRec.source.lastRetargeted?.autoCleanupReport;
-      const hasAirborne = Boolean(ac && ac.postureSummary.airborneFrames > 0);
-      if (hasAirborne) {
-        const scaleY = Math.max(1e-4, this.avatarRoot.scale.y);
-        const live = sampleLiveSoleMinY(this.soleGrounder);
-        const rawRelY = live.minY - vrm.scene.position.y * scaleY - this.avatarRoot.position.y;
-        mode = rawRelY > 0.055 ? 'clamp' : 'ground';
-      } else {
-        mode = 'ground';
-      }
+      mode = 'ground';
     } else if (wantsClamp) {
       mode = 'clamp';
     }
 
-    applyRealtimeSoleGrounding(vrm, this.avatarRoot, this.soleGrounder, mode);
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const dtSec =
+      this.lastSoleGroundMs > 0
+        ? Math.max(0.001, Math.min(0.1, (nowMs - this.lastSoleGroundMs) / 1000))
+        : 1 / 60;
+    this.lastSoleGroundMs = nowMs;
+
+    const smooth = !snap && this.animPlaying;
+    applyRealtimeSoleGrounding(vrm, this.avatarRoot, this.soleGrounder, mode, {
+      allowAirborneLift,
+      footOffsetM: cfg.grounding.footOffsetMm / 1000,
+      dtSec,
+      smooth,
+    });
   }
 
   private renderLiveFrame(): void {
-    this.syncRealtimeSoleGrounding();
+    this.syncRealtimeSoleGrounding(false);
     const isInspect = this.inspectSettings.canvasMode === 'inspect';
     const needPose =
       Boolean(this.currentVrm) &&
@@ -2333,6 +2343,7 @@ export class VrmBenchEngine implements EngineLifecycle {
           this.compatibilityMessage = null;
           this.stopNonLayerActions();
           this.resetVrmPoseAndExpressions();
+          resetSoleGrounderSmoothing(this.soleGrounder);
 
           const action = this.mixer.clipAction(record.clip);
           action.stop();
@@ -2365,6 +2376,7 @@ export class VrmBenchEngine implements EngineLifecycle {
           this.animPlaying = false;
           this.resumeAnimOnModelLoad = false;
           this.resetVrmPoseAndExpressions();
+          resetSoleGrounderSmoothing(this.soleGrounder);
           this.renderLiveFrame();
         }
       } else {
@@ -2751,6 +2763,7 @@ export class VrmBenchEngine implements EngineLifecycle {
 
         if (wasActive) {
           this.resetVrmPoseAndExpressions();
+          resetSoleGrounderSmoothing(this.soleGrounder);
           const action = this.mixer.clipAction(record.clip);
           action.stop();
           this.configureActionLoop(action);
@@ -4731,7 +4744,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     }
 
     // Update live studio contact shadow & satin reflection right before beauty screenshot
-    this.syncRealtimeSoleGrounding();
+    this.syncRealtimeSoleGrounding(true);
     const prevStudioVisShot = this.studioRoom.group.visible;
     if (!isInspect && pass === 'beauty') {
       this.studioRoom.updateBeforeRender({

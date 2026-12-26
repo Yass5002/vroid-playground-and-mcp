@@ -13,6 +13,8 @@ export interface SkinnedSoleGrounder {
   leftCount: number;
   rightCount: number;
   restMinY: number;
+  smoothedOffsetY: number;
+  initialized: boolean;
 }
 
 export interface LiveSoleSample {
@@ -164,7 +166,6 @@ export function createSkinnedSoleGrounder(
     }
   });
 
-  // Grid-bucket bottom extreme vertices per foot (8×8 XZ grid) to capture heel, ball, rim & toe tip
   const selectExtremeHull = (cands: Candidate[], gridN = 8): SoleVertexSample[] => {
     if (cands.length === 0) return [];
     let minX = Infinity;
@@ -194,9 +195,7 @@ export function createSkinnedSoleGrounder(
       const gz = Math.min(gridN - 1, Math.max(0, Math.floor(((c.z - minZ) / spanZ) * gridN)));
       const key = gx * gridN + gz;
       const cur = best.get(key);
-      if (!cur || c.y < cur.y) {
-        best.set(key, c);
-      }
+      if (!cur || c.y < cur.y) best.set(key, c);
     }
 
     const out: SoleVertexSample[] = [];
@@ -219,12 +218,15 @@ export function createSkinnedSoleGrounder(
     leftCount: leftSamples.length,
     rightCount: rightSamples.length,
     restMinY: Number.isFinite(restMinY) ? restMinY : 0,
+    smoothedOffsetY: 0,
+    initialized: false,
   };
 }
 
 /**
  * Evaluates exact world-space lowest sole Y across the live posed/animated avatar.
- * Zero heap allocations; typical cost < 0.05 ms/frame.
+ * Caller MUST ensure `vrm.scene.position.y === 0` before calling so Three.js
+ * `AttachedBindMode` `bindMatrix` vs `matrixWorld` can never create feedback oscillation!
  */
 export function sampleLiveSoleMinY(grounder: SkinnedSoleGrounder): LiveSoleSample {
   let leftMinY = Infinity;
@@ -253,18 +255,44 @@ export function sampleLiveSoleMinY(grounder: SkinnedSoleGrounder): LiveSoleSampl
   };
 }
 
+export function resetSoleGrounderSmoothing(grounder: SkinnedSoleGrounder | null): void {
+  if (!grounder) return;
+  grounder.smoothedOffsetY = 0;
+  grounder.initialized = false;
+}
+
 /**
- * Applies exact real-time skinned-sole floor contact onto `vrm.scene.position.y`.
- * Works identically for flat sneakers, curved Crocs, platforms, heels, ankle tilts,
- * crossfades, layers, and live pose sculpts.
+ * Maximum downward pull (meters) allowed in real-time skinned-sole grounding.
+ * Fixes shoe/Crocs/heel/ankle-tilt gaps (0–8 cm) while guaranteeing a jump or handstand
+ * can NEVER be slammed through the floor even if posture metadata is missing.
+ */
+const MAX_PULL_DOWN_M = 0.08;
+
+/**
+ * Applies vibration-free real-time skinned-sole floor contact onto `vrm.scene.position.y`.
+ *
+ * Key stability guarantees:
+ *  1. Always measures raw sole height at `vrm.scene.position.y = 0` (eliminates
+ *     `SkinnedMesh` `bindMatrix` / `matrixWorld` 2×Δy feedback oscillation).
+ *  2. Caps downward pull to 8 cm and uses a smoothstep airborne/floor-work fade so
+ *     jumps, kicks, and handstands are never slammed into the floor.
+ *  3. Respects manual `footOffsetM` (mm slider) and applies `dt`-adaptive exponential
+ *     smoothing during playback while snapping cleanly on pause/scrub/screenshots.
  */
 export function applyRealtimeSoleGrounding(
   vrm: VRM,
   avatarRoot: THREE.Object3D,
   grounder: SkinnedSoleGrounder | null,
   mode: RealtimeGroundMode,
+  options?: {
+    allowAirborneLift?: boolean;
+    footOffsetM?: number;
+    dtSec?: number;
+    smooth?: boolean;
+  },
 ): number {
   if (!grounder || grounder.samples.length === 0 || mode === 'off') {
+    resetSoleGrounderSmoothing(grounder);
     if (Math.abs(vrm.scene.position.y) > 1e-6) {
       vrm.scene.position.y = 0;
       vrm.scene.updateMatrixWorld(true);
@@ -272,25 +300,63 @@ export function applyRealtimeSoleGrounding(
     return 0;
   }
 
+  // 1. Measure strictly at y = 0 to avoid ANY AttachedBindMode / DetachedBindMode feedback loop!
+  const prevY = vrm.scene.position.y;
+  if (Math.abs(prevY) > 1e-6) {
+    vrm.scene.position.y = 0;
+  }
   avatarRoot.updateMatrixWorld(true);
   const scaleY = Math.max(1e-4, avatarRoot.scale.y);
-  const prevWorldOffsetY = vrm.scene.position.y * scaleY;
   const live = sampleLiveSoleMinY(grounder);
-  const floorY = avatarRoot.position.y;
-  const rawRelY = live.minY - prevWorldOffsetY - floorY;
+  const footOffsetM = options?.footOffsetM ?? 0;
+  const rawRelY = live.minY - avatarRoot.position.y - footOffsetM;
 
-  let desiredWorldOffsetY = 0;
+  // 2. Compute continuous target world offset (bounded + smooth airborne/floor-work fade!)
+  let targetWorldOffsetY = 0;
   if (mode === 'clamp') {
-    desiredWorldOffsetY = rawRelY < 0 ? -rawRelY : 0;
+    targetWorldOffsetY = rawRelY < -0.001 ? -rawRelY : 0;
+  } else if (rawRelY < 0) {
+    // Always lift sinking shoes cleanly flush to y = 0
+    targetWorldOffsetY = -rawRelY;
+  } else if (rawRelY <= MAX_PULL_DOWN_M) {
+    let groundWeight = 1;
+    if (options?.allowAirborneLift && rawRelY > 0.03) {
+      const u = Math.min(1, (rawRelY - 0.03) / 0.05);
+      groundWeight = 1 - u * u * (3 - 2 * u); // smoothstep 1.0 at 3cm -> 0.0 at 8cm
+    }
+    targetWorldOffsetY = -rawRelY * groundWeight;
   } else {
-    // Full real-time floor contact: flush at 0.0 mm gap against mirror floor!
-    desiredWorldOffsetY = -rawRelY;
+    // Above 8 cm (jump, levitation, handstand): leave freely in the air!
+    targetWorldOffsetY = 0;
   }
 
-  const nextLocalY = desiredWorldOffsetY / scaleY;
-  if (Math.abs(vrm.scene.position.y - nextLocalY) > 0.0002) {
-    vrm.scene.position.y = nextLocalY;
+  // 3. Exponential temporal damping during playback (prevents 60Hz vertical buzzing!)
+  let nextWorldOffsetY = targetWorldOffsetY;
+  const useSmooth = Boolean(options?.smooth && grounder.initialized);
+  if (useSmooth) {
+    const dt = Math.max(0.001, Math.min(0.1, options?.dtSec ?? 1 / 60));
+    const tau = 0.085; // ~85ms smooth response: steady head/hips/springBones, still hugs the floor
+    const alpha = 1 - Math.exp(-dt / tau);
+    const diff = targetWorldOffsetY - grounder.smoothedOffsetY;
+    // Deadband tiny < 1.5mm noise completely so idle poses stay stone-steady
+    if (Math.abs(diff) > 0.0015) {
+      nextWorldOffsetY = grounder.smoothedOffsetY + diff * alpha;
+    } else {
+      nextWorldOffsetY = grounder.smoothedOffsetY;
+    }
+    // Safety floor guard: never let a shoe sink > 2mm below the floor while smoothing
+    if (rawRelY + nextWorldOffsetY < -0.002) {
+      nextWorldOffsetY = -rawRelY;
+    }
+  }
+
+  grounder.smoothedOffsetY = nextWorldOffsetY;
+  grounder.initialized = true;
+
+  const nextLocalY = nextWorldOffsetY / scaleY;
+  vrm.scene.position.y = nextLocalY;
+  if (Math.abs(nextLocalY - prevY) > 1e-6 || Math.abs(nextLocalY) > 1e-6) {
     vrm.scene.updateMatrixWorld(true);
   }
-  return desiredWorldOffsetY;
+  return nextWorldOffsetY;
 }
