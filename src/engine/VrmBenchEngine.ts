@@ -102,10 +102,7 @@ import {
 import { LiveWireframeController, renderSceneForPass } from './renderPasses';
 import { STUDIO_MARBLE_CONFIG, StudioRoom } from './studioRoom';
 import {
-  applyRealtimeSoleGrounding,
   createSkinnedSoleGrounder,
-  resetSoleGrounderSmoothing,
-  type RealtimeGroundMode,
   type SkinnedSoleGrounder,
 } from './soleGrounder';
 import { buildStudioPalette, clampStudioGloss, normalizeStudioColor } from './studioPalette';
@@ -347,7 +344,6 @@ export class VrmBenchEngine implements EngineLifecycle {
   private currentModelInfo: LoadedModelInfo | null = null;
   private restSoleBaseline: RestSoleBaseline | null = null;
   private soleGrounder: SkinnedSoleGrounder | null = null;
-  private lastSoleGroundMs = 0;
   private geometryProfile: AvatarGeometryProfile | null = null;
   private lastSpringGuardAdded: {
     addedBodyColliders: VrmHumanBoneName[];
@@ -1146,59 +1142,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     ctx.restore();
   }
 
-  private syncRealtimeSoleGrounding(snap = false): void {
-    const vrm = this.currentVrm;
-    if (!vrm || !this.soleGrounder || this.soleGrounder.samples.length === 0) return;
-    if (this.sculptActive) return;
-
-    const activeRec = this.activeClipId ? this.clips.get(this.activeClipId) : null;
-    if (!activeRec) {
-      applyRealtimeSoleGrounding(vrm, this.avatarRoot, this.soleGrounder, 'off');
-      return;
-    }
-
-    const cfg = normalizeRetargetConfig(activeRec.source.retargetConfig ?? DEFAULT_RETARGET_CONFIG);
-    if (cfg.bypassRaw) {
-      applyRealtimeSoleGrounding(vrm, this.avatarRoot, this.soleGrounder, 'off');
-      return;
-    }
-
-    const wantsFullGround =
-      cfg.grounding.mode === 'ground' ||
-      (cfg.autoCleanup.enabled && cfg.autoCleanup.cases.case1FloorContact);
-    const wantsClamp = cfg.grounding.mode === 'clamp';
-
-    let mode: RealtimeGroundMode = 'off';
-    const ac = activeRec.source.lastRetargeted?.autoCleanupReport;
-    // Preserve jumps & floor-work (e.g. handstands) even when Auto-Polish runs without Auto Cleanup!
-    const allowAirborneLift =
-      !ac ||
-      ac.postureSummary.airborneFrames > 0 ||
-      ac.postureSummary.floorWorkFrames > 0;
-    if (wantsFullGround) {
-      mode = 'ground';
-    } else if (wantsClamp) {
-      mode = 'clamp';
-    }
-
-    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const dtSec =
-      this.lastSoleGroundMs > 0
-        ? Math.max(0.001, Math.min(0.1, (nowMs - this.lastSoleGroundMs) / 1000))
-        : 1 / 60;
-    this.lastSoleGroundMs = nowMs;
-
-    const smooth = !snap && this.animPlaying;
-    applyRealtimeSoleGrounding(vrm, this.avatarRoot, this.soleGrounder, mode, {
-      allowAirborneLift,
-      footOffsetM: cfg.grounding.footOffsetMm / 1000,
-      dtSec,
-      smooth,
-    });
-  }
-
   private renderLiveFrame(): void {
-    this.syncRealtimeSoleGrounding(false);
     const isInspect = this.inspectSettings.canvasMode === 'inspect';
     const needPose =
       Boolean(this.currentVrm) &&
@@ -1475,8 +1419,25 @@ export class VrmBenchEngine implements EngineLifecycle {
     vrm.update(0);
     this.avatarRoot.updateMatrixWorld(true);
     this.restSoleBaseline = measureRestSoleBaseline(vrm, this.avatarRoot);
-    this.rawRestSoleBaseline = this.restSoleBaseline;
     this.soleGrounder = createSkinnedSoleGrounder(vrm, this.avatarRoot);
+    // Refine restSoleBaseline using true foot-weighted skinned mesh vertices (ignores baggy pants hems)
+    if (this.soleGrounder.samples.length > 0 && Number.isFinite(this.soleGrounder.restMinY)) {
+      const getBoneY = (name: VrmHumanBoneName): number | null => {
+        const node =
+          vrm.humanoid?.getRawBoneNode(name) ?? vrm.humanoid?.getNormalizedBoneNode(name) ?? null;
+        if (!node) return null;
+        node.getWorldPosition(_center);
+        return Math.max(0, Math.min(0.25, _center.y - this.soleGrounder!.restMinY));
+      };
+      this.restSoleBaseline = {
+        leftFootOffsetY: getBoneY('leftFoot') ?? this.restSoleBaseline.leftFootOffsetY,
+        rightFootOffsetY: getBoneY('rightFoot') ?? this.restSoleBaseline.rightFootOffsetY,
+        leftToesOffsetY: getBoneY('leftToes') ?? this.restSoleBaseline.leftToesOffsetY,
+        rightToesOffsetY: getBoneY('rightToes') ?? this.restSoleBaseline.rightToesOffsetY,
+      };
+    }
+    this.rawRestSoleBaseline = this.restSoleBaseline;
+    vrm.scene.position.y = 0;
     this.geometryProfile = profileVrmAvatar(vrm);
     this.lastSpringGuardAdded = null;
     this.repairPreviewPatch = null;
@@ -2343,7 +2304,6 @@ export class VrmBenchEngine implements EngineLifecycle {
           this.compatibilityMessage = null;
           this.stopNonLayerActions();
           this.resetVrmPoseAndExpressions();
-          resetSoleGrounderSmoothing(this.soleGrounder);
 
           const action = this.mixer.clipAction(record.clip);
           action.stop();
@@ -2376,7 +2336,6 @@ export class VrmBenchEngine implements EngineLifecycle {
           this.animPlaying = false;
           this.resumeAnimOnModelLoad = false;
           this.resetVrmPoseAndExpressions();
-          resetSoleGrounderSmoothing(this.soleGrounder);
           this.renderLiveFrame();
         }
       } else {
@@ -2763,7 +2722,6 @@ export class VrmBenchEngine implements EngineLifecycle {
 
         if (wasActive) {
           this.resetVrmPoseAndExpressions();
-          resetSoleGrounderSmoothing(this.soleGrounder);
           const action = this.mixer.clipAction(record.clip);
           action.stop();
           this.configureActionLoop(action);
@@ -4744,7 +4702,6 @@ export class VrmBenchEngine implements EngineLifecycle {
     }
 
     // Update live studio contact shadow & satin reflection right before beauty screenshot
-    this.syncRealtimeSoleGrounding(true);
     const prevStudioVisShot = this.studioRoom.group.visible;
     if (!isInspect && pass === 'beauty') {
       this.studioRoom.updateBeforeRender({
