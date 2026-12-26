@@ -521,8 +521,28 @@ export const HandTargetConstraintSchema = z.object({
   label: z.string().trim().max(60).optional(),
 });
 
+export const AutoCleanupCasesPatchSchema = z.object({
+  case8Proportions: z.boolean().optional(),
+  case1FloorContact: z.boolean().optional(),
+  case2AntiSkate: z.boolean().optional(),
+  case5JointLimits: z.boolean().optional(),
+  case3SelfCollision: z.boolean().optional(),
+  case6Denoise: z.boolean().optional(),
+  case9LoopSeam: z.boolean().optional(),
+  floorRecheck: z.boolean().optional(),
+  case4SpringBones: z.boolean().optional(),
+  case7Balance: z.boolean().optional(),
+});
+
+export const AutoCleanupPatchSchema = z.object({
+  enabled: z.boolean().optional(),
+  cases: AutoCleanupCasesPatchSchema.optional(),
+  loopMode: z.enum(['auto', 'force', 'off']).optional(),
+});
+
 export const RetargetConfigPatchSchema = z.object({
   bypassRaw: z.boolean().optional(),
+  autoCleanup: AutoCleanupPatchSchema.optional(),
   boneMapOverrides: z
     .record(z.string().min(1), z.union([VrmHumanBoneNameSchema, z.null()]))
     .optional(),

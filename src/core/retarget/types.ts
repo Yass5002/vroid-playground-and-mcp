@@ -632,10 +632,139 @@ export interface RetargetCompressionStats {
   decimated: boolean;
 }
 
+export type AutoCleanupCaseId =
+  | 'case8'
+  | 'case1'
+  | 'case2'
+  | 'case5'
+  | 'case3'
+  | 'case6'
+  | 'case9'
+  | 'floorRecheck'
+  | 'case4'
+  | 'case7';
+
+export type AutoCleanupCaseStatus = 'clean' | 'fixed' | 'unresolved' | 'skipped' | 'disabled';
+
+export interface AutoCleanupCaseIssue {
+  timeSec: number;
+  endTimeSec?: number;
+  bone?: VrmHumanBoneName;
+  severity: 'info' | 'warn' | 'error';
+  message: string;
+}
+
+export interface AutoCleanupCaseReport {
+  id: AutoCleanupCaseId;
+  order: number;
+  title: string;
+  status: AutoCleanupCaseStatus;
+  algorithmSource: string;
+  licenseNote: string;
+  found: string;
+  fixed: string;
+  unresolved: string;
+  metrics: Record<string, number | string | boolean>;
+  issues: AutoCleanupCaseIssue[];
+  /** Optional honest scope limitation caveat surfaced in the UI. */
+  caveat?: string;
+}
+
+export interface AutoCleanupReport {
+  enabled: boolean;
+  bypassRaw: boolean;
+  evaluatedAtMs: number;
+  computeMs: number;
+  frameCount: number;
+  fpsEstimate: number;
+  postureSummary: {
+    standingFrames: number;
+    airborneFrames: number;
+    floorWorkFrames: number;
+    cyclicDetected: boolean;
+  };
+  overallStatus: 'clean' | 'fixed' | 'unresolved' | 'disabled';
+  fixedCount: number;
+  unresolvedCount: number;
+  cleanCount: number;
+  skippedCount: number;
+  cases: AutoCleanupCaseReport[];
+}
+
+export interface AutoCleanupCaseToggles {
+  case8Proportions: boolean;
+  case1FloorContact: boolean;
+  case2AntiSkate: boolean;
+  case5JointLimits: boolean;
+  case3SelfCollision: boolean;
+  case6Denoise: boolean;
+  case9LoopSeam: boolean;
+  floorRecheck: boolean;
+  case4SpringBones: boolean;
+  case7Balance: boolean;
+}
+
+export interface AutoCleanupConfig {
+  /** Master non-destructive automatic cleanup switch (runs on import when true). */
+  enabled: boolean;
+  /** Per-case On/Off toggles in exact execution order. */
+  cases: AutoCleanupCaseToggles;
+  /** Explicit loop mode override: 'auto' detects cyclicity, 'force' blends seam, 'off' skips Case 9. */
+  loopMode: 'auto' | 'force' | 'off';
+}
+
+export const DEFAULT_AUTO_CLEANUP_CONFIG: AutoCleanupConfig = {
+  enabled: false,
+  cases: {
+    case8Proportions: true,
+    case1FloorContact: true,
+    case2AntiSkate: true,
+    case5JointLimits: true,
+    case3SelfCollision: true,
+    case6Denoise: true,
+    case9LoopSeam: true,
+    floorRecheck: true,
+    case4SpringBones: true,
+    case7Balance: true,
+  },
+  loopMode: 'auto',
+};
+
+export interface AvatarBoneCapsule {
+  bone: VrmHumanBoneName;
+  childBone: VrmHumanBoneName | null;
+  /** Segment start offset in bone local space (or normalized rest space). */
+  radius: number;
+  /** Rest world-space segment start & end for headless/proportion-scaled evaluation. */
+  restStart: [number, number, number];
+  restEnd: [number, number, number];
+}
+
+export interface SpringBoneColliderAudit {
+  hasSpringBones: boolean;
+  springChainCount: number;
+  jointCount: number;
+  existingColliderCount: number;
+  hasFloorCollider: boolean;
+  coveredBodyBones: VrmHumanBoneName[];
+  missingBodyBones: VrmHumanBoneName[];
+  /** Static skinned clothing/hair-like mesh names with zero SpringBone coverage (honest unresolved report). */
+  staticClothingMeshNames: string[];
+}
+
+export interface AvatarGeometryProfile {
+  restHipsY: number;
+  avatarHeightM: number;
+  capsules: Partial<Record<VrmHumanBoneName, AvatarBoneCapsule>>;
+  springAudit: SpringBoneColliderAudit;
+}
+
 export interface RetargetConfig {
   version: 1;
   /** Temporary A/B preview flag: when true, evaluates raw untouched source without discarding polish settings. */
   bypassRaw: boolean;
+  /** Automatic non-destructive published-algorithm cleanup pipeline configuration. */
+  autoCleanup: AutoCleanupConfig;
   /** Map of source bone name -> VRM humanoid bone name (or null to explicitly unmap). */
   boneMapOverrides: Record<string, VrmHumanBoneName | null>;
   hipsScaleMode: HipsScaleMode;
@@ -673,6 +802,10 @@ export interface RetargetConfig {
 export const DEFAULT_RETARGET_CONFIG: RetargetConfig = {
   version: 1,
   bypassRaw: false,
+  autoCleanup: {
+    ...DEFAULT_AUTO_CLEANUP_CONFIG,
+    cases: { ...DEFAULT_AUTO_CLEANUP_CONFIG.cases },
+  },
   boneMapOverrides: {},
   hipsScaleMode: 'auto',
   hipsScale: 1,
@@ -1173,9 +1306,45 @@ export function normalizeRetargetConfig(
 
   const rootYawDeg = clampFinite(raw.rootYawDeg, -180, 180, 0, 1);
 
+  const rawAuto =
+    raw.autoCleanup && typeof raw.autoCleanup === 'object' ? raw.autoCleanup : undefined;
+  const rawCases =
+    rawAuto?.cases && typeof rawAuto.cases === 'object' ? rawAuto.cases : undefined;
+  const autoCleanup: AutoCleanupConfig = {
+    enabled:
+      rawAuto?.enabled !== undefined
+        ? Boolean(rawAuto.enabled)
+        : DEFAULT_AUTO_CLEANUP_CONFIG.enabled,
+    cases: {
+      case8Proportions:
+        rawCases?.case8Proportions !== undefined ? Boolean(rawCases.case8Proportions) : true,
+      case1FloorContact:
+        rawCases?.case1FloorContact !== undefined ? Boolean(rawCases.case1FloorContact) : true,
+      case2AntiSkate:
+        rawCases?.case2AntiSkate !== undefined ? Boolean(rawCases.case2AntiSkate) : true,
+      case5JointLimits:
+        rawCases?.case5JointLimits !== undefined ? Boolean(rawCases.case5JointLimits) : true,
+      case3SelfCollision:
+        rawCases?.case3SelfCollision !== undefined ? Boolean(rawCases.case3SelfCollision) : true,
+      case6Denoise:
+        rawCases?.case6Denoise !== undefined ? Boolean(rawCases.case6Denoise) : true,
+      case9LoopSeam:
+        rawCases?.case9LoopSeam !== undefined ? Boolean(rawCases.case9LoopSeam) : true,
+      floorRecheck:
+        rawCases?.floorRecheck !== undefined ? Boolean(rawCases.floorRecheck) : true,
+      case4SpringBones:
+        rawCases?.case4SpringBones !== undefined ? Boolean(rawCases.case4SpringBones) : true,
+      case7Balance:
+        rawCases?.case7Balance !== undefined ? Boolean(rawCases.case7Balance) : true,
+    },
+    loopMode:
+      rawAuto?.loopMode === 'force' || rawAuto?.loopMode === 'off' ? rawAuto.loopMode : 'auto',
+  };
+
   return {
     version: 1,
     bypassRaw: Boolean(raw.bypassRaw),
+    autoCleanup,
     boneMapOverrides: overrides,
     hipsScaleMode: raw.hipsScaleMode === 'manual' ? 'manual' : 'auto',
     hipsScale,
@@ -1252,6 +1421,8 @@ export interface TargetVrmRetargetHints {
   } | null;
   /** Optional target VRM normalized bone local rest translations for avatar-aware FK grounding. */
   restBoneTranslations?: Partial<Record<VrmHumanBoneName, [number, number, number]>>;
+  /** Optional fitted per-bone body capsules & SpringBone audit from Avatar Geometry Profiler. */
+  geometryProfile?: AvatarGeometryProfile | null;
 }
 
 export interface RetargetedBoneNode {
@@ -1313,6 +1484,8 @@ export interface RetargetedMotion {
   mappingReport: RigMappingReport;
   config: RetargetConfig;
   warnings: string[];
+  /** Structured report from the non-destructive Automatic Animation Cleanup Pipeline. */
+  autoCleanupReport?: AutoCleanupReport | null;
 }
 
 export interface ClipDiagnosticIssue {
@@ -1395,4 +1568,5 @@ export interface AnimationRetargetSummary {
     compression: RetargetCompressionStats;
     warnings: string[];
   } | null;
+  autoCleanupReport?: AutoCleanupReport | null;
 }

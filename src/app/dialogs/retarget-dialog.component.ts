@@ -14,6 +14,8 @@ import {
   hasActivePolishEdits,
   useBenchStore,
   type ActiveHandPresetId,
+  type AutoCleanupCaseId,
+  type AutoCleanupCaseToggles,
   type ExpressionTrackWindow,
   type FootPinConstraint,
   type FootPinMode,
@@ -290,6 +292,122 @@ const COMMON_EXPRESSIONS = [
     .rt-diag-ok {
       color: var(--color-markdown-alert-tip);
     }
+
+    .rt-ac-summary {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--v4-text-secondary);
+    }
+
+    .rt-ac-card {
+      border-top: 1px solid var(--v4-border-subtle);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .rt-ac-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: 44px;
+    }
+
+    .rt-ac-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-family: var(--font-mono, 'DM Mono', monospace);
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      border: 1px solid var(--v4-border-subtle);
+      background: var(--v4-bg-elevated);
+      color: var(--v4-text-secondary);
+      flex-shrink: 0;
+    }
+
+    .rt-ac-badge--fixed {
+      color: var(--mat-sys-success, var(--color-markdown-alert-tip));
+      border-color: var(--mat-sys-success, var(--color-markdown-alert-tip));
+    }
+
+    .rt-ac-badge--clean {
+      color: var(--v4-text-link);
+      border-color: var(--v4-border-subtle);
+    }
+
+    .rt-ac-badge--unresolved {
+      color: var(--mat-sys-warning, var(--color-v3-mode-amber));
+      border-color: var(--mat-sys-warning, var(--color-v3-mode-amber));
+    }
+
+    .rt-ac-toggle {
+      min-width: 44px;
+      min-height: 44px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: none;
+      background: transparent;
+      cursor: pointer;
+      padding: 0;
+      flex-shrink: 0;
+    }
+
+    .rt-ac-row {
+      font-size: 11px;
+      line-height: 16px;
+      color: var(--v4-text-secondary);
+    }
+
+    .rt-ac-row strong {
+      color: var(--v4-text-primary);
+      font-weight: 600;
+    }
+
+    .rt-ac-source {
+      font-size: 10px;
+      line-height: 14px;
+      color: var(--v4-text-secondary);
+      opacity: 0.88;
+    }
+
+    .rt-ac-caveat {
+      font-size: 10px;
+      line-height: 14px;
+      color: var(--mat-sys-warning, var(--color-v3-mode-amber));
+    }
+
+    .rt-ac-issues {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 2px;
+    }
+
+    .rt-ac-chip {
+      min-height: 28px;
+      padding: 2px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--v4-border-subtle);
+      background: var(--v4-bg-stage);
+      color: var(--v4-text-primary);
+      font-family: var(--font-mono, 'DM Mono', monospace);
+      font-size: 10px;
+      cursor: pointer;
+    }
+
+    .rt-ac-chip:hover {
+      border-color: var(--v4-composer-focus-ring, var(--v4-text-link));
+    }
   `,
   template: `
     @if (summary(); as sum) {
@@ -380,7 +498,7 @@ const COMMON_EXPRESSIONS = [
                   [class.ais-segmented__btn--active]="!cfg.bypassRaw"
                   (click)="update({ bypassRaw: false })"
                 >
-                  Polished
+                  Cleaned
                 </button>
               </div>
 
@@ -439,6 +557,139 @@ const COMMON_EXPRESSIONS = [
             @if (workbench.retargetError(); as err) {
               <div class="ais-notice ais-notice--error">{{ err }}</div>
             }
+
+            <!-- 0. Automatic Animation Cleanup Pipeline (9 Cases + Floor Recheck) -->
+            <div class="rt-acc">
+              <button type="button" class="rt-acc__btn" (click)="autoCleanupOpen.set(!autoCleanupOpen())">
+                <span class="ais-row" style="gap: 6px">
+                  <span class="material-symbols-outlined icon-sm" style="color: var(--v4-text-secondary)">
+                    {{ autoCleanupOpen() ? 'expand_more' : 'chevron_right' }}
+                  </span>
+                  <span>Automatic cleanup</span>
+                </span>
+                @if (autoCleanupBadgeText()) {
+                  <span class="ais-mono" style="font-size: 11px; color: var(--v4-text-link)">
+                    {{ autoCleanupBadgeText() }}
+                  </span>
+                }
+              </button>
+
+              @if (autoCleanupOpen()) {
+                <div class="rt-acc__list">
+                  <div class="rt-acc__row">
+                    <div class="ais-row-between" style="min-height: 44px">
+                      <label class="ais-row" style="gap: 8px; cursor: pointer; font-size: 12px; font-weight: 500">
+                        <input
+                          type="checkbox"
+                          class="ais-checkbox"
+                          [checked]="cfg.autoCleanup.enabled"
+                          (change)="updateAutoCleanup({ enabled: boolVal($event) })"
+                        />
+                        <span>Run cleanup on import</span>
+                      </label>
+                      <div class="ais-segmented" role="radiogroup" aria-label="Loop mode">
+                        @for (m of loopModes; track m.id) {
+                          <button
+                            type="button"
+                            role="radio"
+                            [attr.aria-checked]="cfg.autoCleanup.loopMode === m.id"
+                            class="ais-segmented__btn"
+                            [class.ais-segmented__btn--active]="cfg.autoCleanup.loopMode === m.id"
+                            (click)="updateAutoCleanup({ loopMode: m.id })"
+                          >
+                            {{ m.label }}
+                          </button>
+                        }
+                      </div>
+                    </div>
+
+                    @if (sum.autoCleanupReport; as acRep) {
+                      <div class="rt-ac-summary ais-mono" style="margin-top: 4px">
+                        <span>{{ acRep.fixedCount }} fixed</span>
+                        <span>·</span>
+                        <span>{{ acRep.cleanCount }} clean</span>
+                        @if (acRep.unresolvedCount > 0) {
+                          <span>·</span>
+                          <span class="rt-diag-warn">{{ acRep.unresolvedCount }} unresolved</span>
+                        }
+                        <span>·</span>
+                        <span>{{ acRep.postureSummary.standingFrames }} stand</span>
+                        @if (acRep.postureSummary.airborneFrames > 0) {
+                          <span>/ {{ acRep.postureSummary.airborneFrames }} jump</span>
+                        }
+                        @if (acRep.postureSummary.floorWorkFrames > 0) {
+                          <span>/ {{ acRep.postureSummary.floorWorkFrames }} floor</span>
+                        }
+                        <span>·</span>
+                        <span>{{ acRep.computeMs.toFixed(1) }} ms</span>
+                      </div>
+                    }
+                  </div>
+
+                  @if (sum.autoCleanupReport; as acRep) {
+                    @for (c of acRep.cases; track c.id) {
+                      <div class="rt-ac-card">
+                        <div class="rt-ac-head">
+                          <div class="ais-row" style="gap: 8px; min-width: 0; flex: 1">
+                            <span
+                              class="rt-ac-badge"
+                              [class.rt-ac-badge--fixed]="c.status === 'fixed'"
+                              [class.rt-ac-badge--clean]="c.status === 'clean'"
+                              [class.rt-ac-badge--unresolved]="c.status === 'unresolved'"
+                            >
+                              {{ c.status }}
+                            </span>
+                            <span style="font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+                              {{ c.title }}
+                            </span>
+                          </div>
+                          <label class="rt-ac-toggle" [title]="'Toggle ' + c.title">
+                            <input
+                              type="checkbox"
+                              class="ais-checkbox"
+                              [checked]="isCaseEnabled(c.id)"
+                              (change)="toggleCleanupCase(c.id, boolVal($event))"
+                            />
+                          </label>
+                        </div>
+
+                        <div class="rt-ac-row">
+                          <strong>Found:</strong> {{ c.found }}
+                        </div>
+                        <div class="rt-ac-row">
+                          <strong>Fixed:</strong> {{ c.fixed }}
+                        </div>
+                        @if (c.unresolved !== 'None') {
+                          <div class="rt-ac-row rt-diag-warn">
+                            <strong>Unresolved:</strong> {{ c.unresolved }}
+                          </div>
+                        }
+                        <div class="rt-ac-source">
+                          {{ c.algorithmSource }} · {{ c.licenseNote }}
+                        </div>
+                        @if (c.caveat && (c.status === 'unresolved' || c.id === 'case3' || c.id === 'case4' || c.id === 'case7')) {
+                          <div class="rt-ac-caveat">{{ c.caveat }}</div>
+                        }
+                        @if (c.issues.length > 0) {
+                          <div class="rt-ac-issues">
+                            @for (iss of c.issues.slice(0, 6); track $index) {
+                              <button
+                                type="button"
+                                class="rt-ac-chip"
+                                [title]="iss.message"
+                                (click)="jumpToIssue(iss.timeSec)"
+                              >
+                                {{ iss.timeSec.toFixed(2) }}s{{ iss.bone ? ' · ' + iss.bone : '' }}
+                              </button>
+                            }
+                          </div>
+                        }
+                      </div>
+                    }
+                  }
+                </div>
+              }
+            </div>
 
             <!-- 1. Orientation & Grounding -->
             <div class="rt-acc">
@@ -1529,6 +1780,11 @@ export class RetargetDialogComponent {
     { id: 'always', label: 'Fold' },
     { id: 'never', label: 'Off' },
   ];
+  protected readonly loopModes: ReadonlyArray<{ id: 'auto' | 'force' | 'off'; label: string }> = [
+    { id: 'auto', label: 'Auto' },
+    { id: 'force', label: 'Force' },
+    { id: 'off', label: 'Off' },
+  ];
 
   readonly open = computed(() => this.state.retargetClipId() !== null);
   readonly summary = this.workbench.retargetSummary;
@@ -1539,7 +1795,8 @@ export class RetargetDialogComponent {
     return this.state.animation().layers.filter((l) => l.clipId !== clipId && l.weight > 1e-4).length;
   });
 
-  readonly groundingOpen = signal(true);
+  readonly autoCleanupOpen = signal(true);
+  readonly groundingOpen = signal(false);
   readonly denoiseOpen = signal(false);
   readonly handsFaceOpen = signal(false);
   readonly footPinsOpen = signal(false);
@@ -1570,6 +1827,15 @@ export class RetargetDialogComponent {
           d.sinkingFrameRatio > 0.15 ||
           Math.abs(d.medianSoleClearanceM) > 0.03),
     );
+  });
+
+  readonly autoCleanupBadgeText = computed(() => {
+    const r = this.summary()?.autoCleanupReport;
+    if (!r) return '';
+    if (!r.enabled || r.bypassRaw) return r.bypassRaw ? 'Raw' : 'Off';
+    if (r.unresolvedCount > 0) return `${r.fixedCount} fixed · ${r.unresolvedCount} unres`;
+    if (r.fixedCount > 0) return `${r.fixedCount} fixed`;
+    return 'Clean';
   });
 
   readonly groundingSummaryText = computed(() => {
@@ -2002,5 +2268,53 @@ export class RetargetDialogComponent {
 
   updateLimbRoll(boneKey: string, deg: number): void {
     this.update({ limbRollOffsetsDeg: { [boneKey]: deg } });
+  }
+
+  private readonly caseIdToToggleKey: Record<AutoCleanupCaseId, keyof AutoCleanupCaseToggles> = {
+    case8: 'case8Proportions',
+    case1: 'case1FloorContact',
+    case2: 'case2AntiSkate',
+    case5: 'case5JointLimits',
+    case3: 'case3SelfCollision',
+    case6: 'case6Denoise',
+    case9: 'case9LoopSeam',
+    floorRecheck: 'floorRecheck',
+    case4: 'case4SpringBones',
+    case7: 'case7Balance',
+  };
+
+  isCaseEnabled(id: AutoCleanupCaseId): boolean {
+    const cfg = this.summary()?.config.autoCleanup;
+    if (!cfg) return true;
+    const key = this.caseIdToToggleKey[id];
+    return Boolean(cfg.cases[key]);
+  }
+
+  updateAutoCleanup(patch: {
+    enabled?: boolean;
+    loopMode?: 'auto' | 'force' | 'off';
+    cases?: Partial<AutoCleanupCaseToggles>;
+  }): void {
+    const s = this.summary();
+    if (!s) return;
+    this.update({
+      autoCleanup: {
+        ...s.config.autoCleanup,
+        ...patch,
+        cases: {
+          ...s.config.autoCleanup.cases,
+          ...(patch.cases ?? {}),
+        },
+      },
+    });
+  }
+
+  toggleCleanupCase(id: AutoCleanupCaseId, enabled: boolean): void {
+    const key = this.caseIdToToggleKey[id];
+    this.updateAutoCleanup({ cases: { [key]: enabled } });
+  }
+
+  jumpToIssue(timeSec: number): void {
+    this.workbench.scrubAnimation(Math.max(0, timeSec));
   }
 }

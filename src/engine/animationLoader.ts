@@ -25,6 +25,7 @@ import {
   VRM_HUMANOID_BONE_NAMES,
   vrmaToSourceMotion,
   type AnimationFormat,
+  type AvatarGeometryProfile,
   type JsonTimeline,
   type MergedLayerInput,
   type NormalizedAnimationTracks,
@@ -179,6 +180,7 @@ function estimateJsonDuration(timeline: JsonTimeline): number {
 export function extractTargetVrmRetargetHints(
   vrm: VRM,
   restSoleBaseline?: RestSoleBaseline | null,
+  geometryProfile?: AvatarGeometryProfile | null,
 ): TargetVrmRetargetHints {
   const hasUpperChest = Boolean(vrm.humanoid?.getNormalizedBoneNode('upperChest'));
   const restHipsY = vrm.humanoid?.normalizedRestPose?.hips?.position?.[1] ?? null;
@@ -217,6 +219,7 @@ export function extractTargetVrmRetargetHints(
         }
       : null,
     ...(Object.keys(restBoneTranslations).length > 0 ? { restBoneTranslations } : {}),
+    ...(geometryProfile ? { geometryProfile } : {}),
   };
 }
 
@@ -457,23 +460,35 @@ export function bindAnimationSourceToVrm(
   vrm: VRM,
   displayName?: string,
   restSoleBaseline?: RestSoleBaseline | null,
+  geometryProfile?: AvatarGeometryProfile | null,
 ): BoundClipResult {
   const clipName = displayName?.trim() || source.name;
-  const polishActive =
-    hasActivePolishEdits(source.retargetConfig) && !source.retargetConfig?.bypassRaw;
+  const cfg = normalizeRetargetConfig(source.retargetConfig ?? DEFAULT_RETARGET_CONFIG);
+  const bypassRaw = Boolean(cfg.bypassRaw);
+  const polishActive = hasActivePolishEdits(cfg) && !bypassRaw;
+  const autoCleanupEnabled = cfg.autoCleanup.enabled && !bypassRaw;
 
-  // Keep untouched native .vrma clips zero-drift on load / Raw bypass toggle
-  if (source.format === 'vrma' && source.vrmAnimation && !polishActive) {
-    if (source.sourceMotion) {
-      const hints = extractTargetVrmRetargetHints(vrm, restSoleBaseline);
-      const retargeted = retargetSourceMotion(
-        source.sourceMotion,
-        source.retargetConfig ?? DEFAULT_RETARGET_CONFIG,
-        hints,
-      );
-      source.mappingReport = retargeted.mappingReport;
-      source.lastRetargeted = retargeted;
-    }
+  // Evaluate sourceMotion through the non-destructive pipeline (incl. Auto Cleanup) once
+  const hints = extractTargetVrmRetargetHints(vrm, restSoleBaseline, geometryProfile);
+  let evaluatedRetargeted: RetargetedMotion | null = null;
+  if (source.sourceMotion) {
+    evaluatedRetargeted = retargetSourceMotion(source.sourceMotion, cfg, hints);
+    source.mappingReport = evaluatedRetargeted.mappingReport;
+    source.lastRetargeted = evaluatedRetargeted;
+  }
+
+  const autoCleanupModifiedClip = Boolean(
+    autoCleanupEnabled &&
+      evaluatedRetargeted?.autoCleanupReport?.cases.some((c) => c.status === 'fixed'),
+  );
+
+  // Keep untouched & already-clean native .vrma clips zero-drift (and Raw bypass toggle exact)
+  if (
+    source.format === 'vrma' &&
+    source.vrmAnimation &&
+    !polishActive &&
+    !autoCleanupModifiedClip
+  ) {
     const clip = createVRMAnimationClip(source.vrmAnimation, vrm);
     clip.name = clipName;
     if (clip.tracks.length === 0) {
@@ -493,22 +508,17 @@ export function bindAnimationSourceToVrm(
       boneCount,
       expressionCount,
       warnings: [],
-      retargeted: source.lastRetargeted,
+      retargeted: evaluatedRetargeted ?? undefined,
     };
   }
 
-  // Keep untouched .json timelines fast & exact when unpolished
-  if (source.format === 'json' && source.jsonTimeline && !polishActive) {
-    if (source.sourceMotion) {
-      const hints = extractTargetVrmRetargetHints(vrm, restSoleBaseline);
-      const retargeted = retargetSourceMotion(
-        source.sourceMotion,
-        source.retargetConfig ?? DEFAULT_RETARGET_CONFIG,
-        hints,
-      );
-      source.mappingReport = retargeted.mappingReport;
-      source.lastRetargeted = retargeted;
-    }
+  // Keep untouched & already-clean .json timelines exact
+  if (
+    source.format === 'json' &&
+    source.jsonTimeline &&
+    !polishActive &&
+    !autoCleanupModifiedClip
+  ) {
     const compiled = compileJsonTimelineForVrm(source.jsonTimeline, vrm);
     compiled.clip.name = clipName;
     return {
@@ -517,19 +527,12 @@ export function bindAnimationSourceToVrm(
       boneCount: compiled.boneCount,
       expressionCount: compiled.expressionCount,
       warnings: compiled.warnings,
-      retargeted: source.lastRetargeted,
+      retargeted: evaluatedRetargeted ?? undefined,
     };
   }
 
-  if (source.sourceMotion) {
-    const hints = extractTargetVrmRetargetHints(vrm, restSoleBaseline);
-    const retargeted = retargetSourceMotion(
-      source.sourceMotion,
-      source.retargetConfig ?? DEFAULT_RETARGET_CONFIG,
-      hints,
-    );
-    source.mappingReport = retargeted.mappingReport;
-    source.lastRetargeted = retargeted;
+  if (evaluatedRetargeted) {
+    const retargeted = evaluatedRetargeted;
 
     const vrmAnim = retargetedMotionToVrmAnimation(retargeted);
     const clip = createVRMAnimationClip(vrmAnim, vrm);

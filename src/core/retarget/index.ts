@@ -10,3 +10,4 @@ export * from './vrmaIngest';
 export * from './diagnostics';
 export * from './retargetEngine';
 export * from './mergedVrmaBaker';
+export * from './autoCleanup';

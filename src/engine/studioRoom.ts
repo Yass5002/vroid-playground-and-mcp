@@ -59,6 +59,11 @@ vec3 evalStudioBackdrop(
   return col;
 }
 
+vec3 evalOrthoBackdropRay(vec3 camForward, vec4 clipPos) {
+  vec2 ndc = clipPos.xy / max(abs(clipPos.w), 1e-5);
+  return normalize(vec3(camForward.x, camForward.y + ndc.y * 0.24, camForward.z));
+}
+
 float evalStudioVignette(vec4 clipPos) {
   vec2 ndc = clipPos.xy / max(abs(clipPos.w), 1e-5);
   float r = length(ndc * vec2(0.84, 1.0));
@@ -322,6 +327,8 @@ interface StudioStageUniforms {
   uReflectViewProj: { value: THREE.Matrix4 };
   uSubjectCenter: { value: THREE.Vector3 };
   uKeyLightDir: { value: THREE.Vector3 };
+  uIsOrtho: { value: number };
+  uCameraForward: { value: THREE.Vector3 };
 }
 
 export class StudioRoom {
@@ -575,6 +582,8 @@ export class StudioRoom {
       uReflectViewProj: { value: new THREE.Matrix4() },
       uSubjectCenter: { value: new THREE.Vector3(0, 0, 0) },
       uKeyLightDir: { value: new THREE.Vector3(0.28, 0.72, 0.63).normalize() },
+      uIsOrtho: { value: 0 },
+      uCameraForward: { value: new THREE.Vector3(0, 0, -1) },
     };
 
     // Seamless surrounding studio backdrop dome (camera-centered r=48 inside camera.far=80;
@@ -589,7 +598,7 @@ export class StudioRoom {
       fog: false,
       toneMapped: true,
     });
-    this.backdropMat.customProgramCacheKey = () => 'vrm-glossy-studio-backdrop-v3';
+    this.backdropMat.customProgramCacheKey = () => 'vrm-glossy-studio-backdrop-v4';
     this.backdropMat.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, this.uniforms);
 
@@ -622,6 +631,8 @@ export class StudioRoom {
           uniform vec3 uBackdropZenith;
           uniform vec3 uBackdropHalo;
           uniform vec3 uKeyLightDir;
+          uniform float uIsOrtho;
+          uniform vec3 uCameraForward;
           varying vec3 vBackdropDir;
           varying vec4 vBackdropClip;
           ${STUDIO_BACKDROP_GLSL}
@@ -631,8 +642,11 @@ export class StudioRoom {
           '#include <opaque_fragment>',
           /* glsl */ `
           {
+            vec3 backdropRay = uIsOrtho > 0.5
+              ? evalOrthoBackdropRay(uCameraForward, vBackdropClip)
+              : vBackdropDir;
             vec3 col = evalStudioBackdrop(
-              vBackdropDir,
+              backdropRay,
               uKeyLightDir,
               uBackdropHorizon,
               uBackdropZenith,
@@ -661,7 +675,7 @@ export class StudioRoom {
       dithering: true,
       fog: false,
     });
-    this.floorMat.customProgramCacheKey = () => 'vrm-glossy-studio-floor-v3';
+    this.floorMat.customProgramCacheKey = () => 'vrm-glossy-studio-floor-v4';
     this.floorMat.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, this.uniforms);
 
@@ -716,6 +730,8 @@ export class StudioRoom {
           uniform mat4 uReflectViewProj;
           uniform vec3 uSubjectCenter;
           uniform vec3 uKeyLightDir;
+          uniform float uIsOrtho;
+          uniform vec3 uCameraForward;
           varying vec3 vStageWorldPos;
           varying vec4 vStageClipPos;
           ${STUDIO_BACKDROP_GLSL}
@@ -727,7 +743,9 @@ export class StudioRoom {
           {
             vec3 wp = vStageWorldPos;
             vec3 wn = vec3(0.0, 1.0, 0.0);
-            vec3 viewDirW = normalize(cameraPosition - wp);
+            vec3 viewDirW = uIsOrtho > 0.5
+              ? normalize(-uCameraForward)
+              : normalize(cameraPosition - wp);
             float NdotV = saturate(viewDirW.y);
             float radFromSubject = length(wp.xz - uSubjectCenter.xz);
 
@@ -759,8 +777,11 @@ export class StudioRoom {
 
             // Dielectric Fresnel grazing sheen on the glossy plane
             float fresnel = 0.04 + 0.96 * pow(1.0 - NdotV, 3.4);
+            vec3 backdropRay = uIsOrtho > 0.5
+              ? evalOrthoBackdropRay(uCameraForward, vStageClipPos)
+              : -viewDirW;
             vec3 backdropCol = evalStudioBackdrop(
-              -viewDirW,
+              backdropRay,
               uKeyLightDir,
               uBackdropHorizon,
               uBackdropZenith,
@@ -772,7 +793,9 @@ export class StudioRoom {
             // Keeps the flat glossy plane clearly readable then defocuses smoothly into the studio wall
             float distFade = smoothstep(5.4, 11.8, radFromSubject);
             float dofHorizon = smoothstep(0.030, 0.003, NdotV);
-            float horizonBlend = clamp(max(distFade, dofHorizon), 0.0, 1.0);
+            // In Orthographic projection, fade near eye-level cleanly without a hard horizontal shelf cutoff
+            float orthoLevelFade = uIsOrtho > 0.5 ? smoothstep(0.06, 0.008, NdotV) : 0.0;
+            float horizonBlend = clamp(max(max(distFade, dofHorizon), orthoLevelFade), 0.0, 1.0);
             floorCol = mix(floorCol, backdropCol, horizonBlend);
 
             // ------------------------------------------------------------------
@@ -909,6 +932,14 @@ export class StudioRoom {
 
     this.uniforms.uKeyLightDir.value.copy(keyLightPos).normalize();
 
+    camera.updateMatrixWorld(true);
+    camera.matrixWorld.extractBasis(_camRight, _camUp, _camBack);
+    _camPos.setFromMatrixPosition(camera.matrixWorld);
+    _camForward.copy(_camBack).negate().normalize();
+    const isOrtho = camera instanceof THREE.OrthographicCamera;
+    this.uniforms.uIsOrtho.value = isOrtho ? 1 : 0;
+    this.uniforms.uCameraForward.value.copy(_camForward);
+
     if (!hasAvatar) {
       this.uniforms.uHasContact.value = 0;
       this.uniforms.uHasReflect.value = 0;
@@ -999,12 +1030,8 @@ export class StudioRoom {
       // ------------------------------------------------------------------
       // PASS 2: High-Gloss Contact-Hardening Planar Reflection (skipped automatically when Gloss = 0)
       // ------------------------------------------------------------------
-      camera.updateMatrixWorld(true);
-      camera.matrixWorld.extractBasis(_camRight, _camUp, _camBack);
-      _camPos.setFromMatrixPosition(camera.matrixWorld);
-      _camForward.copy(_camBack).negate();
-
-      if (_camPos.y > 0.015 && this.palette.gloss > 0.005) {
+      const validOrthoTilt = !isOrtho || _camForward.y < -0.008;
+      if (_camPos.y > 0.015 && validOrthoTilt && this.palette.gloss > 0.005) {
         // Right-handed mirrored virtual camera across y = 0 (det = +1, zero winding/culling issues)
         _rPos.set(_camPos.x, -_camPos.y, _camPos.z);
         _rForward.set(_camForward.x, -_camForward.y, _camForward.z).normalize();
@@ -1020,6 +1047,18 @@ export class StudioRoom {
           this.reflectPerspCam.near = camera.near;
           this.reflectPerspCam.far = camera.far;
           this.reflectPerspCam.zoom = camera.zoom;
+          if (camera.view && camera.view.enabled) {
+            this.reflectPerspCam.setViewOffset(
+              camera.view.fullWidth,
+              camera.view.fullHeight,
+              camera.view.offsetX,
+              camera.view.offsetY,
+              camera.view.width,
+              camera.view.height,
+            );
+          } else {
+            this.reflectPerspCam.clearViewOffset();
+          }
           this.reflectPerspCam.updateProjectionMatrix();
           virtualCam = this.reflectPerspCam;
         } else {
@@ -1030,6 +1069,18 @@ export class StudioRoom {
           this.reflectOrthoCam.near = camera.near;
           this.reflectOrthoCam.far = camera.far;
           this.reflectOrthoCam.zoom = camera.zoom;
+          if (camera.view && camera.view.enabled) {
+            this.reflectOrthoCam.setViewOffset(
+              camera.view.fullWidth,
+              camera.view.fullHeight,
+              camera.view.offsetX,
+              camera.view.offsetY,
+              camera.view.width,
+              camera.view.height,
+            );
+          } else {
+            this.reflectOrthoCam.clearViewOffset();
+          }
           this.reflectOrthoCam.updateProjectionMatrix();
           virtualCam = this.reflectOrthoCam;
         }

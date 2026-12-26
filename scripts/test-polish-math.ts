@@ -279,8 +279,8 @@ function main() {
     `nodes=${sourceMotion.orderedNodeIds.length}, frames=${sourceMotion.times.length}, duration=${sourceMotion.duration.toFixed(2)}s`,
   );
 
-  // 2. Analyze raw clip (zero-drift untouched state)
-  const rawConfig = normalizeRetargetConfig({});
+  // 2. Analyze raw clip (zero-drift untouched state via bypassRaw: true)
+  const rawConfig = normalizeRetargetConfig({ bypassRaw: true });
   const rawMotion = retargetSourceMotion(sourceMotion, rawConfig, {
     hasUpperChest: true,
     restHipsY: 0.93,

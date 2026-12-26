@@ -7,9 +7,11 @@ import { VRM, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { VRMLookAtQuaternionProxy } from '@pixiv/three-vrm-animation';
 import {
   analyzeMotionClip,
+  buildCase4Report,
   DEFAULT_AVATAR_TRANSFORM,
   DEFAULT_INSPECT_SETTINGS,
   DEFAULT_RETARGET_CONFIG,
+  detachSpringBoneGuard,
   EMPTY_ANIMATION_STATE,
   EMPTY_POSE_SCULPT_STATE,
   getBonesForPoseMask,
@@ -19,13 +21,16 @@ import {
   isVrmRepairPatchNoop,
   mirrorCanonicalEulerDeg,
   normalizeRetargetConfig,
+  profileVrmAvatar,
   RetargetPipelineError,
   retargetSourceMotion,
+  syncSpringBoneGuard,
   VRM_HUMAN_BONE_NAMES,
   type ActiveAnimationLayer,
   type ActiveHandPresetId,
   type AnimationRetargetSummary,
   type AnimationState,
+  type AvatarGeometryProfile,
   type AvatarTransform,
   type BackdropMetrics,
   type BatchPoseTelemetry,
@@ -334,6 +339,11 @@ export class VrmBenchEngine implements EngineLifecycle {
   private currentVrm: VRM | null = null;
   private currentModelInfo: LoadedModelInfo | null = null;
   private restSoleBaseline: RestSoleBaseline | null = null;
+  private geometryProfile: AvatarGeometryProfile | null = null;
+  private lastSpringGuardAdded: {
+    addedBodyColliders: VrmHumanBoneName[];
+    addedFloorCollider: boolean;
+  } | null = null;
   private rawRestSoleBaseline: RestSoleBaseline | null = null;
   private rawModelHealth: ModelHealthReport | null = null;
   private repairPreviewPatch: VrmRepairPatch | null = null;
@@ -1405,6 +1415,8 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.avatarRoot.updateMatrixWorld(true);
     this.restSoleBaseline = measureRestSoleBaseline(vrm, this.avatarRoot);
     this.rawRestSoleBaseline = this.restSoleBaseline;
+    this.geometryProfile = profileVrmAvatar(vrm);
+    this.lastSpringGuardAdded = null;
     this.repairPreviewPatch = null;
     vrm.springBoneManager?.reset();
     this.frameCount = 0;
@@ -1754,10 +1766,13 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.wardrobeController.attachVrm(null, null);
     this.setWardrobePickMode(false);
     if (this.currentVrm) {
+      detachSpringBoneGuard(this.currentVrm);
       this.avatarRoot.remove(this.currentVrm.scene);
       VRMUtils.deepDispose(this.currentVrm.scene);
       this.currentVrm = null;
     }
+    this.geometryProfile = null;
+    this.lastSpringGuardAdded = null;
     this.lookController.attachVrm(null, null);
     this.emitWardrobeState();
     this.restSoleBaseline = null;
@@ -1799,6 +1814,7 @@ export class VrmBenchEngine implements EngineLifecycle {
           this.currentVrm,
           rec.info.name,
           this.restSoleBaseline,
+          this.geometryProfile,
         );
         rec.clip = bound.clip;
         rec.additiveClip = null;
@@ -2208,6 +2224,7 @@ export class VrmBenchEngine implements EngineLifecycle {
           this.currentVrm,
           parsed.name,
           this.restSoleBaseline,
+          this.geometryProfile,
         );
         boundClip = bound.clip;
         duration = bound.duration;
@@ -2387,12 +2404,46 @@ export class VrmBenchEngine implements EngineLifecycle {
     const motion = record.source.sourceMotion;
     const config = normalizeRetargetConfig(record.source.retargetConfig ?? DEFAULT_RETARGET_CONFIG);
     const hints = this.currentVrm
-      ? extractTargetVrmRetargetHints(this.currentVrm, this.restSoleBaseline)
+      ? extractTargetVrmRetargetHints(this.currentVrm, this.restSoleBaseline, this.geometryProfile)
       : null;
     const retargeted =
       record.source.lastRetargeted ?? retargetSourceMotion(motion, config, hints);
     record.source.mappingReport = retargeted.mappingReport;
     record.source.lastRetargeted = retargeted;
+
+    // Sync Case 4 runtime SpringBone audit report with actual attached guard colliders
+    let autoCleanupReport = retargeted.autoCleanupReport ?? null;
+    if (autoCleanupReport && autoCleanupReport.cases.length > 0 && this.geometryProfile) {
+      const case4Enabled = config.autoCleanup.enabled && config.autoCleanup.cases.case4SpringBones && !config.bypassRaw;
+      const updatedCase4 = buildCase4Report(
+        this.geometryProfile.springAudit,
+        case4Enabled,
+        case4Enabled ? this.lastSpringGuardAdded : null,
+      );
+      const updatedCases = autoCleanupReport.cases.map((c) =>
+        c.id === 'case4' ? updatedCase4 : c,
+      );
+      let fixedCount = 0;
+      let unresolvedCount = 0;
+      let cleanCount = 0;
+      let skippedCount = 0;
+      for (const r of updatedCases) {
+        if (r.status === 'fixed') fixedCount++;
+        else if (r.status === 'unresolved') unresolvedCount++;
+        else if (r.status === 'clean') cleanCount++;
+        else if (r.status === 'skipped') skippedCount++;
+      }
+      autoCleanupReport = {
+        ...autoCleanupReport,
+        cases: updatedCases,
+        fixedCount,
+        unresolvedCount,
+        cleanCount,
+        skippedCount,
+        overallStatus:
+          unresolvedCount > 0 ? 'unresolved' : fixedCount > 0 ? 'fixed' : 'clean',
+      };
+    }
 
     const sourceBones = motion.orderedNodeIds
       .map((id) => motion.nodes[id]?.name)
@@ -2437,6 +2488,7 @@ export class VrmBenchEngine implements EngineLifecycle {
         compression: { ...retargeted.compression },
         warnings: [...retargeted.warnings],
       },
+      autoCleanupReport,
     };
   }
 
@@ -2452,7 +2504,7 @@ export class VrmBenchEngine implements EngineLifecycle {
 
     const motion = record.source.sourceMotion;
     const hints = this.currentVrm
-      ? extractTargetVrmRetargetHints(this.currentVrm, this.restSoleBaseline)
+      ? extractTargetVrmRetargetHints(this.currentVrm, this.restSoleBaseline, this.geometryProfile)
       : null;
     const baseCfg = normalizeRetargetConfig(record.source.retargetConfig ?? DEFAULT_RETARGET_CONFIG);
     const evalCfg = evaluateRaw ? { ...baseCfg, bypassRaw: true } : baseCfg;
@@ -2564,6 +2616,17 @@ export class VrmBenchEngine implements EngineLifecycle {
             patch?.cleanup !== undefined
               ? { ...prevConfig.cleanup, ...patch.cleanup }
               : prevConfig.cleanup,
+          autoCleanup:
+            patch?.autoCleanup !== undefined
+              ? {
+                  ...prevConfig.autoCleanup,
+                  ...patch.autoCleanup,
+                  cases:
+                    patch.autoCleanup.cases !== undefined
+                      ? { ...prevConfig.autoCleanup.cases, ...patch.autoCleanup.cases }
+                      : prevConfig.autoCleanup.cases,
+                }
+              : prevConfig.autoCleanup,
         };
 
     // Clean explicit undefined keys in boneMapOverrides (undefined means clear override back to auto)
@@ -2589,11 +2652,22 @@ export class VrmBenchEngine implements EngineLifecycle {
         const prevTime = wasActive ? this.getCurrentClipTime() : this.savedAnimTimeSec;
         const existingLayerCfg = this.layerConfigs.get(record.id);
 
+        const case4Active =
+          nextConfig.autoCleanup.enabled &&
+          nextConfig.autoCleanup.cases.case4SpringBones &&
+          !nextConfig.bypassRaw;
+        this.lastSpringGuardAdded = syncSpringBoneGuard(
+          this.currentVrm,
+          this.geometryProfile,
+          case4Active,
+        );
+
         const bound = bindAnimationSourceToVrm(
           record.source,
           this.currentVrm,
           record.info.name,
           this.restSoleBaseline,
+          this.geometryProfile,
         );
 
         // Uncache old Three.js clip before swapping

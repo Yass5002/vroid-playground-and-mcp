@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { VRMAnimation } from '@pixiv/three-vrm-animation';
 import type { VRMExpressionPresetName, VRMHumanBoneName } from '@pixiv/three-vrm-core';
 import { encodeVrmaBinary } from '../vrmaEncoder';
+import { runAutoCleanupPipeline } from './autoCleanup/pipeline';
 import {
   clampQuaternionSpikes,
   smoothQuaternionTrackZeroPhase,
@@ -26,6 +27,7 @@ import {
 import { mapSourceSkeleton } from './rigProfiles';
 import {
   CORE_HUMANOID_BONES,
+  DEFAULT_AUTO_CLEANUP_CONFIG,
   DEFAULT_CLIP_CLEANUP_CONFIG,
   DEFAULT_DENOISE_CONFIG,
   DEFAULT_FACE_CONFIG,
@@ -238,6 +240,11 @@ function buildBypassRawConfig(config: RetargetConfig): RetargetConfig {
   return {
     ...DEFAULT_RETARGET_CONFIG,
     bypassRaw: true,
+    autoCleanup: {
+      ...DEFAULT_AUTO_CLEANUP_CONFIG,
+      enabled: false,
+      cases: { ...DEFAULT_AUTO_CLEANUP_CONFIG.cases },
+    },
     boneMapOverrides: { ...config.boneMapOverrides },
     autoTPoseAlign: config.autoTPoseAlign,
     spineFoldMode: config.spineFoldMode,
@@ -849,6 +856,42 @@ export function retargetSourceMotion(
   const finalDuration = trimmedResult.duration;
   const finalFrameCount = workingTimes.length;
 
+  // Sync trimmed dense arrays onto bone nodes before auto-cleanup
+  for (const b of bones) {
+    const updated = workingBoneRotations.get(b.vrmBone);
+    if (updated) b.rotations = updated;
+  }
+
+  // Stage 5a: Non-destructive Automatic Animation Cleanup Pipeline on imported motion
+  // Order: Case 8 → Case 1 → Case 2 → Case 5 → Case 3 → Case 6 → Case 9 → Floor Recheck → Case 4 (audit) → Case 7
+  // Runs BEFORE explicit user overrides (footPins, handTargets, poseTweaks, poseKeyframes) so manual edits always win.
+  const autoCleanupLimbScale =
+    sourceHipsHeight > 0.05 ? restHipsHeight / sourceHipsHeight : 1.0;
+  const autoCleanupResult = runAutoCleanupPipeline({
+    times: workingTimes,
+    bones,
+    boneRotations: workingBoneRotations,
+    hipsPositions: workingHipsPositions,
+    expressions: workingExpressions,
+    limbScaleFactor: autoCleanupLimbScale,
+    sourceHipsHeight,
+    restHipsHeight,
+    appliedHipsScale,
+    aPoseAlignedBones,
+    foldedUpperChest,
+    mappingReport: mapping.report,
+    alreadyAppliedRootYawDeg: appliedRootYawDeg,
+    config: evalConfig.autoCleanup,
+    bypassRaw: storedConfig.bypassRaw,
+    targetVrmHints,
+  });
+
+  // Sync bone rotations after auto-cleanup passes
+  for (const b of bones) {
+    const updated = workingBoneRotations.get(b.vrmBone);
+    if (updated) b.rotations = updated;
+  }
+
   // Stage 5b: Analytical 2-Bone IK (Foot contact pins, airborne gravity arcs, body-relative hand targets)
   const ikResult = applyIkConstraints(
     workingTimes,
@@ -1021,22 +1064,27 @@ export function retargetSourceMotion(
     sourceHipsHeight,
     restHipsHeight,
     appliedHipsScale: Math.round(appliedHipsScale * 10000) / 10000,
-    appliedRootYawDeg,
+    appliedRootYawDeg: appliedRootYawDeg + autoCleanupResult.autoYawAppliedDeg,
     centerOriginApplied: evalConfig.centerOriginXZ,
     foldedUpperChest,
     aPoseAlignedBones,
     groundingMode: evalConfig.grounding.mode,
-    floorClampOffsetY: groundingResult.maxLiftY,
+    floorClampOffsetY: Math.max(groundingResult.maxLiftY, autoCleanupResult.maxLiftM),
     groundingOffsetY: groundingResult.groundingOffsetY,
-    groundingDriftRemovedY: groundingResult.driftRemovedY,
+    groundingDriftRemovedY: Math.max(
+      groundingResult.driftRemovedY,
+      autoCleanupResult.groundingDriftRemovedM,
+    ),
     inPlaceApplied: evalConfig.inPlace,
-    denoiseApplied,
-    spikesRemoved,
+    denoiseApplied:
+      denoiseApplied ||
+      autoCleanupResult.report.cases.some((c) => c.id === 'case6' && c.status === 'fixed'),
+    spikesRemoved: spikesRemoved + autoCleanupResult.spikesRemoved,
     synthesizedFingerBones: newlySynthesizedFingers.length,
     expressionCount: finalExpressions.length,
     bypassRaw: storedConfig.bypassRaw,
     trimmed: trimmedResult.trimmed,
-    loopBlendSec: appliedLoopBlendSec,
+    loopBlendSec: Math.max(appliedLoopBlendSec, autoCleanupResult.loopBlendSec),
     activePoseTweaks,
     activePoseKeyframes: poseKfResult.activeCount,
     activeFootPins: ikResult.activeFootPins,
@@ -1053,6 +1101,7 @@ export function retargetSourceMotion(
     mappingReport: mapping.report,
     config: storedConfig,
     warnings,
+    autoCleanupReport: autoCleanupResult.report,
   };
 }
 
