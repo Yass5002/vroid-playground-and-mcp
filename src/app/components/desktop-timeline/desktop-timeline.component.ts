@@ -99,14 +99,23 @@ const SPEED_OPTIONS = [0.25, 0.5, 1, 1.5, 2] as const;
 
         <button
           type="button"
-          class="ais-btn ais-btn--sm"
+          class="ais-btn ais-btn--sm ais-btn--tonal ais-timeline__spd-compact mono"
+          title="Cycle playback speed"
+          (click)="cycleSpeed()"
+        >
+          {{ anim().speed }}×
+        </button>
+
+        <button
+          type="button"
+          class="ais-btn ais-btn--sm ais-timeline__ref-btn"
           [class.ais-btn--accent]="refMedia()?.visible"
           [class.ais-btn--tonal]="!refMedia()?.visible"
           [title]="refMedia() ? (refMedia()!.visible ? 'Hide reference media' : 'Show reference media') : 'Attach reference video or image'"
           (click)="refMedia() ? workbench.toggleReferenceVisible() : workbench.openReferencePicker()"
         >
           <span class="material-symbols-outlined icon-sm">movie</span>
-          <span>Ref</span>
+          <span class="ais-timeline__ref-label">Ref</span>
         </button>
       </section>
     }
@@ -123,6 +132,8 @@ const SPEED_OPTIONS = [0.25, 0.5, 1, 1.5, 2] as const;
         border-top: 1px solid var(--v4-border-subtle);
         color: var(--v4-text-primary);
         flex-shrink: 0;
+        overflow: hidden;
+        container-type: inline-size;
         z-index: var(--z-sticky);
       }
 
@@ -173,8 +184,8 @@ const SPEED_OPTIONS = [0.25, 0.5, 1, 1.5, 2] as const;
         display: flex;
         align-items: center;
         gap: 10px;
-        flex: 1;
-        min-width: 120px;
+        flex: 1 1 auto;
+        min-width: 72px;
       }
 
       .ais-timeline__time {
@@ -192,6 +203,43 @@ const SPEED_OPTIONS = [0.25, 0.5, 1, 1.5, 2] as const;
         min-height: 24px;
         padding: 0 7px;
         font-size: 11px;
+      }
+
+      .ais-timeline__spd-compact {
+        display: none;
+        flex-shrink: 0;
+      }
+
+      .ais-timeline__ref-btn {
+        flex-shrink: 0;
+      }
+
+      @container (max-width: 780px) {
+        .ais-timeline__name {
+          display: none;
+        }
+      }
+
+      @container (max-width: 620px) {
+        .ais-timeline__speeds {
+          display: none;
+        }
+        .ais-timeline__spd-compact {
+          display: inline-flex;
+        }
+      }
+
+      @container (max-width: 480px) {
+        .ais-timeline {
+          gap: 6px;
+          padding: 0 8px;
+        }
+        .ais-timeline__ref-label {
+          display: none;
+        }
+        .ais-timeline__ref-btn {
+          padding: 0 8px;
+        }
       }
     `,
   ],
@@ -218,6 +266,12 @@ export class DesktopTimelineComponent {
 
   isSpeedActive(spd: number): boolean {
     return Math.abs(this.anim().speed - spd) < 0.01;
+  }
+
+  cycleSpeed(): void {
+    const idx = this.speeds.findIndex((s) => this.isSpeedActive(s));
+    const next = this.speeds[(idx + 1) % this.speeds.length];
+    this.workbench.configureAnimation({ speed: next });
   }
 
   toNum(v: string): number {

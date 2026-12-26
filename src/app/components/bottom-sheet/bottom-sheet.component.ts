@@ -124,7 +124,7 @@ const MOBILE_TABS: ReadonlyArray<{ id: SheetTab; label: string; icon: string }> 
         pointer-events: auto;
         display: flex;
         flex-direction: column;
-        height: min(56dvh, 480px);
+        height: min(56dvh, 480px, calc(100dvh - 88px));
         border-top-left-radius: var(--radius-lg);
         border-top-right-radius: var(--radius-lg);
         padding-bottom: env(safe-area-inset-bottom, 0px);

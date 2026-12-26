@@ -24,6 +24,8 @@ export type ScreenshotPass = 'beauty' | 'wireframe' | 'normals' | 'skeleton' | '
 
 export interface InspectSettings {
   canvasMode: CanvasMode;
+  studioColor: string;
+  studioGloss: number;
   showGrid: boolean;
   gridSizeM: number;
   unit: DisplayUnit;

@@ -61,6 +61,8 @@ export function getBoneMarkerDef(boneName: string): CanonicalBoneMarkerDef | und
 
 export const DEFAULT_INSPECT_SETTINGS: InspectSettings = {
   canvasMode: 'studio',
+  studioColor: '#6d8094',
+  studioGloss: 0.78,
   showGrid: true,
   gridSizeM: 8,
   unit: 'm',

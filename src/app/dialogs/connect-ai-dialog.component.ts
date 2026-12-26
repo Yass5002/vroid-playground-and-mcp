@@ -77,6 +77,18 @@ How to use it:
       overflow-y: auto;
     }
 
+    @media (max-width: 440px) {
+      .ca-body {
+        padding: 12px 14px 16px;
+        gap: 10px;
+      }
+      .ca-seg-btn {
+        font-size: 11px;
+        padding: 0 6px;
+        gap: 4px;
+      }
+    }
+
     .ca-dot {
       width: 8px;
       height: 8px;
@@ -156,21 +168,21 @@ How to use it:
             <div class="ais-segmented ais-segmented--full">
               <button
                 type="button"
-                class="ais-segmented__btn"
+                class="ais-segmented__btn ca-seg-btn"
                 [class.ais-segmented__btn--active]="tab() === 'cloud'"
                 (click)="setTab('cloud')"
               >
                 <span class="material-symbols-outlined icon-sm">cloud</span>
-                <span>Cloud (anywhere)</span>
+                <span class="truncate">Cloud (anywhere)</span>
               </button>
               <button
                 type="button"
-                class="ais-segmented__btn"
+                class="ais-segmented__btn ca-seg-btn"
                 [class.ais-segmented__btn--active]="tab() === 'local'"
                 (click)="setTab('local')"
               >
                 <span class="material-symbols-outlined icon-sm">laptop_mac</span>
-                <span>This device (full)</span>
+                <span class="truncate">This device (full)</span>
                 @if (state.localBridgeAvailable()) {
                   <span class="ca-dot ca-dot--live" title="Local bridge detected"></span>
                 }

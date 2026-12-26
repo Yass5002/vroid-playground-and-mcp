@@ -358,20 +358,12 @@ function downloadPresetJson(preset: ParameterPresetRecord): void {
                         <span class="material-symbols-outlined icon-sm">my_location</span>
                         <span>Pick</span>
                       </button>
-                    } @else {
+                    } @else if (changedCountInSection(section) > 0) {
                       <button
                         type="button"
                         class="ais-btn ais-btn--xs"
-                        [class.ais-btn--accent]="
-                          section === 'expressions' && changedCountInSection(section) > 0
-                        "
-                        [class.ais-btn--ghost]="
-                          section !== 'expressions' || changedCountInSection(section) === 0
-                        "
-                        [class.btn-hidden]="
-                          section !== 'expressions' && changedCountInSection(section) === 0
-                        "
-                        [disabled]="changedCountInSection(section) === 0"
+                        [class.ais-btn--accent]="section === 'expressions'"
+                        [class.ais-btn--ghost]="section !== 'expressions'"
                         (click)="workbench.resetParameters({ section })"
                         [attr.aria-label]="'Reset all ' + sectionLabel(section).toLowerCase()"
                         [matTooltip]="'Reset all ' + sectionLabel(section).toLowerCase()"
@@ -985,11 +977,12 @@ export class LookTabComponent {
 
   readonly openSections = signal<Record<string, boolean>>({
     presets: false,
-    wardrobe: true,
-    expressions: true,
+    wardrobe: false,
+    expressions: false,
     springBones: false,
     lookAt: false,
     materials: false,
+    lighting: false,
   });
 
   readonly selectedMaterialGroup = signal<string>('__all__');
@@ -1150,23 +1143,11 @@ export class LookTabComponent {
   }
 
   isSectionOpen(section: LookParameterSection): boolean {
-    const sections = this.state.look().sections;
-    const open = this.openSections();
-    if (sections.length === 1 && section === 'lighting') {
-      return open['lighting'] !== false;
-    }
-    return Boolean(open[section]);
+    return Boolean(this.openSections()[section]);
   }
 
   toggleSection(key: string): void {
-    const singleLighting = this.state.look().sections.length === 1;
-    this.openSections.update((prev) => {
-      const current =
-        key === 'lighting' && singleLighting && prev['lighting'] === undefined
-          ? true
-          : Boolean(prev[key]);
-      return { ...prev, [key]: !current };
-    });
+    this.openSections.update((prev) => ({ ...prev, [key]: !Boolean(prev[key]) }));
   }
 
   asNumber(val: number | boolean): number {

@@ -728,6 +728,10 @@ button, input, select, textarea {
   --mat-slide-toggle-unselected-pressed-state-layer-color: var(--v4-text-primary);
   --mat-slide-toggle-selected-hover-state-layer-opacity: 0.08;
   --mat-slide-toggle-unselected-hover-state-layer-opacity: 0.08;
+  --mat-slide-toggle-selected-focus-state-layer-opacity: 0;
+  --mat-slide-toggle-unselected-focus-state-layer-opacity: 0;
+  --mat-slide-toggle-selected-pressed-state-layer-opacity: 0;
+  --mat-slide-toggle-unselected-pressed-state-layer-opacity: 0;
   --mat-slide-toggle-disabled-selected-track-color: var(--v4-border-strong);
   --mat-slide-toggle-disabled-unselected-track-color: var(--v4-bg-subtle);
   --mat-slide-toggle-disabled-selected-handle-color: var(--v4-bg-elevated);
@@ -881,7 +885,16 @@ button, input, select, textarea {
   height: 4px;
 }
 
-/* Material Tooltip */
+/* Material Tooltip (never intercept clicks on controls below) */
+.mat-mdc-tooltip-panel,
+mat-tooltip-component,
+mat-tooltip-component *,
+.mat-mdc-tooltip,
+.mdc-tooltip,
+.mdc-tooltip__surface {
+  pointer-events: none !important;
+}
+
 .mdc-tooltip__surface {
   background: var(--color-v3-dialog-surface) !important;
   color: var(--v4-text-primary) !important;

@@ -48,6 +48,11 @@ export const SceneGetInspectSettingsInputSchema = z.object({}).optional().defaul
 export const SceneSetInspectSettingsInputSchema = z
   .object({
     canvasMode: CanvasModeSchema.optional(),
+    studioColor: z
+      .string()
+      .regex(/^#?[0-9a-fA-F]{6}$/, 'Provide a 6-digit hex color like #6d8094.')
+      .optional(),
+    studioGloss: z.number().finite().min(0).max(1).optional(),
     showGrid: z.boolean().optional(),
     gridSizeM: z.number().finite().min(2).max(24).optional(),
     unit: DisplayUnitSchema.optional(),

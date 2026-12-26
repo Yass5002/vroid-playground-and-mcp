@@ -12,6 +12,7 @@ import { MatProgressBarModule } from '@angular/material/progress-bar';
 import { MatSlideToggleModule } from '@angular/material/slide-toggle';
 import { MatTabsModule } from '@angular/material/tabs';
 import {
+  DEFAULT_INSPECT_SETTINGS,
   DEFAULT_SAMPLE_URL,
   formatByteSize,
   type CameraPreset,
@@ -27,6 +28,7 @@ import { BenchStateService } from '../../services/bench-state.service';
 import { BenchWorkbenchService } from '../../services/bench-workbench.service';
 import { LookTabComponent } from '../look-tab/look-tab.component';
 import { PoseTelemetryCardComponent } from '../pose-telemetry-card/pose-telemetry-card.component';
+import { StudioColorPickerComponent } from '../studio-color-picker/studio-color-picker.component';
 
 const TAB_ORDER: readonly SheetTab[] = ['model', 'look', 'animation', 'settings'];
 const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
@@ -42,6 +44,7 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
     MatProgressBarModule,
     LookTabComponent,
     PoseTelemetryCardComponent,
+    StudioColorPickerComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -886,7 +889,7 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
             <div class="ais-row-between">
               <span class="setting-title">Canvas mode</span>
               <span class="mono muted-text">
-                {{ state.inspect().canvasMode === 'inspect' ? '#2B3038 flat' : 'Theme studio' }}
+                {{ state.inspect().canvasMode === 'inspect' ? '#2B3038 flat' : 'Glossy studio' }}
               </span>
             </div>
             <div class="ais-segmented ais-segmented--full seg-2">
@@ -907,6 +910,72 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
                 Studio
               </button>
             </div>
+
+            @if (state.inspect().canvasMode === 'studio') {
+              <div class="studio-controls">
+                <div class="ais-row-between studio-color-row">
+                  <span class="setting-sublabel">Backdrop</span>
+                  <div class="studio-color-actions">
+                    <button
+                      type="button"
+                      class="studio-color-chip"
+                      [class.studio-color-chip--open]="studioColorPickerOpen()"
+                      [attr.aria-expanded]="studioColorPickerOpen()"
+                      aria-label="Toggle studio backdrop color picker"
+                      title="Pick studio backdrop color"
+                      (click)="toggleStudioColorPicker()"
+                    >
+                      <span
+                        class="studio-color-swatch"
+                        [style.backgroundColor]="state.inspect().studioColor"
+                      ></span>
+                      <span class="mono studio-color-hex">
+                        {{ state.inspect().studioColor.toUpperCase() }}
+                      </span>
+                      <span class="material-symbols-outlined studio-color-caret">
+                        {{ studioColorPickerOpen() ? 'expand_less' : 'expand_more' }}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      class="ais-icon-btn studio-reset-btn"
+                      [disabled]="!isStudioCustom()"
+                      (click)="resetStudioLook()"
+                      aria-label="Reset studio backdrop and gloss"
+                      title="Reset studio defaults"
+                    >
+                      <span class="material-symbols-outlined icon-sm">restart_alt</span>
+                    </button>
+                  </div>
+                </div>
+
+                @if (studioColorPickerOpen()) {
+                  <app-studio-color-picker
+                    [value]="state.inspect().studioColor"
+                    (valueChange)="onStudioColorChange($event)"
+                  />
+                }
+
+                <div class="studio-slider-group">
+                  <div class="ais-row-between">
+                    <span class="setting-sublabel">Floor gloss</span>
+                    <span class="mono muted-text">
+                      {{ Math.round(state.inspect().studioGloss * 100) }}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    class="ais-range"
+                    aria-label="Floor gloss"
+                    min="0"
+                    max="1"
+                    step="0.01"
+                    [value]="state.inspect().studioGloss"
+                    (input)="onStudioGlossInput($event)"
+                  />
+                </div>
+              </div>
+            }
           </section>
 
           <!-- Camera Presets & Projection -->
@@ -944,46 +1013,52 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
           <section class="setting-card">
             <div class="ais-row-between">
               <span class="setting-title">Floor grid</span>
-              <mat-slide-toggle
-                class="ais-toggle"
-                [hideIcon]="true"
-                aria-label="Floor grid"
-                [checked]="state.inspect().showGrid"
-                (change)="workbench.updateInspect({ showGrid: $event.checked })"
-              />
+              @if (state.inspect().canvasMode === 'studio') {
+                <span class="mono muted-text">Hidden in Studio</span>
+              } @else {
+                <mat-slide-toggle
+                  class="ais-toggle"
+                  [hideIcon]="true"
+                  aria-label="Floor grid"
+                  [checked]="state.inspect().showGrid"
+                  (change)="workbench.updateInspect({ showGrid: $event.checked })"
+                />
+              }
             </div>
 
-            @if (state.inspect().showGrid) {
+            <div class="toggle-list" [class.dimmed]="state.inspect().canvasMode === 'studio'">
+              @if (state.inspect().showGrid && state.inspect().canvasMode === 'inspect') {
+                <div class="ais-row-between">
+                  <span class="muted-text">Grid size</span>
+                  <div class="ais-segmented">
+                    @for (sz of gridSizes; track sz) {
+                      <button
+                        type="button"
+                        class="ais-segmented__btn mono seg-xs"
+                        [class.ais-segmented__btn--active]="isGridSizeActive(sz)"
+                        (click)="workbench.updateInspect({ gridSizeM: sz })"
+                      >
+                        {{ sz }}m
+                      </button>
+                    }
+                  </div>
+                </div>
+              }
+
               <div class="ais-row-between">
-                <span class="muted-text">Grid size</span>
+                <span class="muted-text">Units</span>
                 <div class="ais-segmented">
-                  @for (sz of gridSizes; track sz) {
+                  @for (u of displayUnits; track u) {
                     <button
                       type="button"
                       class="ais-segmented__btn mono seg-xs"
-                      [class.ais-segmented__btn--active]="isGridSizeActive(sz)"
-                      (click)="workbench.updateInspect({ gridSizeM: sz })"
+                      [class.ais-segmented__btn--active]="state.inspect().unit === u"
+                      (click)="workbench.updateInspect({ unit: u })"
                     >
-                      {{ sz }}m
+                      {{ u }}
                     </button>
                   }
                 </div>
-              </div>
-            }
-
-            <div class="ais-row-between">
-              <span class="muted-text">Units</span>
-              <div class="ais-segmented">
-                @for (u of displayUnits; track u) {
-                  <button
-                    type="button"
-                    class="ais-segmented__btn mono seg-xs"
-                    [class.ais-segmented__btn--active]="state.inspect().unit === u"
-                    (click)="workbench.updateInspect({ unit: u })"
-                  >
-                    {{ u }}
-                  </button>
-                }
               </div>
             </div>
           </section>
@@ -1552,6 +1627,89 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
       color: var(--v4-text-primary);
     }
 
+    .setting-sublabel {
+      font-size: 12px;
+      color: var(--v4-text-secondary);
+    }
+
+    .studio-controls {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--v4-border-subtle);
+    }
+
+    .studio-color-row {
+      min-height: 44px;
+    }
+
+    .studio-color-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .studio-color-chip {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 44px;
+      padding: 0 8px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--v4-border-subtle);
+      background: var(--v4-bg-elevated);
+      color: var(--v4-text-primary);
+      font-family: inherit;
+      cursor: pointer;
+      transition: border-color 120ms ease, background-color 120ms ease;
+    }
+
+    .studio-color-chip:hover,
+    .studio-color-chip:focus-visible {
+      border-color: var(--v4-border-strong, var(--v4-text-secondary));
+      outline: none;
+    }
+
+    .studio-color-chip--open {
+      border-color: var(--v4-composer-focus-ring);
+    }
+
+    .studio-color-swatch {
+      width: 22px;
+      height: 22px;
+      border-radius: 5px;
+      border: 1px solid rgba(127, 127, 127, 0.35);
+      flex-shrink: 0;
+    }
+
+    .studio-color-hex {
+      font-size: 11px;
+      letter-spacing: 0.02em;
+      color: var(--v4-text-primary);
+      user-select: none;
+    }
+
+    .studio-color-caret {
+      font-size: 16px;
+      color: var(--v4-text-secondary);
+      line-height: 1;
+    }
+
+    .studio-reset-btn {
+      width: 44px;
+      height: 44px;
+      min-width: 44px;
+      min-height: 44px;
+    }
+
+    .studio-slider-group {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
     .empty-hint {
       margin: 4px 2px 0;
       font-size: 12px;
@@ -1630,6 +1788,7 @@ export class InspectorTabsComponent {
   readonly draftUrl = signal(this.state.sampleUrl());
   readonly urlSavedNotice = signal(false);
   readonly showIosGuide = signal(false);
+  readonly studioColorPickerOpen = signal(false);
 
   readonly editingModelId = signal<string | null>(null);
   readonly modelNameDraft = signal('');
@@ -1691,6 +1850,14 @@ export class InspectorTabsComponent {
       stats.animationCount > 0 ||
       this.state.presets().length > 0 ||
       this.state.sampleCached()
+    );
+  });
+
+  readonly isStudioCustom = computed(() => {
+    const inspect = this.state.inspect();
+    return (
+      inspect.studioColor.toLowerCase() !== DEFAULT_INSPECT_SETTINGS.studioColor.toLowerCase() ||
+      Math.abs(inspect.studioGloss - DEFAULT_INSPECT_SETTINGS.studioGloss) > 0.005
     );
   });
 
@@ -1785,6 +1952,30 @@ export class InspectorTabsComponent {
     const trimmed = this.clipNameDraft().trim();
     if (trimmed) this.workbench.renameAnimation(clipId, trimmed);
     this.editingClipId.set(null);
+  }
+
+  toggleStudioColorPicker(): void {
+    this.studioColorPickerOpen.update((open) => !open);
+  }
+
+  onStudioColorChange(hex: string): void {
+    if (/^#[0-9a-fA-F]{6}$/.test(hex)) {
+      this.workbench.updateInspect({ studioColor: hex.toLowerCase() });
+    }
+  }
+
+  onStudioGlossInput(e: Event): void {
+    const value = Number((e.target as HTMLInputElement).value);
+    if (Number.isFinite(value)) {
+      this.workbench.updateInspect({ studioGloss: Math.max(0, Math.min(1, value)) });
+    }
+  }
+
+  resetStudioLook(): void {
+    this.workbench.updateInspect({
+      studioColor: DEFAULT_INSPECT_SETTINGS.studioColor,
+      studioGloss: DEFAULT_INSPECT_SETTINGS.studioGloss,
+    });
   }
 
   cycleReferenceMode(): void {

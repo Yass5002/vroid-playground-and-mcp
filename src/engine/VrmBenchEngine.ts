@@ -95,6 +95,8 @@ import {
   type RestSoleBaseline,
 } from './poseTelemetry';
 import { LiveWireframeController, renderSceneForPass } from './renderPasses';
+import { STUDIO_MARBLE_CONFIG, StudioRoom } from './studioRoom';
+import { buildStudioPalette, clampStudioGloss, normalizeStudioColor } from './studioPalette';
 import { analyzeVrmHealth } from './vrmHealthAnalyzer';
 import { WardrobeController, type GltfParserAssociation } from './wardrobeController';
 
@@ -308,6 +310,7 @@ export class VrmBenchEngine implements EngineLifecycle {
   private readonly transformHelper: THREE.Object3D;
 
   private readonly envTexture: THREE.Texture;
+  private readonly studioRoom: StudioRoom;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly keyLight: THREE.DirectionalLight;
   private readonly backFillLight: THREE.DirectionalLight;
@@ -502,7 +505,8 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.orthoCamera.position.copy(this.camera.position);
     this.activeCamera = this.camera;
 
-    // Neutral lighting rig (calibrated dynamically for Inspect flat light vs Studio light)
+    // Neutral lighting rig (calibrated dynamically for Inspect flat light vs Studio white marble gallery light)
+    const studioCfg = STUDIO_MARBLE_CONFIG;
     this.hemiLight = new THREE.HemisphereLight(
       INSPECT_VISUALS.hemiSky,
       INSPECT_VISUALS.hemiGround,
@@ -511,17 +515,19 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.hemiLight.position.set(0, 8, 0);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xffffff, INSPECT_VISUALS.keyIntensity);
-    this.keyLight.position.set(1.6, 2.6, 2.4);
+    this.keyLight = new THREE.DirectionalLight(studioCfg.keyColor, studioCfg.keyIntensity);
+    // Soft neutral front-3/4 overhead gallery skylight (white stays white, no burned-out detail)
+    this.keyLight.position.set(1.15, 2.95, 2.85);
     this.keyLight.castShadow = false;
     const shadowSize = isCoarsePointerDevice() ? 1024 : 2048;
     this.keyLight.shadow.mapSize.set(shadowSize, shadowSize);
     this.keyLight.shadow.camera.near = 0.5;
     this.keyLight.shadow.camera.far = 14;
-    this.keyLight.shadow.camera.left = -2.4;
-    this.keyLight.shadow.camera.right = 2.4;
-    this.keyLight.shadow.camera.top = 2.8;
-    this.keyLight.shadow.camera.bottom = -0.6;
+    this.keyLight.shadow.camera.left = -2.1;
+    this.keyLight.shadow.camera.right = 2.1;
+    this.keyLight.shadow.camera.top = 2.6;
+    this.keyLight.shadow.camera.bottom = -0.4;
+    this.keyLight.shadow.radius = 6.5;
     this.keyLight.shadow.bias = -0.0005;
     this.keyLight.shadow.normalBias = 0.02;
     this.scene.add(this.keyLight);
@@ -530,6 +536,19 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.backFillLight.position.set(-1.8, 2.0, -2.6);
     this.backFillLight.castShadow = false;
     this.scene.add(this.backFillLight);
+
+    // Pure white Thassos marble gallery room (active exclusively in Studio mode)
+    this.studioRoom = new StudioRoom(
+      this.renderer,
+      this.isSoftwareGl,
+      isCoarsePointerDevice(),
+      () => {
+        if (this.inspectSettings.canvasMode === 'studio') {
+          this.renderLiveFrame();
+        }
+      },
+    );
+    this.scene.add(this.studioRoom.group);
 
     // Precision 10cm/1m floor ruler grid, compact RGB origin gizmo, vertical height ruler & studio shadow catcher
     this.grid = createPrecisionRulerGrid(this.inspectSettings.gridSizeM);
@@ -578,11 +597,11 @@ export class VrmBenchEngine implements EngineLifecycle {
       },
       {
         exposure: 1.0,
-        keyIntensity: visuals.keyIntensity,
+        keyIntensity: studioCfg.keyIntensity,
         keyAzimuth: keyAngles.azimuth,
         keyElevation: keyAngles.elevation,
-        fillIntensity: visuals.hemiIntensity,
-        envIntensity: visuals.envIntensity,
+        fillIntensity: studioCfg.hemiIntensity,
+        envIntensity: studioCfg.envIntensity,
       },
       this.lookAtTargetObj,
     );
@@ -830,6 +849,14 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.inspectSettings = {
       ...this.inspectSettings,
       ...patch,
+      studioColor:
+        patch.studioColor !== undefined
+          ? normalizeStudioColor(patch.studioColor)
+          : this.inspectSettings.studioColor,
+      studioGloss:
+        patch.studioGloss !== undefined
+          ? clampStudioGloss(patch.studioGloss)
+          : this.inspectSettings.studioGloss,
       gridSizeM:
         patch.gridSizeM !== undefined
           ? Math.max(2, Math.min(24, Math.round(patch.gridSizeM)))
@@ -844,16 +871,24 @@ export class VrmBenchEngine implements EngineLifecycle {
   private applyCanvasAppearance(): void {
     const isInspect = this.inspectSettings.canvasMode === 'inspect';
     if (isInspect) {
+      this.studioRoom.setVisible(false);
       (this.scene.background as THREE.Color).setHex(INSPECT_VISUALS.background);
       this.scene.fog = null;
+      this.scene.environment = this.envTexture;
       this.hemiLight.color.setHex(INSPECT_VISUALS.hemiSky);
       this.hemiLight.groundColor.setHex(INSPECT_VISUALS.hemiGround);
       this.hemiLight.intensity = INSPECT_VISUALS.hemiIntensity;
+      this.keyLight.color.setHex(0xffffff);
+      this.keyLight.position.set(1.6, 2.6, 2.4);
       this.keyLight.intensity = INSPECT_VISUALS.keyIntensity;
       this.keyLight.castShadow = false;
+      this.backFillLight.color.setHex(0xf4f7fc);
+      this.backFillLight.position.set(-1.8, 2.0, -2.6);
       this.backFillLight.intensity = INSPECT_VISUALS.backFillIntensity;
       this.scene.environmentIntensity = INSPECT_VISUALS.envIntensity;
       this.shadowPlane.visible = false;
+      this.controls.maxPolarAngle = Math.PI - 0.015;
+      this.controls.maxDistance = 16;
       this.grid.setAppearance({
         majorColor: INSPECT_VISUALS.gridMajor,
         minorColor: INSPECT_VISUALS.gridMinor,
@@ -865,28 +900,40 @@ export class VrmBenchEngine implements EngineLifecycle {
         gridSizeM: this.inspectSettings.gridSizeM,
       });
     } else {
-      const visuals = THEME_VISUALS[this.currentTheme];
-      (this.scene.background as THREE.Color).setHex(visuals.background);
-      this.scene.fog = new THREE.Fog(visuals.fog, 7.5, 18.0);
-      this.hemiLight.color.setHex(visuals.hemiSky);
-      this.hemiLight.groundColor.setHex(visuals.hemiGround);
-      this.backFillLight.intensity = 0;
-      this.keyLight.castShadow = !this.isSoftwareGl;
-      this.keyLight.intensity = visuals.keyIntensity;
-      this.shadowMat.opacity = visuals.shadowOpacity;
-      this.shadowPlane.visible = true;
-      this.lookController.setThemeLightingBaseline(visuals.hemiIntensity, visuals.envIntensity);
-      this.grid.setAppearance({
-        majorColor: visuals.gridMajor,
-        minorColor: visuals.gridMinor,
-        showAxisColors: false,
-        opacity: this.currentTheme === 'dark' ? 0.92 : 0.88,
-        gridSizeM: this.inspectSettings.gridSizeM,
-      });
+      // Smooth high-gloss acrylic Studio stage derived harmonically from studioColor & studioGloss
+      const studio = buildStudioPalette(
+        this.inspectSettings.studioColor,
+        this.inspectSettings.studioGloss,
+      );
+      this.studioRoom.applyPalette(studio);
+      this.studioRoom.setVisible(true);
+      (this.scene.background as THREE.Color).setHex(studio.background);
+      this.scene.fog = null;
+      this.scene.environment = this.studioRoom.envTexture;
+      this.hemiLight.color.setHex(studio.hemiSky);
+      this.hemiLight.groundColor.setHex(studio.hemiGround);
+      this.keyLight.color.setHex(studio.keyColor);
+      // Zero outward directional shadow puddle — razor sole contact crease + crisp reflection handles grounding
+      this.keyLight.castShadow = false;
+      this.backFillLight.color.setHex(studio.rimColor);
+      this.backFillLight.position.set(-1.55, 2.7, -2.85);
+      this.backFillLight.intensity = studio.rimIntensity;
+      this.shadowPlane.visible = false;
+      // Keep camera cleanly above the smooth glossy studio floor with natural orbit distance
+      this.controls.maxPolarAngle = Math.PI * 0.494;
+      this.controls.maxDistance = 12.0;
+      this.lookController.setThemeLightingBaseline(
+        studio.hemiIntensity,
+        studio.envIntensity,
+        studio.keyIntensity,
+      );
+      this.studioRoom.setKeyLightDirection(this.keyLight.position);
+      this.controls.update();
     }
 
     this.originGizmo.setExtent(this.inspectSettings.gridSizeM * 0.5);
-    this.grid.setVisible(this.inspectSettings.showGrid);
+    // Photo Studio mode has no grid — grid is exclusively for Inspect mode
+    this.grid.setVisible(isInspect && this.inspectSettings.showGrid);
     // Floor/vertical 3D axis lines are replaced by Blender-style top-right gizmo + Inspect-only floor X/Z grid center lines
     this.originGizmo.setVisible(false);
     this.heightRuler.setVisible(
@@ -1097,8 +1144,57 @@ export class VrmBenchEngine implements EngineLifecycle {
       isInspect && Boolean(this.inspectSettings.wireframe),
     );
     this.wardrobeController.syncHighlightTransform();
+    if (!isInspect) {
+      this.studioRoom.updateBeforeRender({
+        renderer: this.renderer,
+        scene: this.scene,
+        camera: this.activeCamera,
+        avatarRoot: this.avatarRoot,
+        hasAvatar: Boolean(this.currentVrm),
+        footAnchorXZ: this.getStudioFootAnchorXZ(),
+        keyLightPos: this.keyLight.position,
+        hideObjects: [
+          this.grid.group,
+          this.originGizmo.group,
+          this.heightRuler.group,
+          this.transformHelper,
+          this.shadowPlane,
+        ],
+      });
+    }
     this.renderer.render(this.scene, this.activeCamera);
     this.renderLiveOverlay(pose);
+  }
+
+  private readonly studioFootAnchorScratch = { x: 0, z: 0, span: 0.6 };
+
+  private getStudioFootAnchorXZ(): { x: number; z: number; span: number } | null {
+    const vrm = this.currentVrm;
+    if (!vrm) return null;
+    this.avatarRoot.updateMatrixWorld(true);
+    const humanoid = vrm.humanoid;
+    const lf = humanoid?.getRawBoneNode('leftFoot') ?? humanoid?.getNormalizedBoneNode('leftFoot');
+    const rf = humanoid?.getRawBoneNode('rightFoot') ?? humanoid?.getNormalizedBoneNode('rightFoot');
+    const hips = humanoid?.getRawBoneNode('hips') ?? humanoid?.getNormalizedBoneNode('hips');
+    if (lf && rf) {
+      lf.getWorldPosition(_center);
+      rf.getWorldPosition(_headPos);
+      this.studioFootAnchorScratch.x = (_center.x + _headPos.x) * 0.5;
+      this.studioFootAnchorScratch.z = (_center.z + _headPos.z) * 0.5;
+      this.studioFootAnchorScratch.span = Math.max(0.45, Math.hypot(_center.x - _headPos.x, _center.z - _headPos.z));
+      return this.studioFootAnchorScratch;
+    }
+    if (hips) {
+      hips.getWorldPosition(_center);
+      this.studioFootAnchorScratch.x = _center.x;
+      this.studioFootAnchorScratch.z = _center.z;
+      this.studioFootAnchorScratch.span = 0.65;
+      return this.studioFootAnchorScratch;
+    }
+    this.studioFootAnchorScratch.x = this.avatarRoot.position.x;
+    this.studioFootAnchorScratch.z = this.avatarRoot.position.z;
+    this.studioFootAnchorScratch.span = 0.65;
+    return this.studioFootAnchorScratch;
   }
 
   public setBackdropProbe(probe: BackdropProbeConfig | null): void {
@@ -1517,6 +1613,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     const prevOriginVis = this.originGizmo.group.visible;
     const prevRulerVis = this.heightRuler.group.visible;
     const prevShadowVis = this.shadowPlane.visible;
+    const prevStudioVis = this.studioRoom.group.visible;
     const prevTransformVis = this.transformHelper.visible;
     const prevBg = this.scene.background;
     const prevFog = this.scene.fog;
@@ -1530,6 +1627,7 @@ export class VrmBenchEngine implements EngineLifecycle {
       this.originGizmo.setVisible(false);
       this.heightRuler.setVisible(false);
       this.shadowPlane.visible = false;
+      this.studioRoom.setVisible(false);
       this.transformHelper.visible = false;
       if (wasLiveWireframe) {
         this.liveWireframe.detach(this.scene);
@@ -1610,6 +1708,7 @@ export class VrmBenchEngine implements EngineLifecycle {
       this.originGizmo.setVisible(prevOriginVis);
       this.heightRuler.setVisible(prevRulerVis);
       this.shadowPlane.visible = prevShadowVis;
+      this.studioRoom.setVisible(prevStudioVis);
       this.transformHelper.visible = prevTransformVis;
       this.renderer.setPixelRatio(prevDpr);
       this.renderer.setSize(prevWidth, prevHeight, false);
@@ -4504,16 +4603,43 @@ export class VrmBenchEngine implements EngineLifecycle {
       this.liveWireframe.detach(this.scene);
     }
 
+    // Update live studio contact shadow & satin reflection right before beauty screenshot
+    const prevStudioVisShot = this.studioRoom.group.visible;
+    if (!isInspect && pass === 'beauty') {
+      this.studioRoom.updateBeforeRender({
+        renderer: this.renderer,
+        scene: this.scene,
+        camera: this.activeCamera,
+        avatarRoot: this.avatarRoot,
+        hasAvatar: Boolean(this.currentVrm),
+        footAnchorXZ: this.getStudioFootAnchorXZ(),
+        keyLightPos: this.keyLight.position,
+        hideObjects: [
+          this.grid.group,
+          this.originGizmo.group,
+          this.heightRuler.group,
+          this.transformHelper,
+          this.shadowPlane,
+        ],
+      });
+    } else if (pass !== 'beauty') {
+      this.studioRoom.setVisible(false);
+    }
+
     // Synchronous multi-pass render right before reading the WebGL drawing buffer
-    renderSceneForPass({
-      renderer: this.renderer,
-      scene: this.scene,
-      camera: this.activeCamera,
-      avatarRoot: this.avatarRoot,
-      vrm: this.currentVrm,
-      pass,
-      hideTransformHelper: this.transformHelper,
-    });
+    try {
+      renderSceneForPass({
+        renderer: this.renderer,
+        scene: this.scene,
+        camera: this.activeCamera,
+        avatarRoot: this.avatarRoot,
+        vrm: this.currentVrm,
+        pass,
+        hideTransformHelper: this.transformHelper,
+      });
+    } finally {
+      this.studioRoom.setVisible(prevStudioVisShot);
+    }
 
     const sourceCanvas = this.renderer.domElement;
     const srcW = Math.max(sourceCanvas.width, 1);
@@ -5213,6 +5339,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.heightRuler.dispose();
     this.shadowPlane.geometry.dispose();
     this.shadowMat.dispose();
+    this.studioRoom.dispose();
     this.envTexture.dispose();
     this.renderer.dispose();
 

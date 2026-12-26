@@ -421,36 +421,38 @@ export class LookParameterController {
     this.rebuildLightingParams();
   }
 
-  public setThemeLightingBaseline(nextFill: number, nextEnv: number): void {
+  public setThemeLightingBaseline(nextFill: number, nextEnv: number, nextKey?: number): void {
     const fillParam = this.params.get('lighting.fillIntensity');
     const envParam = this.params.get('lighting.envIntensity');
+    const keyParam = this.params.get('lighting.keyIntensity');
 
     const fillWasChanged = fillParam?.descriptor.changed ?? false;
     const envWasChanged = envParam?.descriptor.changed ?? false;
+    const keyWasChanged = keyParam?.descriptor.changed ?? false;
 
     this.lightingBaseline = {
       ...this.lightingBaseline,
       fillIntensity: roundNum(nextFill, 2),
       envIntensity: roundNum(nextEnv, 2),
+      ...(nextKey !== undefined ? { keyIntensity: roundNum(nextKey, 2) } : {}),
     };
 
     if (!fillWasChanged) {
       this.lightingValues.fillIntensity = this.lightingBaseline.fillIntensity;
-      this.lightingTargets.hemiLight.intensity = this.lightingValues.fillIntensity;
-    } else {
-      this.lightingTargets.hemiLight.intensity = this.lightingValues.fillIntensity;
     }
+    this.lightingTargets.hemiLight.intensity = this.lightingValues.fillIntensity;
 
     if (!envWasChanged) {
       this.lightingValues.envIntensity = this.lightingBaseline.envIntensity;
-      this.lightingTargets.scene.environmentIntensity = this.lightingValues.envIntensity;
-    } else {
-      this.lightingTargets.scene.environmentIntensity = this.lightingValues.envIntensity;
     }
+    this.lightingTargets.scene.environmentIntensity = this.lightingValues.envIntensity;
 
-    // Preserve user lighting keyLight intensity & exposure on theme switch
+    if (nextKey !== undefined && !keyWasChanged) {
+      this.lightingValues.keyIntensity = this.lightingBaseline.keyIntensity;
+    }
     this.lightingTargets.keyLight.intensity = this.lightingValues.keyIntensity;
     this.lightingTargets.renderer.toneMappingExposure = this.lightingValues.exposure;
+    this.applyKeyLightDirection();
 
     if (fillParam) {
       fillParam.descriptor.defaultValue = this.lightingBaseline.fillIntensity;
@@ -467,6 +469,15 @@ export class LookParameterController {
       envParam.descriptor.changed = numbersDiffer(
         this.lightingValues.envIntensity,
         this.lightingBaseline.envIntensity,
+        0.05,
+      );
+    }
+    if (keyParam && nextKey !== undefined) {
+      keyParam.descriptor.defaultValue = this.lightingBaseline.keyIntensity;
+      keyParam.descriptor.value = this.lightingValues.keyIntensity;
+      keyParam.descriptor.changed = numbersDiffer(
+        this.lightingValues.keyIntensity,
+        this.lightingBaseline.keyIntensity,
         0.05,
       );
     }

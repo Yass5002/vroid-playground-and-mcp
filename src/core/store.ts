@@ -79,6 +79,14 @@ function getInitialInspectSettings(): InspectSettings {
       const parsed = JSON.parse(raw) as Partial<InspectSettings>;
       return {
         canvasMode: parsed.canvasMode === 'inspect' ? 'inspect' : 'studio',
+        studioColor:
+          typeof parsed.studioColor === 'string' && /^#?[0-9a-fA-F]{6}$/.test(parsed.studioColor.trim())
+            ? `#${parsed.studioColor.trim().replace(/^#/, '').toLowerCase()}`
+            : DEFAULT_INSPECT_SETTINGS.studioColor,
+        studioGloss:
+          typeof parsed.studioGloss === 'number' && Number.isFinite(parsed.studioGloss)
+            ? Math.max(0, Math.min(1, Math.round(parsed.studioGloss * 100) / 100))
+            : DEFAULT_INSPECT_SETTINGS.studioGloss,
         showGrid: typeof parsed.showGrid === 'boolean' ? parsed.showGrid : DEFAULT_INSPECT_SETTINGS.showGrid,
         gridSizeM:
           typeof parsed.gridSizeM === 'number' && Number.isFinite(parsed.gridSizeM)

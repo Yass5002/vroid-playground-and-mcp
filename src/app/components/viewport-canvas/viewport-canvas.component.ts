@@ -312,6 +312,30 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
       color: var(--v4-text-link);
     }
 
+    @media (max-width: 767px) {
+      .vp-left-flush-mobile {
+        left: 12px !important;
+      }
+    }
+
+    @media (max-height: 540px) {
+      .vp-m3-toolbar {
+        padding: 4px;
+        gap: 2px;
+      }
+      .vp-m3-tool {
+        width: 34px;
+        height: 34px;
+      }
+      .vp-m3-tool__tag {
+        font-size: 8px;
+      }
+      .vp-m3-toolbar__divider {
+        width: 18px;
+        margin: 1px 0;
+      }
+    }
+
     .vp-m3-tool__tag {
       font-family: var(--font-family-mono);
       font-size: 9px;
@@ -325,8 +349,7 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
       position: absolute;
       left: 0;
       right: 0;
-      top: 46%;
-      transform: translateY(-50%);
+      bottom: calc(76px + env(safe-area-inset-bottom, 0px));
       z-index: 15;
       display: flex;
       justify-content: center;
@@ -335,9 +358,7 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
 
     @media (min-width: 768px) {
       .vp-center-card-anchor {
-        top: auto;
-        transform: none;
-        bottom: 72px;
+        bottom: 32px;
         padding: 0 16px;
       }
     }
@@ -424,7 +445,11 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
 
         <!-- Optional compact FPS readout -->
         @if (state.showFps() && !state.webglUnavailable()) {
-          <div class="vp-fps ais-frosted-hud" aria-live="off">
+          <div
+            class="vp-fps ais-frosted-hud"
+            [class.vp-left-flush-mobile]="state.sheetOpen()"
+            aria-live="off"
+          >
             <span>{{ state.perf().fps }} fps</span>
             <span class="vp-fps__sep">/</span>
             <span>{{ state.perf().frameMs.toFixed(1) }} ms</span>
@@ -556,6 +581,7 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
               type="button"
               class="vp-health-btn"
               [class.vp-health-btn--below-fps]="state.showFps()"
+              [class.vp-left-flush-mobile]="state.sheetOpen()"
               title="Inspect detected VRM model issues and stage a real .vrm fix"
               (click)="workbench.openModelRepair()"
             >
@@ -613,6 +639,7 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
             aria-orientation="vertical"
             aria-label="Viewport tools"
             class="vp-m3-toolbar ais-frosted-hud ais-enter-popover"
+            [class.vp-hide-mobile]="state.sheetOpen()"
           >
             <button
               type="button"
