@@ -2,11 +2,12 @@
  * Case 6: No Jitter, Snapping, or Popping.
  *
  * Implements:
- *  - Exact Hampel Identifier (Davies & Gather 1993; Pearson 2002) using local median
- *    and `1.4826 * MAD` threshold uniformly for both 1-frame AND 2-frame spike detection.
- *  - Exact Inria `OneEuroFilter.js` (Casiez, Roussel & Vogel 2012, CHI 2012 — BSD-3-Clause,
- *    Copyright 2019 Inria, Gery Casiez) run forward-backward (Gustafsson 1996, IEEE TSP)
- *    for zero phase lag.
+ *  - Exact Hampel Identifier (Davies & Gather 1993; Pearson 2002) using dt-normalized
+ *    local window median & `1.4826 * MAD` threshold uniformly for 1-frame & 2-frame spikes.
+ *  - Exact Inria `OneEuroFilter` (Casiez, Roussel & Vogel 2012, CHI 2012 — BSD-3-Clause)
+ *    using consecutive raw-input derivatives (`angle(qRaw[i-1], qRaw[i]) / dt`),
+ *    executed forward-backward with reflected boundary padding (Gustafsson 1996, IEEE TSP)
+ *    for exact zero phase lag and artifact-free endpoints.
  */
 import * as THREE from 'three';
 import { enforceQuaternionContinuity } from '../postProcess';
@@ -22,8 +23,8 @@ const RAD2DEG = 180 / Math.PI;
 const FINGER_SET = new Set<string>(FINGER_BONE_NAMES);
 
 const ALGORITHM =
-  'Davies & Gather (1993) / Pearson (2002) Hampel Identifier (1.4826·MAD); Casiez et al. (2012) Inria OneEuroFilter.js; Gustafsson (1996) Zero-Phase';
-const LICENSE = 'BSD-3-Clause (Inria OneEuroFilter.js) + published academic papers (unencumbered)';
+  'Davies & Gather (1993) / Pearson (2002) Hampel Identifier (1.4826·MAD); Casiez et al. (2012) Inria OneEuroFilter; Gustafsson (1996) Zero-Phase Reflected Padding';
+const LICENSE = 'BSD-3-Clause (Inria OneEuroFilter) + published academic papers (unencumbered)';
 const CAVEAT =
   'Low-framerate clips (< 12 fps) with large genuine frame-to-frame jumps can resemble glitches; sustained (> 3 frame) dropouts are logged as unresolved.';
 
@@ -49,7 +50,7 @@ function quatAngleDeg(quats: Float32Array, a: number, b: number): number {
 }
 
 /**
- * Exact Inria `OneEuroFilter.js` alpha calculation (BSD-3-Clause):
+ * Exact Inria `OneEuroFilter` alpha calculation (Casiez et al. 2012, BSD-3-Clause):
  * `tau = 1 / (2 * PI * cutoff)`, `alpha = 1 / (1 + tau / te)`.
  */
 function oneEuroAlphaExact(cutoffHz: number, te: number): number {
@@ -58,7 +59,20 @@ function oneEuroAlphaExact(cutoffHz: number, te: number): number {
 }
 
 /**
- * Gustafsson (1996) forward-backward zero-phase quaternion `OneEuroFilter`.
+ * Builds Gustafsson (1996) reflected-index padded timeline & quaternion buffer so
+ * forward-backward zero-phase filtering neither pins nor distorts frames 0 and n-1.
+ */
+function buildPaddedIndices(n: number, pad: number): number[] {
+  const out: number[] = [];
+  for (let i = pad; i >= 1; i--) out.push(Math.min(n - 1, i));
+  for (let i = 0; i < n; i++) out.push(i);
+  for (let i = 1; i <= pad; i++) out.push(Math.max(0, n - 1 - i));
+  return out;
+}
+
+/**
+ * Gustafsson (1996) forward-backward zero-phase quaternion `OneEuroFilter`
+ * using true consecutive raw-input angular speed derivative `angle(q_raw[f-1], q_raw[f]) / dt`.
  */
 function zeroPhaseOneEuroQuat(
   times: Float32Array,
@@ -71,37 +85,64 @@ function zeroPhaseOneEuroQuat(
   if (n < 3) return;
   enforceQuaternionContinuity(quats, n);
 
-  const forward = new Float32Array(n * 4);
+  const pad = Math.min(8, n - 1);
+  const idxMap = buildPaddedIndices(n, pad);
+  const m = idxMap.length;
+  const dtArr = new Float32Array(m);
+  const padded = new Float32Array(m * 4);
+  for (let i = 0; i < m; i++) {
+    const srcIdx = idxMap[i];
+    const s4 = srcIdx * 4;
+    const d4 = i * 4;
+    padded[d4] = quats[s4];
+    padded[d4 + 1] = quats[s4 + 1];
+    padded[d4 + 2] = quats[s4 + 2];
+    padded[d4 + 3] = quats[s4 + 3];
+    if (i > 0) {
+      const prevIdx = idxMap[i - 1];
+      dtArr[i] = Math.max(1e-4, Math.abs(times[srcIdx] - times[prevIdx]));
+    } else {
+      dtArr[i] = n >= 2 ? Math.max(1e-4, times[1] - times[0]) : 1 / 30;
+    }
+  }
+  enforceQuaternionContinuity(padded, m);
+
+  const forward = new Float32Array(m * 4);
+  const backward = new Float32Array(m * 4);
+  const qPrevRaw = new THREE.Quaternion();
   const qCur = new THREE.Quaternion();
   const qFilt = new THREE.Quaternion();
 
   const runPass = (src: Float32Array, dst: Float32Array, reverse: boolean) => {
-    const start = reverse ? n - 1 : 0;
+    const start = reverse ? m - 1 : 0;
     const step = reverse ? -1 : 1;
     const s4 = start * 4;
     qFilt.set(src[s4], src[s4 + 1], src[s4 + 2], src[s4 + 3]).normalize();
+    qPrevRaw.copy(qFilt);
     dst[s4] = qFilt.x;
     dst[s4 + 1] = qFilt.y;
     dst[s4 + 2] = qFilt.z;
     dst[s4 + 3] = qFilt.w;
 
     let edValue = 0;
-    for (let i = 1; i < n; i++) {
+    for (let i = 1; i < m; i++) {
       const f = start + i * step;
-      const fPrev = f - step;
-      const te = Math.max(1e-4, Math.abs(times[f] - times[fPrev]));
+      const te = reverse ? dtArr[f + 1] : dtArr[f];
       const o = f * 4;
       qCur.set(src[o], src[o + 1], src[o + 2], src[o + 3]).normalize();
-      if (qFilt.dot(qCur) < 0) qCur.set(-qCur.x, -qCur.y, -qCur.z, -qCur.w);
+      if (qPrevRaw.dot(qCur) < 0) qCur.set(-qCur.x, -qCur.y, -qCur.z, -qCur.w);
 
-      // Exact OneEuroFilter derivative estimate (angular speed in rad/s)
-      const dot = Math.min(1, Math.abs(qFilt.dot(qCur)));
-      const dValue = (2.0 * Math.acos(dot)) / te;
+      // True OneEuroFilter raw-input derivative estimate (rad/s)
+      const rawDot = Math.min(1, Math.abs(qPrevRaw.dot(qCur)));
+      const dValue = (2.0 * Math.acos(rawDot)) / te;
+      qPrevRaw.copy(qCur);
+
       const alphaD = oneEuroAlphaExact(dCutoff, te);
       edValue = alphaD * dValue + (1.0 - alphaD) * edValue;
 
       const cutoff = minCutoff + beta * Math.abs(edValue);
       const alpha = oneEuroAlphaExact(cutoff, te);
+      if (qFilt.dot(qCur) < 0) qCur.set(-qCur.x, -qCur.y, -qCur.z, -qCur.w);
       qFilt.slerp(qCur, alpha).normalize();
       dst[o] = qFilt.x;
       dst[o + 1] = qFilt.y;
@@ -110,13 +151,22 @@ function zeroPhaseOneEuroQuat(
     }
   };
 
-  runPass(quats, forward, false);
-  runPass(forward, quats, true);
+  runPass(padded, forward, false);
+  runPass(forward, backward, true);
+
+  for (let i = 0; i < n; i++) {
+    const s4 = (i + pad) * 4;
+    const d4 = i * 4;
+    quats[d4] = backward[s4];
+    quats[d4 + 1] = backward[s4 + 1];
+    quats[d4 + 2] = backward[s4 + 2];
+    quats[d4 + 3] = backward[s4 + 3];
+  }
   enforceQuaternionContinuity(quats, n);
 }
 
 /**
- * Exact Inria `OneEuroFilter` zero-phase pass for 3D hips translation.
+ * Exact Inria `OneEuroFilter` zero-phase pass with Gustafsson reflected padding for 3D hips translation.
  */
 function zeroPhaseOneEuroVec3(
   times: Float32Array,
@@ -127,15 +177,40 @@ function zeroPhaseOneEuroVec3(
 ): void {
   const n = times.length;
   if (n < 3) return;
-  const forward = new Float32Array(n * 3);
+  const pad = Math.min(8, n - 1);
+  const idxMap = buildPaddedIndices(n, pad);
+  const m = idxMap.length;
+  const dtArr = new Float32Array(m);
+  const padded = new Float32Array(m * 3);
+
+  for (let i = 0; i < m; i++) {
+    const srcIdx = idxMap[i];
+    const s3 = srcIdx * 3;
+    const d3 = i * 3;
+    padded[d3] = pos[s3];
+    padded[d3 + 1] = pos[s3 + 1];
+    padded[d3 + 2] = pos[s3 + 2];
+    if (i > 0) {
+      const prevIdx = idxMap[i - 1];
+      dtArr[i] = Math.max(1e-4, Math.abs(times[srcIdx] - times[prevIdx]));
+    } else {
+      dtArr[i] = n >= 2 ? Math.max(1e-4, times[1] - times[0]) : 1 / 30;
+    }
+  }
+
+  const forward = new Float32Array(m * 3);
+  const backward = new Float32Array(m * 3);
 
   const runPass = (src: Float32Array, dst: Float32Array, reverse: boolean) => {
-    const start = reverse ? n - 1 : 0;
+    const start = reverse ? m - 1 : 0;
     const step = reverse ? -1 : 1;
     const s3 = start * 3;
     let fx = src[s3];
     let fy = src[s3 + 1];
     let fz = src[s3 + 2];
+    let px = fx;
+    let py = fy;
+    let pz = fz;
     dst[s3] = fx;
     dst[s3 + 1] = fy;
     dst[s3 + 2] = fz;
@@ -143,16 +218,20 @@ function zeroPhaseOneEuroVec3(
     let edy = 0;
     let edz = 0;
 
-    for (let i = 1; i < n; i++) {
+    for (let i = 1; i < m; i++) {
       const f = start + i * step;
-      const fPrev = f - step;
-      const te = Math.max(1e-4, Math.abs(times[f] - times[fPrev]));
+      const te = reverse ? dtArr[f + 1] : dtArr[f];
       const o = f * 3;
       const alphaD = oneEuroAlphaExact(dCutoff, te);
 
-      const dvx = (src[o] - fx) / te;
-      const dvy = (src[o + 1] - fy) / te;
-      const dvz = (src[o + 2] - fz) / te;
+      // True OneEuroFilter raw-input velocity derivative
+      const dvx = (src[o] - px) / te;
+      const dvy = (src[o + 1] - py) / te;
+      const dvz = (src[o + 2] - pz) / te;
+      px = src[o];
+      py = src[o + 1];
+      pz = src[o + 2];
+
       edx = alphaD * dvx + (1.0 - alphaD) * edx;
       edy = alphaD * dvy + (1.0 - alphaD) * edy;
       edz = alphaD * dvz + (1.0 - alphaD) * edz;
@@ -170,20 +249,28 @@ function zeroPhaseOneEuroVec3(
     }
   };
 
-  runPass(pos, forward, false);
-  runPass(forward, pos, true);
+  runPass(padded, forward, false);
+  runPass(forward, backward, true);
+
+  for (let i = 0; i < n; i++) {
+    const s3 = (i + pad) * 3;
+    const d3 = i * 3;
+    pos[d3] = backward[s3];
+    pos[d3 + 1] = backward[s3 + 1];
+    pos[d3 + 2] = backward[s3 + 2];
+  }
 }
 
 /**
  * Exact Hampel Identifier (Davies & Gather 1993; Pearson 2002) using
- * local window median `m_i` and scaled `sigma_i = 1.4826 * MAD_i` uniformly
- * for BOTH 1-frame and 2-frame outlier spikes.
+ * dt-normalized angular speeds (`deg/s`) with local window median `m_i`
+ * and `sigma_i = 1.4826 * MAD_i` uniformly for BOTH 1-frame and 2-frame spikes.
  */
 function hampelRemoveQuaternionSpikes(
   times: Float32Array,
   quats: Float32Array,
   kSigma = 3.5,
-  minFloorDeg = 14,
+  minFloorDegPerSec = 420,
 ): { spikesRemoved: number; maxSpikeDeg: number; firstSpikeFrame: number } {
   const n = times.length;
   if (n < 5 || quats.length !== n * 4) {
@@ -191,18 +278,24 @@ function hampelRemoveQuaternionSpikes(
   }
   enforceQuaternionContinuity(quats, n);
 
-  const steps = new Float32Array(n);
-  for (let f = 1; f < n; f++) steps[f] = quatAngleDeg(quats, f - 1, f);
+  const stepDeg = new Float32Array(n);
+  const speedDegSec = new Float32Array(n);
+  for (let f = 1; f < n; f++) {
+    const dt = Math.max(1e-4, times[f] - times[f - 1]);
+    const deg = quatAngleDeg(quats, f - 1, f);
+    stepDeg[f] = deg;
+    speedDegSec[f] = deg / dt;
+  }
 
   const localThresh = (center: number, excludeA: number, excludeB: number, winHalf = 3): number => {
     const local: number[] = [];
     for (let k = Math.max(1, center - winHalf); k <= Math.min(n - 1, center + winHalf); k++) {
       if (k === excludeA || k === excludeB) continue;
-      local.push(steps[k]);
+      local.push(speedDegSec[k]);
     }
     const med = local.length > 0 ? medianSmall(local) : 0;
     const sigma = local.length > 0 ? 1.4826 * medianSmall(local.map((v) => Math.abs(v - med))) : 0;
-    return Math.max(minFloorDeg, med + kSigma * Math.max(sigma, 2.0));
+    return Math.max(minFloorDegPerSec, med + kSigma * Math.max(sigma, 60.0));
   };
 
   const flagged = new Uint8Array(n);
@@ -213,39 +306,43 @@ function hampelRemoveQuaternionSpikes(
   // 1-frame outlier detection
   for (let f = 1; f < n - 1; f++) {
     const thresh = localThresh(f, f, f + 1);
-    const enterDeg = steps[f];
-    const exitDeg = steps[f + 1];
-    const bridgeDeg = quatAngleDeg(quats, f - 1, f + 1);
+    const enterSpd = speedDegSec[f];
+    const exitSpd = speedDegSec[f + 1];
+    const dtBridge = Math.max(1e-4, times[f + 1] - times[f - 1]);
+    const bridgeSpd = quatAngleDeg(quats, f - 1, f + 1) / dtBridge;
     if (
-      enterDeg > thresh &&
-      exitDeg > thresh &&
-      bridgeDeg < Math.max(thresh * 0.85, Math.min(enterDeg, exitDeg) * 0.72)
+      enterSpd > thresh &&
+      exitSpd > thresh &&
+      Math.max(stepDeg[f], stepDeg[f + 1]) > 10 &&
+      bridgeSpd < Math.max(thresh * 0.65, Math.min(enterSpd, exitSpd) * 0.6)
     ) {
       flagged[f] = 1;
       spikesRemoved++;
-      const peak = Math.max(enterDeg, exitDeg);
+      const peak = Math.max(stepDeg[f], stepDeg[f + 1]);
       if (peak > maxSpikeDeg) maxSpikeDeg = peak;
       if (firstSpikeFrame < 0) firstSpikeFrame = f;
     }
   }
 
-  // 2-frame paired outlier detection using exact same local MAD Hampel threshold
+  // 2-frame paired outlier detection
   for (let f = 1; f < n - 2; f++) {
     if (flagged[f] || flagged[f + 1]) continue;
     const thresh = localThresh(f, f, f + 2, 4);
-    const enterDeg = steps[f];
-    const exitDeg = steps[f + 2];
-    const bridgeDeg = quatAngleDeg(quats, f - 1, f + 2);
+    const enterSpd = speedDegSec[f];
+    const exitSpd = speedDegSec[f + 2];
+    const dtBridge = Math.max(1e-4, times[f + 2] - times[f - 1]);
+    const bridgeSpd = quatAngleDeg(quats, f - 1, f + 2) / dtBridge;
     if (
-      enterDeg > thresh &&
-      exitDeg > thresh &&
-      bridgeDeg < Math.max(thresh * 0.9, Math.min(enterDeg, exitDeg) * 0.72)
+      enterSpd > thresh &&
+      exitSpd > thresh &&
+      Math.max(stepDeg[f], stepDeg[f + 2]) > 10 &&
+      bridgeSpd < Math.max(thresh * 0.65, Math.min(enterSpd, exitSpd) * 0.6)
     ) {
       flagged[f] = 1;
       flagged[f + 1] = 1;
       spikesRemoved += 2;
       if (firstSpikeFrame < 0) firstSpikeFrame = f;
-      maxSpikeDeg = Math.max(maxSpikeDeg, enterDeg, exitDeg);
+      maxSpikeDeg = Math.max(maxSpikeDeg, stepDeg[f], stepDeg[f + 2]);
     }
   }
 
@@ -320,7 +417,7 @@ export function runCase6Denoise(
   if (n < 5) {
     return {
       id: 'case6',
-      order: 6,
+      order: 2,
       title: 'Jitter, Snapping & Popping Cleanup',
       status: 'clean',
       algorithmSource: ALGORITHM,
@@ -368,17 +465,17 @@ export function runCase6Denoise(
   }
 
   const preJitter = measureJitterScore(boneRotations, n);
-  const needsFilter = preJitter > 0.06 || totalSpikes >= 2;
+  const needsFilter = preJitter > 0.05 || totalSpikes >= 2;
   let filterApplied = false;
 
   if (needsFilter && fpsEstimate >= 12) {
-    const minCutoff = 3.0;
+    const minCutoff = 3.2;
     const beta = 0.85;
     for (const [bone, quats] of boneRotations.entries()) {
       if (FINGER_SET.has(bone)) continue;
       zeroPhaseOneEuroQuat(times, quats, minCutoff, beta, 1.0);
     }
-    zeroPhaseOneEuroVec3(times, hipsPositions, 2.5, 0.7, 1.0);
+    zeroPhaseOneEuroVec3(times, hipsPositions, 2.8, 0.75, 1.0);
     filterApplied = true;
   }
 
@@ -389,7 +486,7 @@ export function runCase6Denoise(
     foundParts.push(`${totalSpikes} outlier spike(s) (max ${round(maxSpikeDeg, 1)}°/f on ${worstBone})`);
     fixedParts.push(`Removed ${totalSpikes} spike(s) via MAD Hampel SLERP`);
   }
-  if (preJitter > 0.06) {
+  if (preJitter > 0.05) {
     foundParts.push(`high-frequency tremor score ${round(preJitter * 100, 1)}%`);
   }
   if (filterApplied) {
@@ -400,7 +497,7 @@ export function runCase6Denoise(
 
   return {
     id: 'case6',
-    order: 6,
+    order: 2,
     title: 'Jitter, Snapping & Popping Cleanup',
     status: unresolvedParts.length > 0 ? 'unresolved' : totalSpikes > 0 || filterApplied ? 'fixed' : 'clean',
     algorithmSource: ALGORITHM,

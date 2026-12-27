@@ -72,6 +72,12 @@ export interface TwoBoneIkInput {
   boneLocalPoleAxis: THREE.Vector3;
   /** Soft max reach ratio in (0.95..0.999] to prevent singular hyper-extension snaps. */
   maxReachRatio?: number;
+  /**
+   * When true, uses Kallmann (2008) / Tolani et al. (2000) swivel- and twist-preserving
+   * analytical 2-bone IK: preserves the animation's existing FK bend plane and axial twist
+   * (exact identity when target == endPos), blending toward poleHintWorldDir only near straight-limb singularity.
+   */
+  preserveFkPose?: boolean;
 }
 
 export interface TwoBoneIkOutput {
@@ -214,6 +220,40 @@ export function solveTwoBoneIkWorld(
   }
   _vPole.normalize();
 
+  if (input.preserveFkPose) {
+    // Extract existing FK bend plane normal and rotate with the chord so swivel angle is preserved
+    _vC.subVectors(input.endWorldPos, input.upperWorldPos);
+    const fkChordLen = _vC.length();
+    if (fkChordLen > 1e-5) {
+      _vC.multiplyScalar(1 / fkChordLen);
+      _vE.subVectors(input.midWorldPos, input.upperWorldPos);
+      _vE.addScaledVector(_vC, -_vE.dot(_vC));
+      const fkSinBend = _vE.length() / l1;
+      if (fkSinBend > 1e-4) {
+        _vE.normalize();
+        shortestArcQuat(_vC, _vD, _qA);
+        _vE.applyQuaternion(_qA);
+        _vE.addScaledVector(_vD, -_vE.dot(_vD));
+        if (_vE.lengthSq() > 1e-6) {
+          _vE.normalize();
+          const u = Math.min(1, Math.max(0, fkSinBend / 0.12));
+          const fkWeight = u * u * (3 - 2 * u);
+          if (fkWeight >= 0.999) {
+            _vPole.copy(_vE);
+          } else {
+            // Avoid canceling antiparallel pole vectors near straight-limb singularity
+            if (_vE.dot(_vPole) < -0.3) {
+              // Keep anatomical pole when leg/arm was slightly hyper-extended
+            } else {
+              _vPole.lerp(_vE, fkWeight);
+              if (_vPole.lengthSq() > 1e-6) _vPole.normalize();
+            }
+          }
+        }
+      }
+    }
+  }
+
   // Solved mid joint position B' and clamped end position T'
   out.solvedMidPos
     .copy(input.upperWorldPos)
@@ -230,30 +270,39 @@ export function solveTwoBoneIkWorld(
   shortestArcQuat(_vC, _vA, _qA);
   _qUpperNew.multiplyQuaternions(_qA, input.upperWorldQuat).normalize();
 
-  // Twist-align upper bone around u1New so anatomical pole axis faces the bend plane _vPole
-  _vC.copy(input.boneLocalPoleAxis).applyQuaternion(_qUpperNew);
-  _vC.addScaledVector(_vA, -_vC.dot(_vA));
-  _vE.copy(_vPole).addScaledVector(_vA, -_vPole.dot(_vA));
-  if (_vC.lengthSq() > 1e-6 && _vE.lengthSq() > 1e-6) {
-    _vC.normalize();
-    _vE.normalize();
-    const dotTwist = Math.max(-1, Math.min(1, _vC.dot(_vE)));
-    _vF.crossVectors(_vC, _vE);
-    const sinTwist = _vF.dot(_vA);
-    const twistAngle = Math.atan2(sinTwist, dotTwist);
-    if (Math.abs(twistAngle) > 1e-5) {
-      _qB.setFromAxisAngle(_vA, twistAngle);
-      _qUpperNew.premultiply(_qB).normalize();
+  if (input.preserveFkPose) {
+    // Minimal world-space shortest-arc update on lower bone: preserves exact forearm/shin axial twist
+    _vE.copy(input.endLocalRestOffset).normalize().applyQuaternion(input.lowerWorldQuat).normalize();
+    shortestArcQuat(_vE, _vB, _qB);
+    _qLowerNew.multiplyQuaternions(_qB, input.lowerWorldQuat).normalize();
+    _qC.copy(_qUpperNew).invert();
+    out.lowerLocalQuat.multiplyQuaternions(_qC, _qLowerNew).normalize();
+  } else {
+    // Twist-align upper bone around u1New so anatomical pole axis faces the bend plane _vPole
+    _vC.copy(input.boneLocalPoleAxis).applyQuaternion(_qUpperNew);
+    _vC.addScaledVector(_vA, -_vC.dot(_vA));
+    _vE.copy(_vPole).addScaledVector(_vA, -_vPole.dot(_vA));
+    if (_vC.lengthSq() > 1e-6 && _vE.lengthSq() > 1e-6) {
+      _vC.normalize();
+      _vE.normalize();
+      const dotTwist = Math.max(-1, Math.min(1, _vC.dot(_vE)));
+      _vF.crossVectors(_vC, _vE);
+      const sinTwist = _vF.dot(_vA);
+      const twistAngle = Math.atan2(sinTwist, dotTwist);
+      if (Math.abs(twistAngle) > 1e-5) {
+        _qB.setFromAxisAngle(_vA, twistAngle);
+        _qUpperNew.premultiply(_qB).normalize();
+      }
     }
-  }
 
-  // Pure anatomical hinge for lower bone (zero FK holonomy twist, zero lateral elbow/knee break):
-  // Transform u2New into _qUpperNew local space and rotate restDir2 -> localU2New from identity.
-  _qC.copy(_qUpperNew).invert();
-  _vC.copy(_vB).applyQuaternion(_qC).normalize(); // localU2New
-  _vE.copy(input.endLocalRestOffset).normalize(); // restDir2
-  shortestArcQuat(_vE, _vC, out.lowerLocalQuat);
-  _qLowerNew.multiplyQuaternions(_qUpperNew, out.lowerLocalQuat).normalize();
+    // Pure anatomical hinge for lower bone (zero FK holonomy twist, zero lateral elbow/knee break):
+    // Transform u2New into _qUpperNew local space and rotate restDir2 -> localU2New from identity.
+    _qC.copy(_qUpperNew).invert();
+    _vC.copy(_vB).applyQuaternion(_qC).normalize(); // localU2New
+    _vE.copy(input.endLocalRestOffset).normalize(); // restDir2
+    shortestArcQuat(_vE, _vC, out.lowerLocalQuat);
+    _qLowerNew.multiplyQuaternions(_qUpperNew, out.lowerLocalQuat).normalize();
+  }
 
   // Convert solved upper world rotation back into parent-local bone space
   _qParentInv.copy(input.parentWorldQuat).invert();

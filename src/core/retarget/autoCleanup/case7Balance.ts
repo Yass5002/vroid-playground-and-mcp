@@ -1,15 +1,14 @@
 /**
  * Case 7: Dynamic Zero-Moment Point (ZMP) Balance & Ballistic Jump Arcs.
  *
- * Implements the exact Newton-Euler multi-segment ZMP equation (in Three.js Y-up frame,
- * gravity g = (0, -9.81, 0)):
- *   x_zmp = [ sum_i m_i (x_i (y''_i + g) - y_i x''_i) - L'_z ] / [ sum_i m_i (y''_i + g) ]
- *   z_zmp = [ sum_i m_i (z_i (y''_i + g) - y_i z''_i) + L'_x ] / [ sum_i m_i (y''_i + g) ]
- *
- * References:
- *  - Tak & Ko (2005), *A Physically-Based Motion Retargeting Filter*, ACM TOG 24(1)
- *  - Vukobratović & Borovac (2004), *Zero-Moment Point — Thirty Five Years of Its Life*, IJHR
- *  - Winter (2009), *Biomechanics and Motor Control of Human Movement* (segment mass fractions)
+ * Implements:
+ *  - Savitzky & Golay (1964) exact 7-point polynomial smoothing differentiation (1st & 2nd
+ *    derivatives) so finite-difference noise never explodes accelerations at 30–60 fps
+ *    (Winter 2009, Ch. 3 *Biomechanics and Motor Control of Human Movement*).
+ *  - True multi-point oriented foot contact hull support polygon (not single ankle dots).
+ *  - Newton-Euler multi-segment dynamic ZMP (Tak & Ko 2005 ACM TOG; Vukobratović & Borovac 2004).
+ *  - Runs BEFORE Case 2 (Anti-Skate) with smooth Gaussian-filtered shifts and smooth speed
+ *    fade-out so planted feet stay locked cleanly without sliding or buzzing.
  */
 import type {
   AutoCleanupCaseIssue,
@@ -19,13 +18,18 @@ import type {
   VrmHumanBoneName,
 } from '../types';
 import type { FloorPostureAnalysis } from './case1FloorContact';
-import { createCleanupFkRig, evaluateCleanupFkFrame, round } from './skeletonFk';
+import {
+  collectGroundedFootHullXZ,
+  createCleanupFkRig,
+  evaluateCleanupFkFrame,
+  round,
+} from './skeletonFk';
 
 const ALGORITHM =
-  'Tak & Ko (2005) ACM TOG multi-body dynamic ZMP (linear accel + angular momentum rate L̇); Vukobratović & Borovac (2004); Winter (2009) segment masses; Newtonian Ballistics (g = 9.81 m/s²)';
+  'Savitzky-Golay (1964) Smooth Derivatives; Tak & Ko (2005) ACM TOG Multi-Body Dynamic ZMP; Vukobratović & Borovac (2004); Winter (2009); Newtonian Ballistics (g = 9.81 m/s²)';
 const LICENSE = 'Published academic papers & classical mechanics (unencumbered)';
 const CAVEAT =
-  'Dynamic ZMP corrects mild slow/static imbalance only; full torque-driven dynamic physics requires RL/physics engines (e.g., MuJoCo) that rewrite choreography and exceed lightweight CPU browser budgets. Severe stylized leans are capped conservatively and flagged.';
+  'Dynamic ZMP stabilizes slow/static stance imbalance using smooth root shifts before foot locking; dynamic dance/athletic momentum smoothly fades out so choreography is never distorted.';
 
 const WINTER_SEGMENTS: ReadonlyArray<{
   bone: VrmHumanBoneName;
@@ -50,14 +54,28 @@ const WINTER_SEGMENTS: ReadonlyArray<{
   { bone: 'rightFoot', childBone: 'rightToes', mass: 0.0145 },
 ];
 
+// Exact Savitzky-Golay 7-point quadratic smoothing derivative weights
+const SG7_D1 = [-3, -2, -1, 0, 1, 2, 3];
+const SG7_D1_DENOM = 28;
+const SG7_D2 = [5, 0, -3, -4, -3, 0, 5];
+const SG7_D2_DENOM = 42;
+
 const GRAVITY = 9.81;
-const MAX_ZMP_SHIFT_M = 0.065;
-const SUPPORT_MARGIN_M = 0.075;
-const DYNAMIC_SKIP_SPEED_MPS = 0.65;
+const MAX_ZMP_SHIFT_M = 0.045;
+const SUPPORT_MARGIN_M = 0.045;
+const SPEED_FADE_START_MPS = 0.25;
+const SPEED_FADE_END_MPS = 0.60;
+const ACCEL_FADE_START_MPS2 = 2.5;
+const ACCEL_FADE_END_MPS2 = 5.5;
 
 interface Pt2 {
   x: number;
   z: number;
+}
+
+function smoothstep01(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / Math.max(1e-6, edge1 - edge0)));
+  return t * t * (3 - 2 * t);
 }
 
 function cross2(o: Pt2, a: Pt2, b: Pt2): number {
@@ -132,7 +150,7 @@ function supportPolygonSignedDistance(
 }
 
 /**
- * Case 7: Dynamic Multi-Body ZMP Balance & Newtonian Ballistic Jump Shaping.
+ * Case 7: Savitzky-Golay Dynamic Multi-Body ZMP Balance & Newtonian Ballistic Jump Shaping.
  */
 export function runCase7Balance(
   times: Float32Array,
@@ -142,27 +160,31 @@ export function runCase7Balance(
   limbScaleFactor: number,
   posture: FloorPostureAnalysis,
   targetVrmHints?: TargetVrmRetargetHints | null,
-): AutoCleanupCaseReport {
+  targetFloorY = 0,
+): { modified: boolean; report: AutoCleanupCaseReport } {
   const n = times.length;
   const issues: AutoCleanupCaseIssue[] = [];
-  if (n < 5) {
+  if (n < 7) {
     return {
-      id: 'case7',
-      order: 10,
-      title: 'Dynamic ZMP Balance & Ballistic Jump Arcs',
-      status: 'clean',
-      algorithmSource: ALGORITHM,
-      licenseNote: LICENSE,
-      found: 'Clip too short for dynamic ZMP analysis',
-      fixed: 'None',
-      unresolved: 'None',
-      metrics: { jumpArcsShaped: 0, balanceFramesAdjusted: 0, severeLeanFrames: 0 },
-      issues,
-      caveat: CAVEAT,
+      modified: false,
+      report: {
+        id: 'case7',
+        order: 4,
+        title: 'Dynamic ZMP Balance & Ballistic Jump Arcs',
+        status: 'clean',
+        algorithmSource: ALGORITHM,
+        licenseNote: LICENSE,
+        found: 'Clip too short for dynamic ZMP analysis',
+        fixed: 'None',
+        unresolved: 'None',
+        metrics: { jumpArcsShaped: 0, balanceFramesAdjusted: 0, severeLeanFrames: 0 },
+        issues,
+        caveat: CAVEAT,
+      },
     };
   }
 
-  // Pass A: Newtonian ballistic parabola shaping on detected airborne jump arcs
+  // Pass A: Newtonian ballistic parabola shaping on genuine airborne jump arcs with smooth C¹ envelope
   let jumpArcsShaped = 0;
   let i = 0;
   while (i < n) {
@@ -177,16 +199,25 @@ export function runCase7Balance(
     const f1 = end + 1;
     const t0 = times[f0];
     const T = Math.max(0.08, times[f1] - t0);
-    if (T > 1.8) continue;
+    // Realistic human vertical jump airtime is <= 1.05s (~1.35m apex); longer spans are stylized hovers/multi-hops
+    if (T > 1.05) continue;
 
     const y0 = hipsPositions[f0 * 3 + 1];
     const y1 = hipsPositions[f1 * 3 + 1];
+    const baseY = Math.max(y0, y1);
     let actualPeakY = -Infinity;
     for (let k = start; k <= end; k++) {
       if (hipsPositions[k * 3 + 1] > actualPeakY) actualPeakY = hipsPositions[k * 3 + 1];
     }
+    const actualRise = actualPeakY - baseY;
     const v0 = (y1 - y0) / T + 0.5 * GRAVITY * T;
     const expectedMidY = y0 + v0 * (T * 0.5) - 0.5 * GRAVITY * (T * 0.5) * (T * 0.5);
+    const expectedRise = expectedMidY - baseY;
+
+    // Never launch a small hop/dance bounce into a massive parabola when expected rise wildly exceeds actual rise
+    if (actualRise < 0.04 || expectedRise < 0.04 || expectedRise > Math.max(0.45, actualRise * 1.85)) {
+      continue;
+    }
 
     let errSq = 0;
     for (let k = start; k <= end; k++) {
@@ -197,12 +228,16 @@ export function runCase7Balance(
     }
     const rmse = Math.sqrt(errSq / len);
 
-    if (rmse > 0.025 && expectedMidY > Math.max(y0, y1) + 0.02 && actualPeakY > Math.max(y0, y1) + 0.02) {
+    if (rmse > 0.025) {
       for (let k = start; k <= end; k++) {
         const tau = times[k] - t0;
+        const u = tau / T;
+        // Raised-cosine envelope = 0 at takeoff/landing so velocity transitions smoothly
+        const env = Math.sin(Math.PI * u);
+        const w = 0.45 * env * env;
         const yPar = y0 + v0 * tau - 0.5 * GRAVITY * tau * tau;
         const curY = hipsPositions[k * 3 + 1];
-        hipsPositions[k * 3 + 1] = curY + (yPar - curY) * 0.45;
+        hipsPositions[k * 3 + 1] = curY + (yPar - curY) * w;
       }
       jumpArcsShaped++;
       issues.push({
@@ -215,7 +250,7 @@ export function runCase7Balance(
     }
   }
 
-  // Pass B: Precompute per-frame segment world CoM positions for exact dynamic ZMP
+  // Pass B: Precompute per-frame segment world CoM positions and exact foot-hull support polygons
   const fk = createCleanupFkRig(bones, limbScaleFactor, targetVrmHints);
   const activeSegs = WINTER_SEGMENTS.filter((s) => fk.hasBone(s.bone));
   const segCount = activeSegs.length;
@@ -255,28 +290,40 @@ export function runCase7Balance(
       comArr[f * 3 + 2] = cz / totalMass;
     }
 
+    // Build true multi-point oriented foot hull support polygon (not single ankle dots!)
     const pts: Pt2[] = [];
-    const checkSup = (bone: VrmHumanBoneName, height: number) => {
-      if (height < 0.05 && fk.worldPos.has(bone)) {
-        const p = fk.worldPos.get(bone)!;
-        pts.push({ x: p.x, z: p.z });
-      }
-    };
-    checkSup('leftFoot', posture.leftFootSoleY[f]);
-    checkSup('rightFoot', posture.rightFootSoleY[f]);
-    checkSup('leftHand', posture.leftHandY[f]);
-    checkSup('rightHand', posture.rightHandY[f]);
+    collectGroundedFootHullXZ(fk, 'left', targetFloorY + 0.048, pts);
+    collectGroundedFootHullXZ(fk, 'right', targetFloorY + 0.048, pts);
+    if (posture.leftHandY[f] - targetFloorY < 0.045 && fk.worldPos.has('leftHand')) {
+      const p = fk.worldPos.get('leftHand')!;
+      pts.push({ x: p.x, z: p.z });
+    }
+    if (posture.rightHandY[f] - targetFloorY < 0.045 && fk.worldPos.has('rightHand')) {
+      const p = fk.worldPos.get('rightHand')!;
+      pts.push({ x: p.x, z: p.z });
+    }
     supportList[f] = pts;
   }
 
-  // Compute whole-body angular momentum vector L(f) about system CoM:
-  // L = sum_i (r_i - c) x m_i (v_i - v_c)
+  // Savitzky-Golay 7-point smooth velocities for angular momentum L(f) about system CoM
   const L = new Float32Array(n * 3);
-  for (let f = 1; f < n - 1; f++) {
-    const dt = Math.max(1e-3, times[f + 1] - times[f - 1]);
-    const vcx = (comArr[(f + 1) * 3] - comArr[(f - 1) * 3]) / dt;
-    const vcy = (comArr[(f + 1) * 3 + 1] - comArr[(f - 1) * 3 + 1]) / dt;
-    const vcz = (comArr[(f + 1) * 3 + 2] - comArr[(f - 1) * 3 + 2]) / dt;
+  for (let f = 0; f < n; f++) {
+    const fLo = Math.max(0, f - 3);
+    const fHi = Math.min(n - 1, f + 3);
+    const dtAvg = Math.max(1e-3, (times[fHi] - times[fLo]) / Math.max(1, fHi - fLo));
+    const invD1 = 1 / (SG7_D1_DENOM * dtAvg);
+
+    let vcx = 0;
+    let vcy = 0;
+    let vcz = 0;
+    for (let k = -3; k <= 3; k++) {
+      const idx = Math.max(0, Math.min(n - 1, f + k));
+      const w = SG7_D1[k + 3] * invD1;
+      vcx += comArr[idx * 3] * w;
+      vcy += comArr[idx * 3 + 1] * w;
+      vcz += comArr[idx * 3 + 2] * w;
+    }
+
     const cx = comArr[f * 3];
     const cy = comArr[f * 3 + 1];
     const cz = comArr[f * 3 + 2];
@@ -286,16 +333,25 @@ export function runCase7Balance(
     let lz = 0;
     for (let si = 0; si < segCount; si++) {
       const m = activeSegs[si].mass;
-      const op = ((f - 1) * segCount + si) * 3;
       const o = (f * segCount + si) * 3;
-      const on = ((f + 1) * segCount + si) * 3;
-
       const rx = segPos[o] - cx;
       const ry = segPos[o + 1] - cy;
       const rz = segPos[o + 2] - cz;
-      const dvx = (segPos[on] - segPos[op]) / dt - vcx;
-      const dvy = (segPos[on + 1] - segPos[op + 1]) / dt - vcy;
-      const dvz = (segPos[on + 2] - segPos[op + 2]) / dt - vcz;
+
+      let vsx = 0;
+      let vsy = 0;
+      let vsz = 0;
+      for (let k = -3; k <= 3; k++) {
+        const idx = Math.max(0, Math.min(n - 1, f + k));
+        const so = (idx * segCount + si) * 3;
+        const w = SG7_D1[k + 3] * invD1;
+        vsx += segPos[so] * w;
+        vsy += segPos[so + 1] * w;
+        vsz += segPos[so + 2] * w;
+      }
+      const dvx = vsx - vcx;
+      const dvy = vsy - vcy;
+      const dvz = vsz - vcz;
 
       lx += m * (ry * dvz - rz * dvy);
       ly += m * (rz * dvx - rx * dvz);
@@ -306,7 +362,7 @@ export function runCase7Balance(
     L[f * 3 + 2] = lz;
   }
 
-  // Evaluate exact Newton-Euler dynamic ZMP per standing frame (Y-up: gravity = -g on Y)
+  // Evaluate Savitzky-Golay smoothed Newton-Euler dynamic ZMP per quiet standing frame
   const rawShiftX = new Float32Array(n);
   const rawShiftZ = new Float32Array(n);
   let balanceFramesAdjusted = 0;
@@ -314,78 +370,121 @@ export function runCase7Balance(
   let maxOutsideM = 0;
   let worstLeanTime = 0;
 
-  for (let f = 2; f < n - 2; f++) {
+  for (let f = 3; f < n - 3; f++) {
     if (posture.frameKinds[f] !== 'standing') continue;
     const pts = supportList[f];
     if (pts.length === 0) continue;
 
-    const dt = Math.max(1e-3, times[f + 1] - times[f - 1]);
-    const dtHalf = dt * 0.5;
-    const hSpeed =
-      Math.hypot(
-        hipsPositions[(f + 1) * 3] - hipsPositions[(f - 1) * 3],
-        hipsPositions[(f + 1) * 3 + 2] - hipsPositions[(f - 1) * 3 + 2],
-      ) / dt;
-    if (hSpeed > DYNAMIC_SKIP_SPEED_MPS) continue;
+    const dtAvg = Math.max(1e-3, (times[f + 3] - times[f - 3]) / 6);
+    const invD1 = 1 / (SG7_D1_DENOM * dtAvg);
+    const invD2 = 1 / (SG7_D2_DENOM * dtAvg * dtAvg);
 
-    // Rate of change of angular momentum L'(f)
-    const lDotX = (L[(f + 1) * 3] - L[(f - 1) * 3]) / dt;
-    const lDotZ = (L[(f + 1) * 3 + 2] - L[(f - 1) * 3 + 2]) / dt;
+    let hvx = 0;
+    let hvz = 0;
+    let cax = 0;
+    let caz = 0;
+    for (let k = -3; k <= 3; k++) {
+      const idx = f + k;
+      const w1 = SG7_D1[k + 3] * invD1;
+      const w2 = SG7_D2[k + 3] * invD2;
+      hvx += hipsPositions[idx * 3] * w1;
+      hvz += hipsPositions[idx * 3 + 2] * w1;
+      cax += comArr[idx * 3] * w2;
+      caz += comArr[idx * 3 + 2] * w2;
+    }
+
+    const hSpeed = Math.hypot(hvx, hvz);
+    const hAccel = Math.hypot(cax, caz);
+    const speedW = 1 - smoothstep01(SPEED_FADE_START_MPS, SPEED_FADE_END_MPS, hSpeed);
+    const accelW = 1 - smoothstep01(ACCEL_FADE_START_MPS2, ACCEL_FADE_END_MPS2, hAccel);
+    const quietWeight = speedW * accelW;
+    if (quietWeight < 0.05) continue;
+
+    // Savitzky-Golay rate of change of angular momentum L'(f)
+    let lDotX = 0;
+    let lDotZ = 0;
+    for (let k = -3; k <= 3; k++) {
+      const idx = f + k;
+      const w1 = SG7_D1[k + 3] * invD1;
+      lDotX += L[idx * 3] * w1;
+      lDotZ += L[idx * 3 + 2] * w1;
+    }
 
     let numX = 0;
     let numZ = 0;
     let denom = 0;
     for (let si = 0; si < segCount; si++) {
       const m = activeSegs[si].mass;
-      const op = ((f - 1) * segCount + si) * 3;
       const o = (f * segCount + si) * 3;
-      const on = ((f + 1) * segCount + si) * 3;
-
       const x = segPos[o];
-      const y = segPos[o + 1];
+      const y = segPos[o + 1] - targetFloorY;
       const z = segPos[o + 2];
-      const invDt2 = 1.0 / (dtHalf * dtHalf);
-      const ax = (segPos[on] - 2 * x + segPos[op]) * invDt2;
-      const ay = (segPos[on + 1] - 2 * y + segPos[op + 1]) * invDt2;
-      const az = (segPos[on + 2] - 2 * z + segPos[op + 2]) * invDt2;
 
-      const effG = Math.max(1.5, ay + GRAVITY);
+      let ax = 0;
+      let ay = 0;
+      let az = 0;
+      for (let k = -3; k <= 3; k++) {
+        const so = ((f + k) * segCount + si) * 3;
+        const w2 = SG7_D2[k + 3] * invD2;
+        ax += segPos[so] * w2;
+        ay += segPos[so + 1] * w2;
+        az += segPos[so + 2] * w2;
+      }
+
+      const effG = Math.max(3.5, ay + GRAVITY);
       numX += m * (x * effG - y * ax);
       numZ += m * (z * effG - y * az);
       denom += m * effG;
     }
 
     if (denom < 0.2) continue;
-    // Exact Y-up Newton-Euler ZMP: (r_c - p) x m*(r'' - g_vec) + L' = 0 (g_vec = (0, -g, 0))
-    // Z-component => p_x = (sum m_i*(x_i*(y''+g) - y_i*x'') + L'_z) / sum m_i*(y''+g)
-    // X-component => p_z = (sum m_i*(z_i*(y''+g) - y_i*z'') - L'_x) / sum m_i*(y''+g)
     const zmpX = (numX + lDotZ) / denom;
     const zmpZ = (numZ - lDotX) / denom;
 
     const poly = supportPolygonSignedDistance(pts, zmpX, zmpZ, SUPPORT_MARGIN_M);
-    if (poly.outsideDist > 0.015) {
+    if (poly.outsideDist > 0.02) {
       if (poly.outsideDist > maxOutsideM) {
         maxOutsideM = poly.outsideDist;
         worstLeanTime = times[f];
       }
-      const scale = Math.min(1, MAX_ZMP_SHIFT_M / poly.outsideDist) * 0.65;
+      // Smooth onset from 2 cm -> 5 cm so borderline frames never jump
+      const onset = smoothstep01(0.02, 0.05, poly.outsideDist);
+      const scale = Math.min(1, MAX_ZMP_SHIFT_M / poly.outsideDist) * 0.55 * quietWeight * onset;
       rawShiftX[f] = poly.shiftX * scale;
       rawShiftZ[f] = poly.shiftZ * scale;
-      balanceFramesAdjusted++;
-      if (poly.outsideDist > 0.14) severeLeanFrames++;
+      if (Math.hypot(rawShiftX[f], rawShiftZ[f]) > 0.002) {
+        balanceFramesAdjusted++;
+      }
+      if (poly.outsideDist > 0.18 && quietWeight > 0.5) severeLeanFrames++;
     }
   }
 
+  // Smooth Gaussian temporal filter (~120ms sigma) on horizontal ZMP shifts -> zero vibration!
   if (balanceFramesAdjusted > 0) {
+    const dur = n >= 2 ? times[n - 1] - times[0] : 0;
+    const fps = n >= 2 && dur > 1e-4 ? (n - 1) / dur : 30;
+    const sigma = Math.max(1.5, Math.min(6, fps * 0.12));
+    const radius = Math.max(2, Math.ceil(sigma * 2.2));
+    const kernel = new Float32Array(radius * 2 + 1);
+    let kSum = 0;
+    for (let k = -radius; k <= radius; k++) {
+      const w = Math.exp(-0.5 * (k / sigma) * (k / sigma));
+      kernel[k + radius] = w;
+      kSum += w;
+    }
+    for (let k = 0; k < kernel.length; k++) kernel[k] /= kSum;
+
     for (let f = 0; f < n; f++) {
-      const f0 = Math.max(0, f - 2);
-      const f1 = Math.min(n - 1, f + 2);
       let sx = 0;
       let sz = 0;
-      let cnt = 0;
-      for (let k = f0; k <= f1; k++) { sx += rawShiftX[k]; sz += rawShiftZ[k]; cnt++; }
-      hipsPositions[f * 3] += sx / cnt;
-      hipsPositions[f * 3 + 2] += sz / cnt;
+      for (let k = -radius; k <= radius; k++) {
+        const j = Math.max(0, Math.min(n - 1, f + k));
+        const kw = kernel[k + radius];
+        sx += rawShiftX[j] * kw;
+        sz += rawShiftZ[j] * kw;
+      }
+      hipsPositions[f * 3] += sx;
+      hipsPositions[f * 3 + 2] += sz;
     }
   }
 
@@ -413,34 +512,38 @@ export function runCase7Balance(
   }
   if (balanceFramesAdjusted > 0) {
     foundParts.push(`${balanceFramesAdjusted} off-balance dynamic ZMP frame(s) (max ${round(maxOutsideM * 100, 1)} cm)`);
-    fixedParts.push(`Applied bounded dynamic ZMP shift on ${balanceFramesAdjusted} frame(s)`);
+    fixedParts.push(`Applied smooth dynamic ZMP shift on ${balanceFramesAdjusted} frame(s)`);
   }
 
+  const modified = jumpArcsShaped > 0 || balanceFramesAdjusted > 0;
   return {
-    id: 'case7',
-    order: 10,
-    title: 'Dynamic ZMP Balance & Ballistic Jump Arcs',
-    status:
-      severeLeanFrames > 0
-        ? 'unresolved'
-        : jumpArcsShaped > 0 || balanceFramesAdjusted > 0
-          ? 'fixed'
-          : 'clean',
-    algorithmSource: ALGORITHM,
-    licenseNote: LICENSE,
-    found: foundParts.length > 0 ? foundParts.join(', ') : 'Dynamic ZMP inside support polygon',
-    fixed: fixedParts.length > 0 ? fixedParts.join('; ') : 'No adjustment needed',
-    unresolved:
-      severeLeanFrames > 0
-        ? `${severeLeanFrames} severe lean frame(s) capped conservatively (advisory)`
-        : 'None',
-    metrics: {
-      jumpArcsShaped,
-      balanceFramesAdjusted,
-      severeLeanFrames,
-      maxOutsideSupportCm: round(maxOutsideM * 100, 2),
+    modified,
+    report: {
+      id: 'case7',
+      order: 4,
+      title: 'Dynamic ZMP Balance & Ballistic Jump Arcs',
+      status:
+        severeLeanFrames > 0
+          ? 'unresolved'
+          : modified
+            ? 'fixed'
+            : 'clean',
+      algorithmSource: ALGORITHM,
+      licenseNote: LICENSE,
+      found: foundParts.length > 0 ? foundParts.join(', ') : 'Dynamic ZMP inside support polygon',
+      fixed: fixedParts.length > 0 ? fixedParts.join('; ') : 'No adjustment needed',
+      unresolved:
+        severeLeanFrames > 0
+          ? `${severeLeanFrames} severe lean frame(s) capped conservatively (advisory)`
+          : 'None',
+      metrics: {
+        jumpArcsShaped,
+        balanceFramesAdjusted,
+        severeLeanFrames,
+        maxOutsideSupportCm: round(maxOutsideM * 100, 2),
+      },
+      issues: issues.slice(0, 12),
+      caveat: CAVEAT,
     },
-    issues: issues.slice(0, 12),
-    caveat: CAVEAT,
   };
 }

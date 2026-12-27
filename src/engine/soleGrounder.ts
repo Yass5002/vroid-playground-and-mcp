@@ -91,6 +91,10 @@ export function createSkinnedSoleGrounder(
   };
   const leftCandidates: Candidate[] = [];
   const rightCandidates: Candidate[] = [];
+  const leftSpatialFallback: Candidate[] = [];
+  const rightSpatialFallback: Candidate[] = [];
+  const lFootAnchor = footPositions.find((f) => f.side === 'left')?.pos ?? null;
+  const rFootAnchor = footPositions.find((f) => f.side === 'right')?.pos ?? null;
   let restMinY = Infinity;
 
   vrm.scene.traverse((obj) => {
@@ -143,26 +147,44 @@ export function createSkinnedSoleGrounder(
         if (s === 'left') lw += w;
         else if (s === 'right') rw += w;
       }
-      if (lw < 0.25 && rw < 0.25) continue;
-
+      const isWeightedFoot = lw >= 0.25 || rw >= 0.25;
       _v.fromBufferAttribute(posAttr, vi);
       skinned.applyBoneTransform(vi, _v);
       _v.applyMatrix4(skinned.matrixWorld);
       if (_v.y > maxRestBandY) continue;
-      if (_v.y < restMinY) restMinY = _v.y;
 
-      const side: 'left' | 'right' = lw >= rw ? 'left' : 'right';
-      const cand: Candidate = {
-        mesh: skinned,
-        posAttr,
-        vertexIndex: vi,
-        side,
-        x: _v.x,
-        y: _v.y,
-        z: _v.z,
-      };
-      if (side === 'left') leftCandidates.push(cand);
-      else rightCandidates.push(cand);
+      if (isWeightedFoot) {
+        if (_v.y < restMinY) restMinY = _v.y;
+        const side: 'left' | 'right' = lw >= rw ? 'left' : 'right';
+        const cand: Candidate = {
+          mesh: skinned,
+          posAttr,
+          vertexIndex: vi,
+          side,
+          x: _v.x,
+          y: _v.y,
+          z: _v.z,
+        };
+        if (side === 'left') leftCandidates.push(cand);
+        else rightCandidates.push(cand);
+      } else if (lFootAnchor && rFootAnchor) {
+        const dl = Math.hypot(_v.x - lFootAnchor.x, _v.z - lFootAnchor.z);
+        const dr = Math.hypot(_v.x - rFootAnchor.x, _v.z - rFootAnchor.z);
+        if (Math.min(dl, dr) < 0.2) {
+          const side: 'left' | 'right' = dl <= dr ? 'left' : 'right';
+          const cand: Candidate = {
+            mesh: skinned,
+            posAttr,
+            vertexIndex: vi,
+            side,
+            x: _v.x,
+            y: _v.y,
+            z: _v.z,
+          };
+          if (side === 'left') leftSpatialFallback.push(cand);
+          else rightSpatialFallback.push(cand);
+        }
+      }
     }
   });
 
@@ -210,8 +232,15 @@ export function createSkinnedSoleGrounder(
     return out;
   };
 
-  const leftSamples = selectExtremeHull(leftCandidates);
-  const rightSamples = selectExtremeHull(rightCandidates);
+  const finalLeft = leftCandidates.length > 0 ? leftCandidates : leftSpatialFallback;
+  const finalRight = rightCandidates.length > 0 ? rightCandidates : rightSpatialFallback;
+  if (!Number.isFinite(restMinY)) {
+    for (const c of finalLeft) if (c.y < restMinY) restMinY = c.y;
+    for (const c of finalRight) if (c.y < restMinY) restMinY = c.y;
+  }
+
+  const leftSamples = selectExtremeHull(finalLeft);
+  const rightSamples = selectExtremeHull(finalRight);
 
   return {
     samples: [...leftSamples, ...rightSamples],

@@ -1890,6 +1890,7 @@ export class VrmBenchEngine implements EngineLifecycle {
         this.activeAction = action;
         this.animPlaying = desiredPlaying;
         this.resumeAnimOnModelLoad = desiredPlaying;
+        this.syncActiveSpringBoneGuard();
       } else {
         compatNotes.push(
           `Animation "${rec.info.name}" does not fit "${modelTitle}". Returned to rest pose.`,
@@ -2320,6 +2321,7 @@ export class VrmBenchEngine implements EngineLifecycle {
           this.animPlaying = options.autoPlay !== false;
           this.resumeAnimOnModelLoad = this.animPlaying;
           this.savedAnimTimeSec = 0;
+          this.syncActiveSpringBoneGuard();
 
           // Evaluate t=0 pose immediately so frame 0 is rendered deterministically
           this.mixer.update(0);
@@ -2545,6 +2547,28 @@ export class VrmBenchEngine implements EngineLifecycle {
     });
   }
 
+  private syncActiveSpringBoneGuard(): void {
+    if (!this.currentVrm) {
+      this.lastSpringGuardAdded = null;
+      return;
+    }
+    const rec = this.activeClipId ? this.clips.get(this.activeClipId) : null;
+    const cfg = rec?.source.retargetConfig
+      ? normalizeRetargetConfig(rec.source.retargetConfig)
+      : null;
+    const case4Active = Boolean(
+      cfg &&
+        cfg.autoCleanup.enabled &&
+        cfg.autoCleanup.cases.case4SpringBones &&
+        !cfg.bypassRaw,
+    );
+    this.lastSpringGuardAdded = syncSpringBoneGuard(
+      this.currentVrm,
+      this.geometryProfile,
+      case4Active,
+    );
+  }
+
   public autoPolishAnimation(clipId?: string): {
     summary: AnimationRetargetSummary;
     diagnostics: ClipDiagnosticsReport;
@@ -2552,8 +2576,17 @@ export class VrmBenchEngine implements EngineLifecycle {
   } {
     const record = this.resolveClipRecord(clipId);
     const rawReport = this.analyzeAnimation(record.id, true);
+    const prevCfg = normalizeRetargetConfig(record.source.retargetConfig ?? DEFAULT_RETARGET_CONFIG);
+    // Unify Auto-Polish with the full Automatic Animation Cleanup Pipeline so one click
+    // runs the verified scientific pipeline (plus optional natural hands/blink when missing)
     const patch: Partial<RetargetConfig> = {
-      ...rawReport.recommendedPatch,
+      ...(rawReport.recommendedPatch.hands ? { hands: rawReport.recommendedPatch.hands } : {}),
+      ...(rawReport.recommendedPatch.face ? { face: rawReport.recommendedPatch.face } : {}),
+      ...(rawReport.recommendedPatch.cleanup ? { cleanup: rawReport.recommendedPatch.cleanup } : {}),
+      autoCleanup: {
+        ...prevCfg.autoCleanup,
+        enabled: true,
+      },
       bypassRaw: false,
     };
     const { summary, state } = this.updateAnimationRetargetConfig(record.id, patch, false);
@@ -3489,6 +3522,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.resumeAnimOnModelLoad = true;
     this.simPaused = false;
     this.lastTickMs = performance.now();
+    this.syncActiveSpringBoneGuard();
     this.mixer.update(0);
     this.currentVrm.update(0);
     this.savedAnimTimeSec = this.getCurrentClipTime();
@@ -3547,6 +3581,7 @@ export class VrmBenchEngine implements EngineLifecycle {
       this.reevaluateActiveAnimations();
     }
 
+    this.syncActiveSpringBoneGuard();
     this.renderLiveFrame();
     this.emitAnimationState();
     return this.getAnimationState();

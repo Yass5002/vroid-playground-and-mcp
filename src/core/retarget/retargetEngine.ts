@@ -697,8 +697,14 @@ export function retargetSourceMotion(
   }
 
   // Stage 3: Two-Stage Quaternion Spike Clamp & Zero-Phase Velocity-Adaptive Denoise
+  // Skip duplicate legacy denoise when Auto Cleanup Case 6 is actively handling denoise
+  const autoCleanupOwnsDenoise = Boolean(
+    evalConfig.autoCleanup.enabled &&
+      !storedConfig.bypassRaw &&
+      evalConfig.autoCleanup.cases.case6Denoise,
+  );
   let spikesRemoved = 0;
-  const denoiseApplied = Boolean(evalConfig.denoise.enabled && frameCount >= 3);
+  const denoiseApplied = Boolean(evalConfig.denoise.enabled && !autoCleanupOwnsDenoise && frameCount >= 3);
   if (denoiseApplied) {
     for (const quats of boneRotationsMap.values()) {
       spikesRemoved += clampQuaternionSpikes(
@@ -804,15 +810,23 @@ export function retargetSourceMotion(
   }
 
   // Stage 4: Avatar-Aware Floor Grounding, Linear Drift Removal & Anti-Skate
-  const groundingResult = applyAvatarGrounding(
-    workingTimes,
-    bones,
-    boneRotationsMap,
-    hipsPositions,
-    baseHipsScale,
-    evalConfig.grounding,
-    targetVrmHints,
+  // Skip duplicate legacy grounding/anti-skate when Auto Cleanup Case 1 is actively handling floor contact
+  const autoCleanupOwnsGrounding = Boolean(
+    evalConfig.autoCleanup.enabled &&
+      !storedConfig.bypassRaw &&
+      evalConfig.autoCleanup.cases.case1FloorContact,
   );
+  const groundingResult = autoCleanupOwnsGrounding
+    ? { maxLiftY: 0, groundingOffsetY: 0, driftRemovedY: 0 }
+    : applyAvatarGrounding(
+        workingTimes,
+        bones,
+        boneRotationsMap,
+        hipsPositions,
+        baseHipsScale,
+        evalConfig.grounding,
+        targetVrmHints,
+      );
 
   // Sample preserved source expressions onto dense workingTimes
   let workingExpressions = new Map<string, Float32Array>();
@@ -863,7 +877,7 @@ export function retargetSourceMotion(
   }
 
   // Stage 5a: Non-destructive Automatic Animation Cleanup Pipeline on imported motion
-  // Order: Case 8 → Case 1 → Case 2 → Case 5 → Case 3 → Case 6 → Case 9 → Floor Recheck → Case 4 (audit) → Case 7
+  // Order: Case 8 → Case 6 → Case 1 → Case 7 → Case 2 → Case 3 → Case 9 → Case 5 → Floor Recheck → Case 4
   // Runs BEFORE explicit user overrides (footPins, handTargets, poseTweaks, poseKeyframes) so manual edits always win.
   const autoCleanupLimbScale =
     sourceHipsHeight > 0.05 ? restHipsHeight / sourceHipsHeight : 1.0;
@@ -884,6 +898,7 @@ export function retargetSourceMotion(
     config: evalConfig.autoCleanup,
     bypassRaw: storedConfig.bypassRaw,
     targetVrmHints,
+    targetFloorY: evalConfig.grounding.footOffsetMm / 1000,
   });
 
   // Sync bone rotations after auto-cleanup passes

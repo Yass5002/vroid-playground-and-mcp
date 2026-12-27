@@ -673,6 +673,8 @@ export interface AutoCleanupCaseReport {
 export interface AutoCleanupReport {
   enabled: boolean;
   bypassRaw: boolean;
+  /** True whenever at least one cleanup stage modified bone rotations, hips translation, or expressions. */
+  modified?: boolean;
   evaluatedAtMs: number;
   computeMs: number;
   frameCount: number;
@@ -752,10 +754,21 @@ export interface SpringBoneColliderAudit {
   staticClothingMeshNames: string[];
 }
 
+export interface AvatarFootHullPoint {
+  bone: 'leftFoot' | 'leftToes' | 'rightFoot' | 'rightToes';
+  /** Rest-pose vertex offset relative to the bone origin in canonical VRM 1.0 (+Z forward) space. */
+  localPos: [number, number, number];
+}
+
 export interface AvatarGeometryProfile {
   restHipsY: number;
   avatarHeightM: number;
   capsules: Partial<Record<VrmHumanBoneName, AvatarBoneCapsule>>;
+  /** Oriented local-space extreme sole vertices (heel, arch, ball, toe rim) for exact rotated floor contact. */
+  footHull?: {
+    left: AvatarFootHullPoint[];
+    right: AvatarFootHullPoint[];
+  };
   springAudit: SpringBoneColliderAudit;
 }
 
@@ -1376,6 +1389,7 @@ export function normalizeRetargetConfig(
 export function hasActivePolishEdits(config?: Partial<RetargetConfig> | null): boolean {
   if (!config) return false;
   const c = normalizeRetargetConfig(config);
+  if (c.autoCleanup.enabled) return true;
   if (Math.abs(c.rootYawDeg) > 1e-3) return true;
   if (c.centerOriginXZ) return true;
   if (c.inPlace) return true;

@@ -17,7 +17,7 @@ import type {
 import { SPRING_BODY_COLLIDER_BONES } from './avatarProfiler';
 
 const ALGORITHM =
-  '@pixiv/three-vrm VRMC_springBone-1.0 & VRMC_springBone_extended_collider-1.0; Jakobsen (2001) GDC Verlet; Müller et al. (2006) PBD';
+  '@pixiv/three-vrm VRMC_springBone-1.0 & VRMC_springBone_extended_collider-1.0; Jakobsen (2001) GDC Verlet; Topology-Safe Rest-Clearance Collider Binding';
 const LICENSE = '@pixiv/three-vrm MIT License; published algorithms (unencumbered)';
 const CAVEAT =
   'No suitable CPU-only browser solver exists for rigid/static skinned clothing lacking SpringBones (e.g., skirts or dresses rigged directly to leg bones). Static cloth clipping is reported as unresolved rather than distorted.';
@@ -33,6 +33,31 @@ export interface SpringBoneGuardHandle {
 
 const activeGuards = new WeakMap<VRM, SpringBoneGuardHandle>();
 
+function pointToSegmentDist(
+  p: THREE.Vector3,
+  a: THREE.Vector3,
+  b: THREE.Vector3,
+): number {
+  const abx = b.x - a.x;
+  const aby = b.y - a.y;
+  const abz = b.z - a.z;
+  const lenSq = abx * abx + aby * aby + abz * abz;
+  let t = 0;
+  if (lenSq > 1e-8) {
+    t = Math.max(0, Math.min(1, ((p.x - a.x) * abx + (p.y - a.y) * aby + (p.z - a.z) * abz) / lenSq));
+  }
+  return Math.hypot(p.x - (a.x + abx * t), p.y - (a.y + aby * t), p.z - (a.z + abz * t));
+}
+
+function isDescendantOf(child: THREE.Object3D, possibleAncestor: THREE.Object3D): boolean {
+  let cur: THREE.Object3D | null = child;
+  while (cur) {
+    if (cur === possibleAncestor) return true;
+    cur = cur.parent;
+  }
+  return false;
+}
+
 /**
  * Removes any previously attached non-destructive Case 4 SpringBone guard colliders
  * from the active VRM, restoring its exact original collider groups.
@@ -46,9 +71,19 @@ export function detachSpringBoneGuard(vrm: VRM | null | undefined): void {
   }
 }
 
+interface GuardColliderEntry {
+  collider: VRMSpringBoneCollider;
+  parentNode: THREE.Object3D;
+  kind: 'sphere' | 'capsule' | 'plane';
+  worldA: THREE.Vector3;
+  worldB: THREE.Vector3;
+  radius: number;
+}
+
 /**
  * Non-destructively augments missing body capsule/sphere colliders and a `y = 0` world
- * floor plane collider onto `vrm.springBoneManager` without altering the source VRM file.
+ * floor plane collider onto `vrm.springBoneManager` using topology- and rest-clearance-safe
+ * per-joint filtering so hair/bangs/ears/tails never explode or jitter against their own root bone.
  */
 export function syncSpringBoneGuard(
   vrm: VRM | null | undefined,
@@ -59,7 +94,6 @@ export function syncSpringBoneGuard(
     return { addedBodyColliders: [], addedFloorCollider: false };
   }
 
-  // Always detach prior guard first so toggling or switching avatars never duplicates colliders
   detachSpringBoneGuard(vrm);
   if (!enabled || !profile || !profile.springAudit.hasSpringBones) {
     return { addedBodyColliders: [], addedFloorCollider: false };
@@ -69,13 +103,15 @@ export function syncSpringBoneGuard(
   const humanoid = vrm.humanoid;
   const createdObjects: Array<{ parent: THREE.Object3D; child: THREE.Object3D }> = [];
   const addedBodyColliders: VrmHumanBoneName[] = [];
-  const guardColliders: VRMSpringBoneCollider[] = [];
+  const entries: GuardColliderEntry[] = [];
 
   vrm.scene.updateMatrixWorld(true);
 
   const missingSet = new Set<VrmHumanBoneName>(profile.springAudit.missingBodyBones);
   const invParentMat = new THREE.Matrix4();
   const vLocalTail = new THREE.Vector3();
+  const vWorldA = new THREE.Vector3();
+  const vWorldB = new THREE.Vector3();
 
   for (const boneName of SPRING_BODY_COLLIDER_BONES) {
     if (!missingSet.has(boneName)) continue;
@@ -85,23 +121,30 @@ export function syncSpringBoneGuard(
       humanoid?.getRawBoneNode(boneName) ?? humanoid?.getNormalizedBoneNode(boneName) ?? null;
     if (!node) continue;
 
+    node.getWorldPosition(vWorldA);
     let collider: VRMSpringBoneCollider;
+    let kind: 'sphere' | 'capsule' = 'sphere';
+    let radius = Math.max(0.025, Math.min(0.14, cap.radius * 0.88));
+    vWorldB.copy(vWorldA);
+
     if (cap.childBone) {
       const childNode =
         humanoid?.getRawBoneNode(cap.childBone) ??
         humanoid?.getNormalizedBoneNode(cap.childBone) ??
         null;
       if (childNode) {
-        childNode.getWorldPosition(vLocalTail);
+        childNode.getWorldPosition(vWorldB);
         invParentMat.copy(node.matrixWorld).invert();
-        vLocalTail.applyMatrix4(invParentMat);
+        vLocalTail.copy(vWorldB).applyMatrix4(invParentMat);
       } else {
         vLocalTail.set(0, 0, 0);
       }
       if (vLocalTail.lengthSq() > 1e-4) {
+        kind = 'capsule';
+        radius = Math.max(0.02, Math.min(0.14, cap.radius * 0.86));
         collider = new VRMSpringBoneCollider(
           new VRMSpringBoneColliderShapeCapsule({
-            radius: Math.max(0.02, Math.min(0.16, cap.radius * 0.9)),
+            radius,
             offset: new THREE.Vector3(0, 0, 0),
             tail: vLocalTail.clone(),
           }),
@@ -109,16 +152,20 @@ export function syncSpringBoneGuard(
       } else {
         collider = new VRMSpringBoneCollider(
           new VRMSpringBoneColliderShapeSphere({
-            radius: Math.max(0.025, Math.min(0.16, cap.radius * 0.92)),
+            radius,
             offset: new THREE.Vector3(0, 0, 0),
           }),
         );
       }
     } else {
+      const offsetY = cap.radius * 0.25;
+      vWorldA.y += offsetY;
+      vWorldB.copy(vWorldA);
+      radius = Math.max(0.03, Math.min(0.15, cap.radius * 0.88));
       collider = new VRMSpringBoneCollider(
         new VRMSpringBoneColliderShapeSphere({
-          radius: Math.max(0.03, Math.min(0.18, cap.radius * 0.92)),
-          offset: new THREE.Vector3(0, cap.radius * 0.25, 0),
+          radius,
+          offset: new THREE.Vector3(0, offsetY, 0),
         }),
       );
     }
@@ -127,17 +174,23 @@ export function syncSpringBoneGuard(
     collider.userData[GUARD_TAG] = true;
     node.add(collider);
     createdObjects.push({ parent: node, child: collider });
-    guardColliders.push(collider);
+    entries.push({
+      collider,
+      parentNode: node,
+      kind,
+      worldA: vWorldA.clone(),
+      worldB: vWorldB.clone(),
+      radius,
+    });
     addedBodyColliders.push(boneName);
   }
 
-  // Attach world-space floor plane collider (y = 0, normal +Y) to prevent hair/skirts piercing the floor
   let addedFloorCollider = false;
   if (!profile.springAudit.hasFloorCollider) {
     const floorParent = vrm.scene.parent ?? vrm.scene;
     const floorCollider = new VRMSpringBoneCollider(
       new VRMSpringBoneColliderShapePlane({
-        offset: new THREE.Vector3(0, 0.008, 0),
+        offset: new THREE.Vector3(0, 0.005, 0),
         normal: new THREE.Vector3(0, 1, 0),
       }),
     );
@@ -145,31 +198,75 @@ export function syncSpringBoneGuard(
     floorCollider.userData[GUARD_TAG] = true;
     floorParent.add(floorCollider);
     createdObjects.push({ parent: floorParent, child: floorCollider });
-    guardColliders.push(floorCollider);
+    entries.push({
+      collider: floorCollider,
+      parentNode: floorParent,
+      kind: 'plane',
+      worldA: new THREE.Vector3(0, 0.005, 0),
+      worldB: new THREE.Vector3(0, 0.005, 0),
+      radius: 0,
+    });
     addedFloorCollider = true;
   }
 
-  if (guardColliders.length === 0) {
+  if (entries.length === 0) {
     return { addedBodyColliders: [], addedFloorCollider: false };
   }
 
-  const guardGroup: VRMSpringBoneColliderGroup = {
-    name: GUARD_GROUP_NAME,
-    colliders: guardColliders,
-  };
+  // Topology- & rest-clearance-safe attachment: attach only colliders that do NOT intersect
+  // the spring joint's rest position and are NOT an immediate host bone causing rest-pose pop.
+  const attachedGroups: Array<{
+    joint: { colliderGroups: VRMSpringBoneColliderGroup[] };
+    group: VRMSpringBoneColliderGroup;
+  }> = [];
+  const jPos = new THREE.Vector3();
 
-  const attachedToJoints: Array<{ colliderGroups: VRMSpringBoneColliderGroup[] }> = [];
   for (const joint of manager.joints) {
-    joint.colliderGroups.push(guardGroup);
-    attachedToJoints.push(joint);
+    const targetNode = joint.child ?? joint.bone;
+    targetNode.getWorldPosition(jPos);
+    const hitRadius =
+      typeof (joint as unknown as { settings?: { hitRadius?: number } }).settings?.hitRadius === 'number'
+        ? (joint as unknown as { settings: { hitRadius: number } }).settings.hitRadius
+        : 0.015;
+
+    const safeColliders: VRMSpringBoneCollider[] = [];
+    for (const entry of entries) {
+      if (entry.kind === 'plane') {
+        if (jPos.y > 0.015 + hitRadius) {
+          safeColliders.push(entry.collider);
+        }
+        continue;
+      }
+      // Never attach a body collider to a spring chain rooted directly on a child of that collider bone
+      // if the joint starts inside or touching its shell (prevents hair/bangs/tail jitter/explosion)
+      const dist =
+        entry.kind === 'capsule'
+          ? pointToSegmentDist(jPos, entry.worldA, entry.worldB)
+          : jPos.distanceTo(entry.worldA);
+      const minSafeDist = entry.radius + hitRadius + 0.012;
+      if (dist >= minSafeDist) {
+        safeColliders.push(entry.collider);
+      } else if (!isDescendantOf(joint.bone, entry.parentNode) && dist >= entry.radius + hitRadius) {
+        safeColliders.push(entry.collider);
+      }
+    }
+
+    if (safeColliders.length > 0) {
+      const group: VRMSpringBoneColliderGroup = {
+        name: GUARD_GROUP_NAME,
+        colliders: safeColliders,
+      };
+      joint.colliderGroups.push(group);
+      attachedGroups.push({ joint, group });
+    }
   }
 
   const handle: SpringBoneGuardHandle = {
     addedBodyColliders,
     addedFloorCollider,
     detach: () => {
-      for (const joint of attachedToJoints) {
-        const idx = joint.colliderGroups.indexOf(guardGroup);
+      for (const { joint, group } of attachedGroups) {
+        const idx = joint.colliderGroups.indexOf(group);
         if (idx >= 0) joint.colliderGroups.splice(idx, 1);
       }
       for (const { parent, child } of createdObjects) {
@@ -195,7 +292,7 @@ export function buildCase4Report(
   if (!enabled) {
     return {
       id: 'case4',
-      order: 9,
+      order: 10,
       title: 'Hair, Tail & Clothing SpringBone Colliders',
       status: 'disabled',
       algorithmSource: ALGORITHM,
@@ -212,7 +309,7 @@ export function buildCase4Report(
   if (!audit) {
     return {
       id: 'case4',
-      order: 9,
+      order: 10,
       title: 'Hair, Tail & Clothing SpringBone Colliders',
       status: 'skipped',
       algorithmSource: ALGORITHM,
@@ -239,7 +336,9 @@ export function buildCase4Report(
       `${audit.springChainCount} spring chain(s) (${audit.jointCount} joints, ${audit.existingColliderCount} existing collider(s))`,
     );
     if (audit.missingBodyBones.length > 0) {
-      foundParts.push(`missing collider(s): ${audit.missingBodyBones.slice(0, 5).join(', ')}${audit.missingBodyBones.length > 5 ? '…' : ''}`);
+      foundParts.push(
+        `missing collider(s): ${audit.missingBodyBones.slice(0, 5).join(', ')}${audit.missingBodyBones.length > 5 ? '…' : ''}`,
+      );
     }
     if (!audit.hasFloorCollider) {
       foundParts.push('no y=0 floor collider');
@@ -252,11 +351,11 @@ export function buildCase4Report(
     const bits: string[] = [];
     if (addedBody.length > 0) bits.push(`${addedBody.length} body capsule/sphere collider(s)`);
     if (addedFloor) bits.push('1 y=0 floor plane collider');
-    fixedParts.push(`Added non-destructive ${bits.join(' + ')} at runtime`);
+    fixedParts.push(`Added topology-safe ${bits.join(' + ')} at runtime`);
     issues.push({
       timeSec: 0,
       severity: 'info',
-      message: `Augmented SpringBone manager with ${bits.join(' and ')} (source VRM untouched).`,
+      message: `Augmented SpringBone manager with ${bits.join(' and ')} (rest-clearance verified).`,
     });
   }
 
@@ -282,7 +381,7 @@ export function buildCase4Report(
 
   return {
     id: 'case4',
-    order: 9,
+    order: 10,
     title: 'Hair, Tail & Clothing SpringBone Colliders',
     status,
     algorithmSource: ALGORITHM,

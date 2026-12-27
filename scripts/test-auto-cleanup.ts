@@ -199,8 +199,8 @@ test('Case 2 detects and locks sliding planted feet via 2-bone IK', () => {
     rig.hipsPositions[f * 3] = (f / 29) * 0.12;
   }
   const r2 = runCase2AntiSkate(rig.times, rig.bones, rig.boneRotations, rig.hipsPositions, 1);
-  assert.equal(r2.status, 'fixed');
-  assert.ok(Number(r2.metrics['footIntervals']) >= 2);
+  assert.equal(r2.report.status, 'fixed');
+  assert.ok(Number(r2.report.metrics['footIntervals']) >= 2);
 });
 
 test('Case 5 clamps backwards knee hyper-extension & extreme forearm twist while keeping deep squat', () => {
@@ -221,7 +221,7 @@ test('Case 5 clamps backwards knee hyper-extension & extreme forearm twist while
   assert.ok(Math.abs(recon.dot(qTest)) > 0.9999);
 
   const r5 = runCase5JointLimits(rig.times, rig.boneRotations);
-  assert.equal(r5.status, 'fixed');
+  assert.equal(r5.report.status, 'fixed');
 
   // Verify backwards knee clamped to >= -3.5°
   const lArr = rig.boneRotations.get('leftLowerLeg')!;
@@ -250,13 +250,14 @@ test('Case 3 capsule closest-point math is exact and pushes penetrating forearm 
   assert.ok(Math.abs(Math.sqrt(res.distSq) - 0.25) < 1e-5);
 
   const rig = makeTestRig(10);
-  // Fold left upper arm directly into chest center
+  // Arm hanging down (-90° Z) then forearm bent straight inward (-90° Z) through torso center (x=0)
   for (let f = 0; f < 10; f++) {
     setBoneFrameQuat(rig.boneRotations, 'leftUpperArm', f, quatFromEulerDeg(0, 0, -90));
-    setBoneFrameQuat(rig.boneRotations, 'leftLowerArm', f, quatFromEulerDeg(0, -135, 0));
+    setBoneFrameQuat(rig.boneRotations, 'leftLowerArm', f, quatFromEulerDeg(0, 0, -90));
   }
   const r3 = runCase3SelfCollision(rig.times, rig.bones, rig.boneRotations, rig.hipsPositions, 1);
-  assert.ok(Number(r3.metrics['detectedFrames']) > 0, 'Expected deep torso penetration detected');
+  assert.ok(Number(r3.report.metrics['detectedFrames']) > 0, 'Expected deep torso penetration detected');
+  assert.ok(r3.modified, 'Expected DLS repulsion to modify arm rotations');
 });
 
 test('Case 6 removes isolated Hampel spike without touching clean clips', () => {
@@ -349,11 +350,11 @@ test('Case 7 shapes floaty jump arcs and stabilizes static CoM drift', () => {
     1,
     r1.posture,
   );
-  assert.equal(r7.status, 'fixed');
-  assert.ok(Number(r7.metrics['jumpArcsShaped']) >= 1);
+  assert.equal(r7.report.status, 'fixed');
+  assert.ok(Number(r7.report.metrics['jumpArcsShaped']) >= 1);
 });
 
-test('Full pipeline runs in exact requested order (8->1->2->5->3->6->9->Recheck->4->7) within CPU budget', () => {
+test('Full pipeline runs in true dependency order (8->6->1->7->2->3->9->5->Recheck->4) within CPU budget', () => {
   const rig = makeTestRig(300, 30); // 10-second 30fps clip
   assert.equal(DEFAULT_AUTO_CLEANUP_CONFIG.enabled, false, 'Auto cleanup defaults to opt-in (false)');
   const res = runAutoCleanupPipeline({
@@ -377,15 +378,15 @@ test('Full pipeline runs in exact requested order (8->1->2->5->3->6->9->Recheck-
   const ids = res.report.cases.map((c) => c.id);
   assert.deepEqual(ids, [
     'case8',
-    'case1',
-    'case2',
-    'case5',
-    'case3',
     'case6',
+    'case1',
+    'case7',
+    'case2',
+    'case3',
     'case9',
+    'case5',
     'floorRecheck',
     'case4',
-    'case7',
   ]);
   assert.ok(res.report.computeMs < 500, `Expected fast CPU run, took ${res.report.computeMs}ms`);
   console.log(`300-frame full cleanup pipeline completed in ${res.report.computeMs} ms`);

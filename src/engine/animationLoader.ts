@@ -465,7 +465,8 @@ export function bindAnimationSourceToVrm(
   const clipName = displayName?.trim() || source.name;
   const cfg = normalizeRetargetConfig(source.retargetConfig ?? DEFAULT_RETARGET_CONFIG);
   const bypassRaw = Boolean(cfg.bypassRaw);
-  const polishActive = hasActivePolishEdits(cfg) && !bypassRaw;
+  const manualPolishActive =
+    hasActivePolishEdits({ ...cfg, autoCleanup: { ...cfg.autoCleanup, enabled: false } }) && !bypassRaw;
   const autoCleanupEnabled = cfg.autoCleanup.enabled && !bypassRaw;
 
   // Evaluate sourceMotion through the non-destructive pipeline (incl. Auto Cleanup) once
@@ -479,14 +480,15 @@ export function bindAnimationSourceToVrm(
 
   const autoCleanupModifiedClip = Boolean(
     autoCleanupEnabled &&
-      evaluatedRetargeted?.autoCleanupReport?.cases.some((c) => c.status === 'fixed'),
+      (evaluatedRetargeted?.autoCleanupReport?.modified ||
+        evaluatedRetargeted?.autoCleanupReport?.cases.some((c) => c.status === 'fixed')),
   );
 
   // Keep untouched & already-clean native .vrma clips zero-drift (and Raw bypass toggle exact)
   if (
     source.format === 'vrma' &&
     source.vrmAnimation &&
-    !polishActive &&
+    !manualPolishActive &&
     !autoCleanupModifiedClip
   ) {
     const clip = createVRMAnimationClip(source.vrmAnimation, vrm);
@@ -516,7 +518,7 @@ export function bindAnimationSourceToVrm(
   if (
     source.format === 'json' &&
     source.jsonTimeline &&
-    !polishActive &&
+    !manualPolishActive &&
     !autoCleanupModifiedClip
   ) {
     const compiled = compileJsonTimelineForVrm(source.jsonTimeline, vrm);

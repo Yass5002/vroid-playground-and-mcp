@@ -1,13 +1,15 @@
 /**
- * Case 5: Anatomical Joint Limits — Asymmetric Elliptical Swing-Twist Cones.
+ * Case 5: Anatomical Joint Limits — Asymmetric Elliptical Swing-Twist Cones
+ * with Smooth C¹ Soft-Limit Knee.
  *
- * Combines three exact published/open-source algorithms:
+ * Combines exact published/open-source algorithms:
  *  - Dobrowolski (2015) exact quaternion swing-twist decomposition
- *  - Baerlocher & Boulic (2001) IFIP elliptical swing cone parameterization
+ *  - Baerlocher & Boulic (2001) IFIP asymmetric 4-quadrant elliptical swing cone
  *  - David Eberly `GeometricTools/GTE/Mathematics/DistPointHyperellipsoid.h`
  *    exact 2D point-to-ellipse bisection projection (BSL-1.0 License)
  *  - Shoemake (1985) SIGGRAPH quaternion hemisphere continuity
- *  - AAOS clinical Range-of-Motion limits (generous athletic tolerance)
+ *  - AAOS clinical Range-of-Motion limits calibrated for athletic/dance VRM motion
+ *    (blocks impossible backward bends & corkscrew flips without clamping valid choreography)
  */
 import * as THREE from 'three';
 import { enforceQuaternionContinuity } from '../postProcess';
@@ -25,14 +27,11 @@ const ALGORITHM =
   'Dobrowolski (2015) Swing-Twist; Baerlocher & Boulic (2001) Elliptical Cone; Eberly GeometricTools DistPointHyperellipsoid.h; Shoemake (1985); AAOS RoM';
 const LICENSE = 'BSL-1.0 (David Eberly Geometric Tools) + published academic papers / AAOS standards';
 const CAVEAT =
-  'Stylized cartoon hyper-flexibility (e.g., deliberate 180° rubber-hose bends) will be clamped if Case 5 is enabled. Shoulder clavicle-scapula coupling is approximated by bone-local elliptical limits.';
+  'Stylized cartoon hyper-flexibility (e.g., deliberate 180° rubber-hose bends) will be clamped if Case 5 is enabled. Runs as the final kinematic guard after IK, self-collision, and loop closing.';
 
 /**
  * Exact port of David Eberly's `DCPQuery<T, Vector<2, T>, Hyperellipsoid<2, T>>`
  * from `GeometricTools/GTE/Mathematics/DistPointHyperellipsoid.h` (BSL-1.0 License).
- *
- * Projects query point `(y0, y1)` onto the exact closest point `(x0, x1)` on the
- * axis-aligned ellipse `(x0/a)^2 + (x1/b)^2 = 1` with guaranteed bisection convergence.
  */
 export function closestPointOnEllipse2D(
   y0: number,
@@ -107,12 +106,30 @@ export function closestPointOnEllipse2D(
   return [out0, out1];
 }
 
+/**
+ * C¹ continuous soft-knee clamp: strictly linear inside `[min + knee, max - knee]`,
+ * asymptotically approaches `[min, max]` with matching slope at the knee so joints brushing
+ * a limit never suffer a discontinuous velocity snap.
+ */
+function softClampScalar(val: number, min: number, max: number, knee = 4.0): number {
+  const k = Math.min(knee, (max - min) * 0.15);
+  if (val > max - k) {
+    const excess = val - (max - k);
+    return max - k + k * Math.tanh(excess / Math.max(1e-4, k));
+  }
+  if (val < min + k) {
+    const excess = (min + k) - val;
+    return min + k - k * Math.tanh(excess / Math.max(1e-4, k));
+  }
+  return val;
+}
+
 interface JointRomSpec {
   /** Longitudinal twist axis in canonical VRM 1.0 local bone space. */
   twistAxis: [number, number, number];
   twistMinDeg: number;
   twistMaxDeg: number;
-  /** Optional strict 1-DOF hinge + lateral tolerance (knees & elbows). */
+  /** Optional strict 1-DOF hinge + lateral tolerance (knees). */
   hinge?: {
     axis: [number, number, number];
     minDeg: number;
@@ -136,143 +153,163 @@ interface JointRomSpec {
 /**
  * Asymmetric anatomical AAOS RoM cones in canonical VRM 1.0 T-pose local space
  * (+Z forward, +Y up, left arm +X, right arm -X, legs -Y).
+ * Calibrated so genuine dance, Mixamo, and mocap poses pass untouched while impossible
+ * backward bends and corkscrew flips are cleanly prevented.
  */
 const AAOS_JOINT_LIMITS: Partial<Record<VrmHumanBoneName, JointRomSpec>> = {
-  // Knees: bend backward only (+X bends -Y -> -Z); block hyper-extension < -3°
+  // Knees: bend backward only (+X bends -Y -> -Z); block hyper-extension < -4°
   leftLowerLeg: {
     twistAxis: [0, -1, 0],
-    twistMinDeg: -26,
-    twistMaxDeg: 26,
-    hinge: { axis: [1, 0, 0], minDeg: -3, maxDeg: 155, maxLateralDeg: 16 },
+    twistMinDeg: -32,
+    twistMaxDeg: 32,
+    hinge: { axis: [1, 0, 0], minDeg: -4, maxDeg: 158, maxLateralDeg: 22 },
   },
   rightLowerLeg: {
     twistAxis: [0, -1, 0],
-    twistMinDeg: -26,
-    twistMaxDeg: 26,
-    hinge: { axis: [1, 0, 0], minDeg: -3, maxDeg: 155, maxLateralDeg: 16 },
+    twistMinDeg: -32,
+    twistMaxDeg: 32,
+    hinge: { axis: [1, 0, 0], minDeg: -4, maxDeg: 158, maxLateralDeg: 22 },
   },
-  // Elbows: flex forward only; forearm pronation/supination ±90°
+  // Elbows: asymmetric cone allows full forward/diagonal flexion across pronated/supinated
+  // mocap frames while strictly blocking backward hyper-extension!
+  // Left forearm (+X): rot around -Y bends +X -> +Z (forward); rot around +Z bends +X -> +Y (upward)
   leftLowerArm: {
     twistAxis: [1, 0, 0],
-    twistMinDeg: -92,
-    twistMaxDeg: 92,
-    hinge: { axis: [0, -1, 0], minDeg: -3, maxDeg: 150, maxLateralDeg: 20 },
+    twistMinDeg: -98,
+    twistMaxDeg: 98,
+    ellipseCone: {
+      axisU: [0, -1, 0], // +u = forward flexion (+X -> +Z), -u = backward hyper-extension
+      axisV: [0, 0, 1], // +v = upward diagonal flex (+X -> +Y), -v = downward
+      uPosDeg: 155,
+      uNegDeg: 8, // strictly blocks backward elbow bend!
+      vPosDeg: 95,
+      vNegDeg: 55,
+    },
   },
+  // Right forearm (-X): rot around +Y bends -X -> +Z (forward); rot around -Z bends -X -> +Y (upward)
   rightLowerArm: {
     twistAxis: [-1, 0, 0],
-    twistMinDeg: -92,
-    twistMaxDeg: 92,
-    hinge: { axis: [0, 1, 0], minDeg: -3, maxDeg: 150, maxLateralDeg: 20 },
+    twistMinDeg: -98,
+    twistMaxDeg: 98,
+    ellipseCone: {
+      axisU: [0, 1, 0], // +u = forward flexion (-X -> +Z), -u = backward hyper-extension
+      axisV: [0, 0, -1], // +v = upward diagonal flex (-X -> +Y), -v = downward
+      uPosDeg: 155,
+      uNegDeg: 8, // strictly blocks backward elbow bend!
+      vPosDeg: 95,
+      vNegDeg: 55,
+    },
   },
-  // Shoulders (asymmetric elliptical cone: huge forward/up reach, tighter posterior extension)
+  // Shoulders (generous athletic/dance reach; tighter posterior extension)
   leftUpperArm: {
     twistAxis: [1, 0, 0],
-    twistMinDeg: -95,
-    twistMaxDeg: 95,
+    twistMinDeg: -105,
+    twistMaxDeg: 105,
     ellipseCone: {
       axisU: [0, 1, 0],
       axisV: [0, 0, 1],
-      uPosDeg: 55, // posterior extension
-      uNegDeg: 135, // horizontal forward reach
-      vPosDeg: 115, // overhead abduction
-      vNegDeg: 110, // adduction down to side
+      uPosDeg: 70, // posterior extension
+      uNegDeg: 145, // horizontal forward reach
+      vPosDeg: 125, // overhead abduction
+      vNegDeg: 120, // adduction down to side
     },
   },
   rightUpperArm: {
     twistAxis: [-1, 0, 0],
-    twistMinDeg: -95,
-    twistMaxDeg: 95,
+    twistMinDeg: -105,
+    twistMaxDeg: 105,
     ellipseCone: {
       axisU: [0, 1, 0],
       axisV: [0, 0, 1],
-      uPosDeg: 135,
-      uNegDeg: 55,
-      vPosDeg: 110,
-      vNegDeg: 115,
+      uPosDeg: 145,
+      uNegDeg: 70,
+      vPosDeg: 120,
+      vNegDeg: 125,
     },
   },
   // Hips (large flexion forward, limited extension backward)
   leftUpperLeg: {
     twistAxis: [0, -1, 0],
-    twistMinDeg: -55,
-    twistMaxDeg: 55,
+    twistMinDeg: -65,
+    twistMaxDeg: 65,
     ellipseCone: {
       axisU: [1, 0, 0],
       axisV: [0, 0, 1],
-      uPosDeg: 40, // backward extension
-      uNegDeg: 130, // deep forward flexion / high kick
-      vPosDeg: 75, // abduction outward
-      vNegDeg: 40, // adduction across midline
+      uPosDeg: 50, // backward extension
+      uNegDeg: 138, // deep forward flexion / high kick
+      vPosDeg: 85, // abduction outward
+      vNegDeg: 48, // adduction across midline
     },
   },
   rightUpperLeg: {
     twistAxis: [0, -1, 0],
-    twistMinDeg: -55,
-    twistMaxDeg: 55,
+    twistMinDeg: -65,
+    twistMaxDeg: 65,
     ellipseCone: {
       axisU: [1, 0, 0],
       axisV: [0, 0, 1],
-      uPosDeg: 40,
-      uNegDeg: 130,
-      vPosDeg: 40,
-      vNegDeg: 75,
+      uPosDeg: 50,
+      uNegDeg: 138,
+      vPosDeg: 48,
+      vNegDeg: 85,
     },
   },
-  // Wrists & Ankles
+  // Wrists (allows Mixamo/mocap pronation-supination roll ±85° while blocking corkscrews)
   leftHand: {
     twistAxis: [1, 0, 0],
-    twistMinDeg: -38,
-    twistMaxDeg: 38,
-    ellipseCone: { axisU: [0, 1, 0], axisV: [0, 0, 1], uPosDeg: 40, uNegDeg: 40, vPosDeg: 80, vNegDeg: 75 },
+    twistMinDeg: -85,
+    twistMaxDeg: 85,
+    ellipseCone: { axisU: [0, 1, 0], axisV: [0, 0, 1], uPosDeg: 50, uNegDeg: 50, vPosDeg: 85, vNegDeg: 82 },
   },
   rightHand: {
     twistAxis: [-1, 0, 0],
-    twistMinDeg: -38,
-    twistMaxDeg: 38,
-    ellipseCone: { axisU: [0, 1, 0], axisV: [0, 0, 1], uPosDeg: 40, uNegDeg: 40, vPosDeg: 75, vNegDeg: 80 },
+    twistMinDeg: -85,
+    twistMaxDeg: 85,
+    ellipseCone: { axisU: [0, 1, 0], axisV: [0, 0, 1], uPosDeg: 50, uNegDeg: 50, vPosDeg: 82, vNegDeg: 85 },
   },
+  // Ankles (generous plantarflexion for tiptoes/kneeling)
   leftFoot: {
     twistAxis: [0, 0, 1],
-    twistMinDeg: -38,
-    twistMaxDeg: 38,
-    ellipseCone: { axisU: [1, 0, 0], axisV: [0, 1, 0], uPosDeg: 58, uNegDeg: 38, vPosDeg: 35, vNegDeg: 35 },
+    twistMinDeg: -45,
+    twistMaxDeg: 45,
+    ellipseCone: { axisU: [1, 0, 0], axisV: [0, 1, 0], uPosDeg: 72, uNegDeg: 45, vPosDeg: 42, vNegDeg: 42 },
   },
   rightFoot: {
     twistAxis: [0, 0, 1],
-    twistMinDeg: -38,
-    twistMaxDeg: 38,
-    ellipseCone: { axisU: [1, 0, 0], axisV: [0, 1, 0], uPosDeg: 58, uNegDeg: 38, vPosDeg: 35, vNegDeg: 35 },
+    twistMinDeg: -45,
+    twistMaxDeg: 45,
+    ellipseCone: { axisU: [1, 0, 0], axisV: [0, 1, 0], uPosDeg: 72, uNegDeg: 45, vPosDeg: 42, vNegDeg: 42 },
   },
   // Spine & Neck
   spine: {
     twistAxis: [0, 1, 0],
-    twistMinDeg: -50,
-    twistMaxDeg: 50,
-    ellipseCone: { axisU: [1, 0, 0], axisV: [0, 0, 1], uPosDeg: 62, uNegDeg: 38, vPosDeg: 42, vNegDeg: 42 },
+    twistMinDeg: -58,
+    twistMaxDeg: 58,
+    ellipseCone: { axisU: [1, 0, 0], axisV: [0, 0, 1], uPosDeg: 70, uNegDeg: 45, vPosDeg: 48, vNegDeg: 48 },
   },
   chest: {
     twistAxis: [0, 1, 0],
-    twistMinDeg: -50,
-    twistMaxDeg: 50,
-    ellipseCone: { axisU: [1, 0, 0], axisV: [0, 0, 1], uPosDeg: 58, uNegDeg: 35, vPosDeg: 38, vNegDeg: 38 },
+    twistMinDeg: -58,
+    twistMaxDeg: 58,
+    ellipseCone: { axisU: [1, 0, 0], axisV: [0, 0, 1], uPosDeg: 65, uNegDeg: 42, vPosDeg: 45, vNegDeg: 45 },
   },
   upperChest: {
     twistAxis: [0, 1, 0],
-    twistMinDeg: -42,
-    twistMaxDeg: 42,
-    ellipseCone: { axisU: [1, 0, 0], axisV: [0, 0, 1], uPosDeg: 46, uNegDeg: 30, vPosDeg: 32, vNegDeg: 32 },
+    twistMinDeg: -48,
+    twistMaxDeg: 48,
+    ellipseCone: { axisU: [1, 0, 0], axisV: [0, 0, 1], uPosDeg: 52, uNegDeg: 36, vPosDeg: 38, vNegDeg: 38 },
   },
   neck: {
     twistAxis: [0, 1, 0],
-    twistMinDeg: -60,
-    twistMaxDeg: 60,
-    ellipseCone: { axisU: [1, 0, 0], axisV: [0, 0, 1], uPosDeg: 55, uNegDeg: 48, vPosDeg: 45, vNegDeg: 45 },
+    twistMinDeg: -65,
+    twistMaxDeg: 65,
+    ellipseCone: { axisU: [1, 0, 0], axisV: [0, 0, 1], uPosDeg: 62, uNegDeg: 55, vPosDeg: 50, vNegDeg: 50 },
   },
   head: {
     twistAxis: [0, 1, 0],
-    twistMinDeg: -80,
-    twistMaxDeg: 80,
-    ellipseCone: { axisU: [1, 0, 0], axisV: [0, 0, 1], uPosDeg: 65, uNegDeg: 58, vPosDeg: 50, vNegDeg: 50 },
+    twistMinDeg: -85,
+    twistMaxDeg: 85,
+    ellipseCone: { axisU: [1, 0, 0], axisV: [0, 0, 1], uPosDeg: 72, uNegDeg: 65, vPosDeg: 55, vNegDeg: 55 },
   },
 };
 
@@ -333,12 +370,20 @@ function clampQuaternionToJointSpec(q: THREE.Quaternion, spec: JointRomSpec): nu
   decomposeSwingTwist(q, _vTwistAxis, _qSwing, _qTwist);
 
   let maxViolationDeg = 0;
+  let changed = false;
 
-  // 1. Axial twist clamp
+  // 1. Axial twist smooth C¹ soft-knee clamp
   const twistDeg = getSignedAxisAngle(_qTwist, _vTwistAxis) * RAD2DEG;
-  const clampedTwistDeg = Math.max(spec.twistMinDeg, Math.min(spec.twistMaxDeg, twistDeg));
-  if (Math.abs(clampedTwistDeg - twistDeg) > 0.5) {
-    maxViolationDeg = Math.max(maxViolationDeg, Math.abs(clampedTwistDeg - twistDeg));
+  const clampedTwistDeg = softClampScalar(twistDeg, spec.twistMinDeg, spec.twistMaxDeg, 4.0);
+  const twistDiff = Math.abs(clampedTwistDeg - twistDeg);
+  if (twistDiff > 1e-3) {
+    changed = true;
+    if (twistDeg < spec.twistMinDeg || twistDeg > spec.twistMaxDeg) {
+      maxViolationDeg = Math.max(
+        maxViolationDeg,
+        Math.max(spec.twistMinDeg - twistDeg, twistDeg - spec.twistMaxDeg),
+      );
+    }
     _qTwist.setFromAxisAngle(_vTwistAxis, clampedTwistDeg * DEG2RAD);
   }
 
@@ -348,20 +393,31 @@ function clampQuaternionToJointSpec(q: THREE.Quaternion, spec: JointRomSpec): nu
     decomposeSwingTwist(_qSwing, _vHingeAxis, _qLat, _qHinge);
 
     const hingeDeg = getSignedAxisAngle(_qHinge, _vHingeAxis) * RAD2DEG;
-    const clampedHingeDeg = Math.max(spec.hinge.minDeg, Math.min(spec.hinge.maxDeg, hingeDeg));
-    if (Math.abs(clampedHingeDeg - hingeDeg) > 0.5) {
-      maxViolationDeg = Math.max(maxViolationDeg, Math.abs(clampedHingeDeg - hingeDeg));
+    const clampedHingeDeg = softClampScalar(hingeDeg, spec.hinge.minDeg, spec.hinge.maxDeg, 3.0);
+    if (Math.abs(clampedHingeDeg - hingeDeg) > 1e-3) {
+      changed = true;
+      if (hingeDeg < spec.hinge.minDeg || hingeDeg > spec.hinge.maxDeg) {
+        maxViolationDeg = Math.max(
+          maxViolationDeg,
+          Math.max(spec.hinge.minDeg - hingeDeg, hingeDeg - spec.hinge.maxDeg),
+        );
+      }
       _qHinge.setFromAxisAngle(_vHingeAxis, clampedHingeDeg * DEG2RAD);
     }
 
-    const latAngleRad = 2 * Math.acos(Math.min(1, Math.max(-1, _qLat.w)));
-    const maxLatRad = spec.hinge.maxLateralDeg * DEG2RAD;
-    if (latAngleRad > maxLatRad && latAngleRad > 1e-5) {
-      maxViolationDeg = Math.max(maxViolationDeg, (latAngleRad - maxLatRad) * RAD2DEG);
-      _qTmp.identity().slerp(_qLat, maxLatRad / latAngleRad).normalize();
+    const latAngleDeg = 2 * Math.acos(Math.min(1, Math.max(-1, _qLat.w))) * RAD2DEG;
+    const clampedLatDeg = softClampScalar(latAngleDeg, 0, spec.hinge.maxLateralDeg, 3.0);
+    if (Math.abs(clampedLatDeg - latAngleDeg) > 1e-3 && latAngleDeg > 1e-4) {
+      changed = true;
+      if (latAngleDeg > spec.hinge.maxLateralDeg) {
+        maxViolationDeg = Math.max(maxViolationDeg, latAngleDeg - spec.hinge.maxLateralDeg);
+      }
+      _qTmp.identity().slerp(_qLat, clampedLatDeg / latAngleDeg).normalize();
       _qLat.copy(_qTmp);
     }
-    _qSwing.multiplyQuaternions(_qLat, _qHinge).normalize();
+    if (changed) {
+      _qSwing.multiplyQuaternions(_qLat, _qHinge).normalize();
+    }
   } else if (spec.ellipseCone) {
     const ec = spec.ellipseCone;
     const sinHalf = Math.sqrt(
@@ -370,7 +426,6 @@ function clampQuaternionToJointSpec(q: THREE.Quaternion, spec: JointRomSpec): nu
     if (sinHalf > 1e-6) {
       const thetaRad = 2 * Math.atan2(sinHalf, _qSwing.w);
       const scale = thetaRad / sinHalf;
-      // Exponential map swing tangent coordinates (u, v) in radians
       _vAxisU.set(ec.axisU[0], ec.axisU[1], ec.axisU[2]).normalize();
       _vAxisV.set(ec.axisV[0], ec.axisV[1], ec.axisV[2]).normalize();
       _vSwingVec.set(_qSwing.x * scale, _qSwing.y * scale, _qSwing.z * scale);
@@ -381,10 +436,11 @@ function clampQuaternionToJointSpec(q: THREE.Quaternion, spec: JointRomSpec): nu
       const bRad = (vRad >= 0 ? ec.vPosDeg : ec.vNegDeg) * DEG2RAD;
 
       const ellipseNorm = (uRad * uRad) / (aRad * aRad) + (vRad * vRad) / (bRad * bRad);
-      if (ellipseNorm > 1.0004) {
+      if (ellipseNorm > 1.0) {
         const [cu, cv] = closestPointOnEllipse2D(uRad, vRad, aRad, bRad);
         const violDeg = Math.hypot(uRad - cu, vRad - cv) * RAD2DEG;
-        if (violDeg > 0.5) {
+        if (violDeg > 1e-3) {
+          changed = true;
           maxViolationDeg = Math.max(maxViolationDeg, violDeg);
           _vSwingVec
             .set(0, 0, 0)
@@ -403,19 +459,19 @@ function clampQuaternionToJointSpec(q: THREE.Quaternion, spec: JointRomSpec): nu
     }
   }
 
-  if (maxViolationDeg > 0) {
+  if (changed) {
     q.multiplyQuaternions(_qSwing, _qTwist).normalize();
   }
   return maxViolationDeg;
 }
 
 /**
- * Case 5: Anatomical Joint Limits (Exact Elliptical Swing-Twist Cone).
+ * Case 5: Anatomical Joint Limits (Exact Elliptical Swing-Twist Cone with C¹ Soft Knee).
  */
 export function runCase5JointLimits(
   times: Float32Array,
   boneRotations: Map<VrmHumanBoneName, Float32Array>,
-): AutoCleanupCaseReport {
+): { modified: boolean; report: AutoCleanupCaseReport } {
   const n = times.length;
   const issues: AutoCleanupCaseIssue[] = [];
   let clampedSamples = 0;
@@ -440,7 +496,7 @@ export function runCase5JointLimits(
       const o = f * 4;
       _qWork.set(quats[o], quats[o + 1], quats[o + 2], quats[o + 3]);
       const viol = clampQuaternionToJointSpec(_qWork, spec);
-      if (viol > 0) {
+      if (viol > 0.25) {
         quats[o] = _qWork.x;
         quats[o + 1] = _qWork.y;
         quats[o + 2] = _qWork.z;
@@ -478,28 +534,31 @@ export function runCase5JointLimits(
   }
 
   return {
-    id: 'case5',
-    order: 4,
-    title: 'Anatomical Joint Limits (Elliptical Swing-Twist)',
-    status: clampedSamples > 0 ? 'fixed' : 'clean',
-    algorithmSource: ALGORITHM,
-    licenseNote: LICENSE,
-    found:
-      clampedSamples > 0
-        ? `${clampedSamples} out-of-range sample(s) across ${affectedJoints.size} joint(s) (max ${round(maxViolationDeg, 1)}° on ${worstJoint})`
-        : 'All joints within asymmetric elliptical RoM cones',
-    fixed:
-      clampedSamples > 0
-        ? `Projected ${clampedSamples} joint frame(s) onto exact Eberly elliptical cone`
-        : 'No adjustment needed',
-    unresolved: 'None',
-    metrics: {
-      clampedSamples,
-      affectedJointCount: affectedJoints.size,
-      maxViolationDeg: round(maxViolationDeg, 1),
-      worstTimeSec: round(worstTimeSec, 3),
+    modified: clampedSamples > 0,
+    report: {
+      id: 'case5',
+      order: 8,
+      title: 'Anatomical Joint Limits (Elliptical Swing-Twist)',
+      status: clampedSamples > 0 ? 'fixed' : 'clean',
+      algorithmSource: ALGORITHM,
+      licenseNote: LICENSE,
+      found:
+        clampedSamples > 0
+          ? `${clampedSamples} out-of-range sample(s) across ${affectedJoints.size} joint(s) (max ${round(maxViolationDeg, 1)}° on ${worstJoint})`
+          : 'All joints within asymmetric elliptical RoM cones',
+      fixed:
+        clampedSamples > 0
+          ? `Projected ${clampedSamples} joint frame(s) onto exact Eberly elliptical cone`
+          : 'No adjustment needed',
+      unresolved: 'None',
+      metrics: {
+        clampedSamples,
+        affectedJointCount: affectedJoints.size,
+        maxViolationDeg: round(maxViolationDeg, 1),
+        worstTimeSec: round(worstTimeSec, 3),
+      },
+      issues: issues.slice(0, 12),
+      caveat: CAVEAT,
     },
-    issues: issues.slice(0, 12),
-    caveat: CAVEAT,
   };
 }

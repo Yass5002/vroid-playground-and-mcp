@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { buildSmoothFloorLiftEnvelope } from './autoCleanup/case1FloorContact';
+import { createCleanupFkRig, evaluateCleanupFkFrame, evaluateFootHullMinY } from './autoCleanup/skeletonFk';
 import type {
   GroundingConfig,
   RetargetedBoneNode,
@@ -98,61 +100,7 @@ export function evaluateFootSoleTrajectory(
     };
   }
 
-  // 1. Compute rest-pose FK world Y for every bone so we know exact sole clearance per foot/toe joint
-  const restFkPos = new Map<VrmHumanBoneName, THREE.Vector3>();
-  for (const b of bones) {
-    const off = getEffectiveBoneLocalOffset(b, limbScaleFactor, targetVrmHints);
-    if (b.vrmBone === 'hips' || !b.parentVrmBone) {
-      restFkPos.set(b.vrmBone, new THREE.Vector3(off[0], off[1], off[2]));
-    } else {
-      const pPos = restFkPos.get(b.parentVrmBone) ?? new THREE.Vector3();
-      restFkPos.set(b.vrmBone, new THREE.Vector3(pPos.x + off[0], pPos.y + off[1], pPos.z + off[2]));
-    }
-  }
-
-  const footSoleOffset = new Map<VrmHumanBoneName, number>();
-  const baseline = targetVrmHints?.restSoleBaseline ?? null;
-  for (const fb of activeFootBones) {
-    if (baseline) {
-      if (fb === 'leftFoot') footSoleOffset.set(fb, Math.max(0, baseline.leftFootOffset));
-      else if (fb === 'rightFoot') footSoleOffset.set(fb, Math.max(0, baseline.rightFootOffset));
-      else if (fb === 'leftToes') footSoleOffset.set(fb, Math.max(0, baseline.leftToesOffset));
-      else if (fb === 'rightToes') footSoleOffset.set(fb, Math.max(0, baseline.rightToesOffset));
-    } else {
-      const p = restFkPos.get(fb);
-      // In canonical rest pose, mesh sole sits at Y = 0, so joint Y above floor is its sole offset
-      const clearance = p ? Math.max(0, Math.min(0.18, p.y)) : 0;
-      footSoleOffset.set(fb, clearance);
-    }
-  }
-
-  // Only traverse the lower-body / hips chain needed for foot FK (huge speedup vs full 55-bone FK)
-  const neededSet = new Set<VrmHumanBoneName>(['hips']);
-  for (const fb of activeFootBones) {
-    let cur: VrmHumanBoneName | null = fb;
-    let guard = 0;
-    while (cur && guard < 16) {
-      neededSet.add(cur);
-      cur = boneMap.get(cur)?.parentVrmBone ?? null;
-      guard++;
-    }
-  }
-  const fkBones = bones.filter((b) => neededSet.has(b.vrmBone));
-  const fkOffsets = new Map<VrmHumanBoneName, [number, number, number]>();
-  for (const b of fkBones) {
-    fkOffsets.set(b.vrmBone, getEffectiveBoneLocalOffset(b, limbScaleFactor, targetVrmHints));
-  }
-
-  // Reusable scratch objects (zero per-frame heap allocations)
-  const worldPos = new Map<VrmHumanBoneName, THREE.Vector3>();
-  const worldRot = new Map<VrmHumanBoneName, THREE.Quaternion>();
-  for (const b of fkBones) {
-    worldPos.set(b.vrmBone, new THREE.Vector3());
-    worldRot.set(b.vrmBone, new THREE.Quaternion());
-  }
-  const qLocal = new THREE.Quaternion();
-  const vOff = new THREE.Vector3();
-
+  const fkRig = createCleanupFkRig(bones, limbScaleFactor, targetVrmHints);
   const leftRefBone: VrmHumanBoneName | null = boneMap.has('leftFoot')
     ? 'leftFoot'
     : boneMap.has('leftToes')
@@ -165,59 +113,22 @@ export function evaluateFootSoleTrajectory(
       : null;
 
   for (let f = 0; f < frameCount; f++) {
-    const o3 = f * 3;
-    const o4 = f * 4;
-
-    for (let bi = 0; bi < fkBones.length; bi++) {
-      const b = fkBones[bi];
-      const quats = boneRotations.get(b.vrmBone);
-      if (quats && quats.length >= o4 + 4) {
-        qLocal.set(quats[o4], quats[o4 + 1], quats[o4 + 2], quats[o4 + 3]).normalize();
-      } else {
-        qLocal.identity();
-      }
-
-      const wp = worldPos.get(b.vrmBone)!;
-      const wr = worldRot.get(b.vrmBone)!;
-
-      if (b.vrmBone === 'hips' || !b.parentVrmBone) {
-        wp.set(hipsPositions[o3], hipsPositions[o3 + 1], hipsPositions[o3 + 2]);
-        wr.copy(qLocal);
-      } else {
-        const pPos = worldPos.get(b.parentVrmBone)!;
-        const pRot = worldRot.get(b.parentVrmBone)!;
-        const off = fkOffsets.get(b.vrmBone)!;
-        vOff.set(off[0], off[1], off[2]).applyQuaternion(pRot).add(pPos);
-        wp.copy(vOff);
-        wr.copy(pRot).multiply(qLocal);
-      }
-    }
-
-    let minY = Infinity;
-    let lMin = Infinity;
-    let rMin = Infinity;
-
-    for (let fi = 0; fi < activeFootBones.length; fi++) {
-      const fb = activeFootBones[fi];
-      const wp = worldPos.get(fb);
-      if (!wp) continue;
-      const soleY = wp.y - (footSoleOffset.get(fb) ?? 0);
-      if (soleY < minY) minY = soleY;
-      if ((fb === 'leftFoot' || fb === 'leftToes') && soleY < lMin) lMin = soleY;
-      if ((fb === 'rightFoot' || fb === 'rightToes') && soleY < rMin) rMin = soleY;
-    }
+    evaluateCleanupFkFrame(fkRig, boneRotations, hipsPositions, f);
+    const lMin = hasLeft ? evaluateFootHullMinY(fkRig, 'left') : Infinity;
+    const rMin = hasRight ? evaluateFootHullMinY(fkRig, 'right') : Infinity;
+    const minY = Math.min(lMin, rMin);
 
     minSoleY[f] = Number.isFinite(minY) ? minY : 0;
     leftSoleY[f] = Number.isFinite(lMin) ? lMin : minSoleY[f];
     rightSoleY[f] = Number.isFinite(rMin) ? rMin : minSoleY[f];
 
     if (leftRefBone) {
-      const lp = worldPos.get(leftRefBone)!;
+      const lp = fkRig.worldPos.get(leftRefBone)!;
       leftFootXZ[f * 2] = lp.x;
       leftFootXZ[f * 2 + 1] = lp.z;
     }
     if (rightRefBone) {
-      const rp = worldPos.get(rightRefBone)!;
+      const rp = fkRig.worldPos.get(rightRefBone)!;
       rightFootXZ[f * 2] = rp.x;
       rightFootXZ[f * 2 + 1] = rp.z;
     }
@@ -341,15 +252,20 @@ export function applyAvatarGrounding(
   let driftRemovedY = 0;
 
   if (grounding.mode === 'clamp') {
+    const reqLift = new Float32Array(frameCount);
+    let anySink = false;
     for (let f = 0; f < frameCount; f++) {
-      let delta = footOffsetM;
       const sole = fk.minSoleY[f] + footOffsetM;
       if (sole < 0) {
-        const lift = -sole;
-        delta += lift;
-        if (lift > maxLiftY) maxLiftY = lift;
+        reqLift[f] = -sole;
+        anySink = true;
       }
-      hipsPositions[f * 3 + 1] += delta;
+    }
+    const smoothLift = anySink ? buildSmoothFloorLiftEnvelope(times, reqLift) : reqLift;
+    for (let f = 0; f < frameCount; f++) {
+      const lift = smoothLift[f];
+      if (lift > maxLiftY) maxLiftY = lift;
+      hipsPositions[f * 3 + 1] += footOffsetM + lift;
     }
     groundingOffsetY = footOffsetM + maxLiftY;
   } else {
@@ -375,7 +291,9 @@ export function applyAvatarGrounding(
       groundingOffsetY = shift;
     }
 
-    // Residual penetration clamp so slight dips below floor never clip through Y = 0
+    // Residual smooth C² penetration envelope so slight dips never clip OR cause vertical buzzing
+    const reqLift = new Float32Array(frameCount);
+    let anyResidual = false;
     for (let f = 0; f < frameCount; f++) {
       const floorEst =
         grounding.removeDrift && duration > 0.1
@@ -383,9 +301,18 @@ export function applyAvatarGrounding(
           : trend.constantFloor;
       const adjustedSole = fk.minSoleY[f] - floorEst + footOffsetM;
       if (adjustedSole < -0.001) {
-        const lift = -adjustedSole;
-        hipsPositions[f * 3 + 1] += lift;
-        if (lift > maxLiftY) maxLiftY = lift;
+        reqLift[f] = -adjustedSole;
+        anyResidual = true;
+      }
+    }
+    if (anyResidual) {
+      const smoothLift = buildSmoothFloorLiftEnvelope(times, reqLift);
+      for (let f = 0; f < frameCount; f++) {
+        const lift = smoothLift[f];
+        if (lift > 1e-5) {
+          hipsPositions[f * 3 + 1] += lift;
+          if (lift > maxLiftY) maxLiftY = lift;
+        }
       }
     }
   }

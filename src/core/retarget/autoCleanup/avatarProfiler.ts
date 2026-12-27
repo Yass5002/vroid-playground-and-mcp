@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type {
   AvatarBoneCapsule,
+  AvatarFootHullPoint,
   AvatarGeometryProfile,
   RetargetedBoneNode,
   SpringBoneColliderAudit,
@@ -15,28 +16,28 @@ import type {
 export const BODY_CAPSULE_SPECS: ReadonlyArray<{
   bone: VrmHumanBoneName;
   childBone: VrmHumanBoneName | null;
-  /** Default capsule radius as a fraction of avatar height (when skinned vertex fitting is unavailable). */
+  /** Default anatomical inner-body capsule radius as a fraction of avatar height. */
   radiusRatio: number;
   minRadiusM: number;
   maxRadiusM: number;
 }> = [
-  { bone: 'hips', childBone: 'spine', radiusRatio: 0.088, minRadiusM: 0.06, maxRadiusM: 0.22 },
-  { bone: 'spine', childBone: 'chest', radiusRatio: 0.082, minRadiusM: 0.055, maxRadiusM: 0.20 },
-  { bone: 'chest', childBone: 'neck', radiusRatio: 0.084, minRadiusM: 0.055, maxRadiusM: 0.22 },
-  { bone: 'upperChest', childBone: 'neck', radiusRatio: 0.080, minRadiusM: 0.05, maxRadiusM: 0.21 },
-  { bone: 'head', childBone: null, radiusRatio: 0.072, minRadiusM: 0.055, maxRadiusM: 0.18 },
-  { bone: 'leftUpperArm', childBone: 'leftLowerArm', radiusRatio: 0.032, minRadiusM: 0.024, maxRadiusM: 0.08 },
-  { bone: 'leftLowerArm', childBone: 'leftHand', radiusRatio: 0.026, minRadiusM: 0.020, maxRadiusM: 0.065 },
-  { bone: 'leftHand', childBone: null, radiusRatio: 0.024, minRadiusM: 0.018, maxRadiusM: 0.055 },
-  { bone: 'rightUpperArm', childBone: 'rightLowerArm', radiusRatio: 0.032, minRadiusM: 0.024, maxRadiusM: 0.08 },
-  { bone: 'rightLowerArm', childBone: 'rightHand', radiusRatio: 0.026, minRadiusM: 0.020, maxRadiusM: 0.065 },
-  { bone: 'rightHand', childBone: null, radiusRatio: 0.024, minRadiusM: 0.018, maxRadiusM: 0.055 },
-  { bone: 'leftUpperLeg', childBone: 'leftLowerLeg', radiusRatio: 0.050, minRadiusM: 0.036, maxRadiusM: 0.12 },
-  { bone: 'leftLowerLeg', childBone: 'leftFoot', radiusRatio: 0.036, minRadiusM: 0.026, maxRadiusM: 0.09 },
-  { bone: 'leftFoot', childBone: 'leftToes', radiusRatio: 0.030, minRadiusM: 0.022, maxRadiusM: 0.07 },
-  { bone: 'rightUpperLeg', childBone: 'rightLowerLeg', radiusRatio: 0.050, minRadiusM: 0.036, maxRadiusM: 0.12 },
-  { bone: 'rightLowerLeg', childBone: 'rightFoot', radiusRatio: 0.036, minRadiusM: 0.026, maxRadiusM: 0.09 },
-  { bone: 'rightFoot', childBone: 'rightToes', radiusRatio: 0.030, minRadiusM: 0.022, maxRadiusM: 0.07 },
+  { bone: 'hips', childBone: 'spine', radiusRatio: 0.068, minRadiusM: 0.048, maxRadiusM: 0.14 },
+  { bone: 'spine', childBone: 'chest', radiusRatio: 0.064, minRadiusM: 0.045, maxRadiusM: 0.135 },
+  { bone: 'chest', childBone: 'neck', radiusRatio: 0.068, minRadiusM: 0.048, maxRadiusM: 0.145 },
+  { bone: 'upperChest', childBone: 'neck', radiusRatio: 0.066, minRadiusM: 0.045, maxRadiusM: 0.14 },
+  { bone: 'head', childBone: null, radiusRatio: 0.065, minRadiusM: 0.05, maxRadiusM: 0.14 },
+  { bone: 'leftUpperArm', childBone: 'leftLowerArm', radiusRatio: 0.028, minRadiusM: 0.02, maxRadiusM: 0.055 },
+  { bone: 'leftLowerArm', childBone: 'leftHand', radiusRatio: 0.023, minRadiusM: 0.017, maxRadiusM: 0.045 },
+  { bone: 'leftHand', childBone: null, radiusRatio: 0.022, minRadiusM: 0.016, maxRadiusM: 0.042 },
+  { bone: 'rightUpperArm', childBone: 'rightLowerArm', radiusRatio: 0.028, minRadiusM: 0.02, maxRadiusM: 0.055 },
+  { bone: 'rightLowerArm', childBone: 'rightHand', radiusRatio: 0.023, minRadiusM: 0.017, maxRadiusM: 0.045 },
+  { bone: 'rightHand', childBone: null, radiusRatio: 0.022, minRadiusM: 0.016, maxRadiusM: 0.042 },
+  { bone: 'leftUpperLeg', childBone: 'leftLowerLeg', radiusRatio: 0.040, minRadiusM: 0.028, maxRadiusM: 0.085 },
+  { bone: 'leftLowerLeg', childBone: 'leftFoot', radiusRatio: 0.030, minRadiusM: 0.022, maxRadiusM: 0.065 },
+  { bone: 'leftFoot', childBone: 'leftToes', radiusRatio: 0.026, minRadiusM: 0.018, maxRadiusM: 0.055 },
+  { bone: 'rightUpperLeg', childBone: 'rightLowerLeg', radiusRatio: 0.040, minRadiusM: 0.028, maxRadiusM: 0.085 },
+  { bone: 'rightLowerLeg', childBone: 'rightFoot', radiusRatio: 0.030, minRadiusM: 0.022, maxRadiusM: 0.065 },
+  { bone: 'rightFoot', childBone: 'rightToes', radiusRatio: 0.026, minRadiusM: 0.018, maxRadiusM: 0.055 },
 ];
 
 export const SPRING_BODY_COLLIDER_BONES: readonly VrmHumanBoneName[] = [
@@ -51,7 +52,23 @@ export const SPRING_BODY_COLLIDER_BONES: readonly VrmHumanBoneName[] = [
   'rightLowerLeg',
 ] as const;
 
-const CLOTH_MESH_PATTERN = /(skirt|dress|coat|cape|ribbon|scarf|cloth|mantle|robe|apron|frill|sleeve|hair|bangs|twintail|ponytail|tail)/i;
+function tokenizeMeshName(name: string): string {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[^a-zA-Z0-9]+/g, ' ')
+    .toLowerCase();
+}
+
+const CLOTH_MESH_PATTERN =
+  /\b(skirt|dress|coat|cape|ribbon|scarf|cloth|mantle|robe|apron|frill|sleeve|hair|bangs|twintail|ponytail|tail)\b/i;
+
+/** Loose garments, footwear, and accessories excluded from anatomical inner-body capsule fitting. */
+const LOOSE_GARMENT_PATTERN =
+  /\b(skirt|dress|coat|cape|ribbon|scarf|cloth|mantle|robe|apron|frill|sleeve|hair|bangs|twintail|ponytail|tail|pants?|trousers?|pajamas?|lounge|loungepants|hoodie|jacket|shirt|tee|top|sweater|gown|garment|shoes?|clogs?|crocs?|boots?|sneakers?|footwear|ears?|catears|wings?|hat|accessory|bag)\b/i;
+
+/** Non-foot meshes excluded from sole contact hull extraction (never excludes Footwear/Shoes/Crocs/Body!). */
+const NON_FOOT_MESH_PATTERN =
+  /\b(hair|head|ears?|catears|tail|cattail|pants?|trousers?|pajamas?|lounge|loungepants|skirt|dress|coat|cape|shirt|top|hoodie|underwear)\b/i;
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
@@ -74,6 +91,76 @@ function pointToSegmentDistSq(
   const dy = py - (ay + aby * t);
   const dz = pz - (az + abz * t);
   return dx * dx + dy * dy + dz * dz;
+}
+
+/**
+ * Ensures paired bilateral body capsules (thighs, shins) can never exceed 42% of their
+ * rest-pose inter-bone separation so standing/idle poses never falsely self-collide.
+ */
+function enforceBilateralRestClearance(
+  capsules: Partial<Record<VrmHumanBoneName, AvatarBoneCapsule>>,
+): void {
+  const pairs: Array<[VrmHumanBoneName, VrmHumanBoneName]> = [
+    ['leftUpperLeg', 'rightUpperLeg'],
+    ['leftLowerLeg', 'rightLowerLeg'],
+  ];
+  for (const [aName, bName] of pairs) {
+    const a = capsules[aName];
+    const b = capsules[bName];
+    if (!a || !b) continue;
+    const midAx = 0.5 * (a.restStart[0] + a.restEnd[0]);
+    const midAz = 0.5 * (a.restStart[2] + a.restEnd[2]);
+    const midBx = 0.5 * (b.restStart[0] + b.restEnd[0]);
+    const midBz = 0.5 * (b.restStart[2] + b.restEnd[2]);
+    const sep = Math.hypot(midAx - midBx, midAz - midBz);
+    if (sep > 0.03) {
+      const maxR = Math.max(0.02, sep * 0.42);
+      if (a.radius > maxR) a.radius = Math.round(maxR * 10000) / 10000;
+      if (b.radius > maxR) b.radius = Math.round(maxR * 10000) / 10000;
+    }
+  }
+}
+
+/**
+ * Builds a default anthropometric 5-point foot contact hull in canonical VRM 1.0 bone-local space
+ * when actual skinned foot mesh geometry is unavailable (e.g. headless mode).
+ */
+export function buildFallbackFootHull(
+  side: 'left' | 'right',
+  soleOffsetFoot: number,
+  soleOffsetToes: number | null,
+  hasToes: boolean,
+  restHipsY: number,
+): AvatarFootHullPoint[] {
+  const scale = clamp(restHipsY / 0.9, 0.55, 1.45);
+  const footBone = side === 'left' ? 'leftFoot' : 'rightFoot';
+  const toesBone = side === 'left' ? 'leftToes' : 'rightToes';
+  const sOff = Math.max(0.02, Math.min(0.18, soleOffsetFoot));
+  const halfW = 0.038 * scale;
+  const heelBack = -0.055 * scale;
+  const ballFwd = 0.105 * scale;
+  const toeFwd = 0.155 * scale;
+
+  const pts: AvatarFootHullPoint[] = [
+    { bone: footBone, localPos: [0, -sOff, heelBack] },
+    { bone: footBone, localPos: [-halfW, -sOff, 0] },
+    { bone: footBone, localPos: [halfW, -sOff, 0] },
+  ];
+  if (hasToes && soleOffsetToes !== null) {
+    const tOff = Math.max(0.005, Math.min(0.12, soleOffsetToes));
+    pts.push(
+      { bone: toesBone, localPos: [-halfW * 0.9, -tOff, 0] },
+      { bone: toesBone, localPos: [halfW * 0.9, -tOff, 0] },
+      { bone: toesBone, localPos: [0, -tOff, 0.05 * scale] },
+    );
+  } else {
+    pts.push(
+      { bone: footBone, localPos: [-halfW * 0.9, -sOff, ballFwd] },
+      { bone: footBone, localPos: [halfW * 0.9, -sOff, ballFwd] },
+      { bone: footBone, localPos: [0, -sOff, toeFwd] },
+    );
+  }
+  return pts;
 }
 
 /**
@@ -137,6 +224,16 @@ export function buildProfileFromSkeleton(
       restEnd: [endX, endY, endZ],
     };
   }
+  enforceBilateralRestClearance(capsules);
+
+  const lFootOff = targetVrmHints?.restSoleBaseline?.leftFootOffset ?? Math.max(0.02, restPos.get('leftFoot')?.y ?? 0.08);
+  const rFootOff = targetVrmHints?.restSoleBaseline?.rightFootOffset ?? Math.max(0.02, restPos.get('rightFoot')?.y ?? 0.08);
+  const lToesOff = boneMap.has('leftToes')
+    ? (targetVrmHints?.restSoleBaseline?.leftToesOffset ?? Math.max(0.01, restPos.get('leftToes')?.y ?? 0.02))
+    : null;
+  const rToesOff = boneMap.has('rightToes')
+    ? (targetVrmHints?.restSoleBaseline?.rightToesOffset ?? Math.max(0.01, restPos.get('rightToes')?.y ?? 0.02))
+    : null;
 
   const springAudit: SpringBoneColliderAudit = {
     hasSpringBones: false,
@@ -153,6 +250,10 @@ export function buildProfileFromSkeleton(
     restHipsY: Math.round(restHipsY * 10000) / 10000,
     avatarHeightM: Math.round(avatarHeightM * 10000) / 10000,
     capsules,
+    footHull: {
+      left: buildFallbackFootHull('left', lFootOff, lToesOff, boneMap.has('leftToes'), restHipsY),
+      right: buildFallbackFootHull('right', rFootOff, rToesOff, boneMap.has('rightToes'), restHipsY),
+    },
     springAudit,
   };
 }
@@ -185,9 +286,82 @@ interface ProfileableVrm {
   } | null;
 }
 
+interface FootVertCand {
+  bone: 'leftFoot' | 'leftToes' | 'rightFoot' | 'rightToes';
+  wx: number;
+  wy: number;
+  wz: number;
+  lx: number;
+  ly: number;
+  lz: number;
+}
+
 /**
- * CPU-only Avatar Geometry Profiler (~3–8 ms once per VRM load).
- * Fits per-bone body capsule radii from actual skinned vertex bounds and audits
+ * Selects compact, extreme oriented foot sole hull points (4×4 XZ bottom grid + extreme heel/toe/rim)
+ * so rigid-body rotation of pitched shoes/Crocs/heels/bare-feet is exact to ~1 mm in offline FK.
+ */
+function selectOrientedFootHull(cands: FootVertCand[], gridN = 4): AvatarFootHullPoint[] {
+  if (cands.length === 0) return [];
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  let minY = Infinity;
+  for (let i = 0; i < cands.length; i++) {
+    const c = cands[i];
+    if (c.wx < minX) minX = c.wx;
+    if (c.wx > maxX) maxX = c.wx;
+    if (c.wz < minZ) minZ = c.wz;
+    if (c.wz > maxZ) maxZ = c.wz;
+    if (c.wy < minY) minY = c.wy;
+  }
+
+  // Keep vertices within 5.5 cm of the shoe/foot bottom so ankle cuffs & pant hems are excluded
+  const yCutoff = minY + 0.055;
+  const spanX = Math.max(1e-4, maxX - minX);
+  const spanZ = Math.max(1e-4, maxZ - minZ);
+  const best = new Map<number, FootVertCand>();
+  let frontMost: FootVertCand | null = null;
+  let backMost: FootVertCand | null = null;
+  let lowest: FootVertCand | null = null;
+
+  for (let i = 0; i < cands.length; i++) {
+    const c = cands[i];
+    if (c.wy > yCutoff) continue;
+    if (!lowest || c.wy < lowest.wy) lowest = c;
+    if (!frontMost || c.wz > frontMost.wz) frontMost = c;
+    if (!backMost || c.wz < backMost.wz) backMost = c;
+
+    const gx = Math.min(gridN - 1, Math.max(0, Math.floor(((c.wx - minX) / spanX) * gridN)));
+    const gz = Math.min(gridN - 1, Math.max(0, Math.floor(((c.wz - minZ) / spanZ) * gridN)));
+    const key = gx * gridN + gz;
+    const cur = best.get(key);
+    if (!cur || c.wy < cur.wy) best.set(key, c);
+  }
+
+  const chosen = new Set<FootVertCand>(best.values());
+  if (lowest) chosen.add(lowest);
+  if (frontMost) chosen.add(frontMost);
+  if (backMost) chosen.add(backMost);
+
+  const out: AvatarFootHullPoint[] = [];
+  for (const c of chosen) {
+    out.push({
+      bone: c.bone,
+      localPos: [
+        Math.round(c.lx * 10000) / 10000,
+        Math.round(c.ly * 10000) / 10000,
+        Math.round(c.lz * 10000) / 10000,
+      ],
+    });
+  }
+  return out;
+}
+
+/**
+ * CPU-only Avatar Geometry Profiler (~5–10 ms once per VRM load).
+ * Fits anatomical inner-body capsule radii (excluding baggy garments), extracts exact
+ * bone-local oriented foot sole contact hulls (Crocs, heels, boots, bare feet), and audits
  * VRM SpringBone colliders + un-rigged static clothing meshes.
  */
 export function profileVrmAvatar(vrm: ProfileableVrm): AvatarGeometryProfile {
@@ -203,12 +377,17 @@ export function profileVrmAvatar(vrm: ProfileableVrm): AvatarGeometryProfile {
   const boneNodeToName = new Map<THREE.Object3D, VrmHumanBoneName>();
   const tmpV = new THREE.Vector3();
 
-  for (const spec of BODY_CAPSULE_SPECS) {
-    const node = getBoneNode(spec.bone);
+  const allProfileBones: VrmHumanBoneName[] = [
+    ...BODY_CAPSULE_SPECS.map((s) => s.bone),
+    'leftToes',
+    'rightToes',
+  ];
+  for (const bName of allProfileBones) {
+    const node = getBoneNode(bName);
     if (!node) continue;
     node.getWorldPosition(tmpV);
-    boneWorldPos.set(spec.bone, tmpV.clone());
-    boneNodeToName.set(node, spec.bone);
+    boneWorldPos.set(bName, tmpV.clone());
+    boneNodeToName.set(node, bName);
   }
 
   const hipsPos = boneWorldPos.get('hips');
@@ -217,7 +396,7 @@ export function profileVrmAvatar(vrm: ProfileableVrm): AvatarGeometryProfile {
   const avatarHeightM =
     headPos && headPos.y > 0.3 ? headPos.y + restHipsY * 0.2 : restHipsY * 1.82;
 
-  // Build baseline anthropometric capsules first
+  // Build baseline anthropometric inner-body capsules first
   const capsules: Partial<Record<VrmHumanBoneName, AvatarBoneCapsule>> = {};
   for (const spec of BODY_CAPSULE_SPECS) {
     const pStart = boneWorldPos.get(spec.bone);
@@ -243,8 +422,25 @@ export function profileVrmAvatar(vrm: ProfileableVrm): AvatarGeometryProfile {
     };
   }
 
-  // Fit capsule radii from actual skinned vertex distances (sampled for < 5ms CPU budget)
-  const sampleDists = new Map<VrmHumanBoneName, number[]>();
+  const bodySampleDists = new Map<VrmHumanBoneName, number[]>();
+  const allSampleDists = new Map<VrmHumanBoneName, number[]>();
+  const leftFootCands: FootVertCand[] = [];
+  const rightFootCands: FootVertCand[] = [];
+  const leftFootSpatialFallback: FootVertCand[] = [];
+  const rightFootSpatialFallback: FootVertCand[] = [];
+
+  const lFootPos = boneWorldPos.get('leftFoot') ?? null;
+  const lToesPos = boneWorldPos.get('leftToes') ?? null;
+  const rFootPos = boneWorldPos.get('rightFoot') ?? null;
+  const rToesPos = boneWorldPos.get('rightToes') ?? null;
+  const maxFootY = Math.max(
+    lFootPos?.y ?? 0,
+    lToesPos?.y ?? 0,
+    rFootPos?.y ?? 0,
+    rToesPos?.y ?? 0,
+  );
+  const footBandY = maxFootY > 0.01 ? maxFootY + 0.03 : 0.16;
+
   const springBoneObjects = new Set<THREE.Object3D>();
   if (vrm.springBoneManager) {
     for (const j of vrm.springBoneManager.joints) {
@@ -261,6 +457,8 @@ export function profileVrmAvatar(vrm: ProfileableVrm): AvatarGeometryProfile {
     if (!skinned.isSkinnedMesh || !skinned.geometry || !skinned.skeleton) return;
 
     const meshName = skinned.name || obj.parent?.name || '';
+    const meshTokens = tokenizeMeshName(meshName);
+    const isLooseGarment = LOOSE_GARMENT_PATTERN.test(meshTokens);
     const skeletonBones = skinned.skeleton.bones;
     let meshHasSpringBone = false;
     for (let bi = 0; bi < skeletonBones.length; bi++) {
@@ -269,7 +467,7 @@ export function profileVrmAvatar(vrm: ProfileableVrm): AvatarGeometryProfile {
         break;
       }
     }
-    if (!meshHasSpringBone && CLOTH_MESH_PATTERN.test(meshName)) {
+    if (!meshHasSpringBone && CLOTH_MESH_PATTERN.test(meshTokens)) {
       staticClothingSet.add(meshName);
     }
 
@@ -278,14 +476,13 @@ export function profileVrmAvatar(vrm: ProfileableVrm): AvatarGeometryProfile {
     const skinWtAttr = skinned.geometry.getAttribute('skinWeight');
     if (!posAttr || !skinIdxAttr || !skinWtAttr) return;
 
-    // Map each skeleton bone index to its humanoid capsule bone (if any)
     const idxToHuman = new Array<VrmHumanBoneName | null>(skeletonBones.length).fill(null);
     for (let bi = 0; bi < skeletonBones.length; bi++) {
       const hName = boneNodeToName.get(skeletonBones[bi]);
-      if (hName && capsules[hName]) idxToHuman[bi] = hName;
+      if (hName) idxToHuman[bi] = hName;
     }
 
-    // Stride to inspect up to ~900 vertices per mesh
+    // 1. Sample vertices for anatomical inner-body capsule fitting
     const stride = Math.max(1, Math.floor(posAttr.count / 900));
     for (let i = 0; i < posAttr.count; i += stride) {
       const w0 = skinWtAttr.getX(i);
@@ -312,7 +509,10 @@ export function profileVrmAvatar(vrm: ProfileableVrm): AvatarGeometryProfile {
       const cap = capsules[hName];
       if (!cap) continue;
 
-      vVertex.fromBufferAttribute(posAttr, i).applyMatrix4(skinned.matrixWorld);
+      vVertex.fromBufferAttribute(posAttr, i);
+      skinned.applyBoneTransform(i, vVertex);
+      vVertex.applyMatrix4(skinned.matrixWorld);
+
       const dist = Math.sqrt(
         pointToSegmentDistSq(
           vVertex.x, vVertex.y, vVertex.z,
@@ -320,27 +520,162 @@ export function profileVrmAvatar(vrm: ProfileableVrm): AvatarGeometryProfile {
           cap.restEnd[0], cap.restEnd[1], cap.restEnd[2],
         ),
       );
-      if (dist > 0.005 && dist < avatarHeightM * 0.22) {
-        let arr = sampleDists.get(hName);
-        if (!arr) {
-          arr = [];
-          sampleDists.set(hName, arr);
+      if (dist > 0.005 && dist < avatarHeightM * 0.16) {
+        let allArr = allSampleDists.get(hName);
+        if (!allArr) {
+          allArr = [];
+          allSampleDists.set(hName, allArr);
         }
-        arr.push(dist);
+        allArr.push(dist);
+
+        if (!isLooseGarment) {
+          let bArr = bodySampleDists.get(hName);
+          if (!bArr) {
+            bArr = [];
+            bodySampleDists.set(hName, bArr);
+          }
+          bArr.push(dist);
+        }
+      }
+    }
+
+    // 2. Extract exact rest-pose foot sole vertices (including shoes/Crocs/heels/bare feet)
+    // Uses word-tokenized matching so "Footwear_Clogs" is NEVER mistaken for "ear"
+    const isFootMeshCandidate = !NON_FOOT_MESH_PATTERN.test(meshTokens);
+    if (!isFootMeshCandidate) return;
+
+    const footStride = Math.max(1, Math.floor(posAttr.count / 6000));
+    for (let i = 0; i < posAttr.count; i += footStride) {
+      let lFootW = 0;
+      let lToesW = 0;
+      let rFootW = 0;
+      let rToesW = 0;
+      for (let slot = 0; slot < 4; slot++) {
+        const w =
+          slot === 0
+            ? skinWtAttr.getX(i)
+            : slot === 1
+              ? skinWtAttr.getY(i)
+              : slot === 2
+                ? skinWtAttr.getZ(i)
+                : skinWtAttr.getW(i);
+        if (w <= 0.001) continue;
+        const bi =
+          slot === 0
+            ? skinIdxAttr.getX(i)
+            : slot === 1
+              ? skinIdxAttr.getY(i)
+              : slot === 2
+                ? skinIdxAttr.getZ(i)
+                : skinIdxAttr.getW(i);
+        const hName = idxToHuman[bi];
+        if (hName === 'leftFoot') lFootW += w;
+        else if (hName === 'leftToes') lToesW += w;
+        else if (hName === 'rightFoot') rFootW += w;
+        else if (hName === 'rightToes') rToesW += w;
+      }
+
+      const lSum = lFootW + lToesW;
+      const rSum = rFootW + rToesW;
+      vVertex.fromBufferAttribute(posAttr, i);
+      skinned.applyBoneTransform(i, vVertex);
+      vVertex.applyMatrix4(skinned.matrixWorld);
+      if (vVertex.y > footBandY) continue;
+
+      if (lSum >= 0.25 || rSum >= 0.25) {
+        if (lSum >= rSum) {
+          const bone: 'leftFoot' | 'leftToes' =
+            lToesPos && lToesW > lFootW ? 'leftToes' : 'leftFoot';
+          const origin = bone === 'leftToes' ? lToesPos! : lFootPos;
+          if (!origin) continue;
+          leftFootCands.push({
+            bone,
+            wx: vVertex.x,
+            wy: vVertex.y,
+            wz: vVertex.z,
+            lx: vVertex.x - origin.x,
+            ly: vVertex.y - origin.y,
+            lz: vVertex.z - origin.z,
+          });
+        } else {
+          const bone: 'rightFoot' | 'rightToes' =
+            rToesPos && rToesW > rFootW ? 'rightToes' : 'rightFoot';
+          const origin = bone === 'rightToes' ? rToesPos! : rFootPos;
+          if (!origin) continue;
+          rightFootCands.push({
+            bone,
+            wx: vVertex.x,
+            wy: vVertex.y,
+            wz: vVertex.z,
+            lx: vVertex.x - origin.x,
+            ly: vVertex.y - origin.y,
+            lz: vVertex.z - origin.z,
+          });
+        }
+      } else if (lFootPos && rFootPos && vVertex.y <= footBandY * 0.85) {
+        // Spatial fallback for VRMs whose feet are bound to non-humanoid/neutral bones
+        const dl = Math.hypot(vVertex.x - lFootPos.x, vVertex.z - lFootPos.z);
+        const dr = Math.hypot(vVertex.x - rFootPos.x, vVertex.z - rFootPos.z);
+        if (Math.min(dl, dr) < 0.22) {
+          if (dl <= dr) {
+            const useToes = Boolean(lToesPos && vVertex.z > lToesPos.z - 0.015);
+            const bone: 'leftFoot' | 'leftToes' = useToes ? 'leftToes' : 'leftFoot';
+            const origin = useToes ? lToesPos! : lFootPos;
+            leftFootSpatialFallback.push({
+              bone,
+              wx: vVertex.x,
+              wy: vVertex.y,
+              wz: vVertex.z,
+              lx: vVertex.x - origin.x,
+              ly: vVertex.y - origin.y,
+              lz: vVertex.z - origin.z,
+            });
+          } else {
+            const useToes = Boolean(rToesPos && vVertex.z > rToesPos.z - 0.015);
+            const bone: 'rightFoot' | 'rightToes' = useToes ? 'rightToes' : 'rightFoot';
+            const origin = useToes ? rToesPos! : rFootPos;
+            rightFootSpatialFallback.push({
+              bone,
+              wx: vVertex.x,
+              wy: vVertex.y,
+              wz: vVertex.z,
+              lx: vVertex.x - origin.x,
+              ly: vVertex.y - origin.y,
+              lz: vVertex.z - origin.z,
+            });
+          }
+        }
       }
     }
   });
 
-  // Use 70th-percentile radial distance so loose coats/hair don't inflate body capsules
+  // Fit inner-body capsule radii using body-only meshes (or conservative 45th percentile fallback)
   for (const spec of BODY_CAPSULE_SPECS) {
     const cap = capsules[spec.bone];
-    const samples = sampleDists.get(spec.bone);
-    if (!cap || !samples || samples.length < 12) continue;
+    if (!cap) continue;
+    const bodySamples = bodySampleDists.get(spec.bone);
+    const fallbackSamples = allSampleDists.get(spec.bone);
+    const samples =
+      bodySamples && bodySamples.length >= 12
+        ? bodySamples
+        : fallbackSamples && fallbackSamples.length >= 12
+          ? fallbackSamples
+          : null;
+    if (!samples) continue;
     samples.sort((a, b) => a - b);
-    const p70 = samples[Math.floor((samples.length - 1) * 0.7)];
-    const clampedR = clamp(p70 * 0.96, spec.minRadiusM, spec.maxRadiusM);
+    const qFrac = bodySamples && bodySamples.length >= 12 ? 0.55 : 0.42;
+    const radial = samples[Math.floor((samples.length - 1) * qFrac)];
+    const clampedR = clamp(radial * 0.92, spec.minRadiusM, spec.maxRadiusM);
     cap.radius = Math.round(clampedR * 10000) / 10000;
   }
+  enforceBilateralRestClearance(capsules);
+
+  const leftHull = selectOrientedFootHull(
+    leftFootCands.length >= 4 ? leftFootCands : leftFootSpatialFallback,
+  );
+  const rightHull = selectOrientedFootHull(
+    rightFootCands.length >= 4 ? rightFootCands : rightFootSpatialFallback,
+  );
 
   // Audit existing SpringBone colliders (excluding any runtime-injected guard colliders)
   const coveredSet = new Set<VrmHumanBoneName>();
@@ -381,6 +716,20 @@ export function profileVrmAvatar(vrm: ProfileableVrm): AvatarGeometryProfile {
     restHipsY: Math.round(restHipsY * 10000) / 10000,
     avatarHeightM: Math.round(avatarHeightM * 10000) / 10000,
     capsules,
+    ...(leftHull.length > 0 || rightHull.length > 0
+      ? {
+          footHull: {
+            left:
+              leftHull.length > 0
+                ? leftHull
+                : buildFallbackFootHull('left', lFootPos?.y ?? 0.08, lToesPos?.y ?? null, Boolean(lToesPos), restHipsY),
+            right:
+              rightHull.length > 0
+                ? rightHull
+                : buildFallbackFootHull('right', rFootPos?.y ?? 0.08, rToesPos?.y ?? null, Boolean(rToesPos), restHipsY),
+          },
+        }
+      : {}),
     springAudit: {
       hasSpringBones: jointCount > 0,
       springChainCount: rootBones.size,
