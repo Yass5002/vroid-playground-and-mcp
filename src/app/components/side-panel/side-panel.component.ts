@@ -17,7 +17,7 @@ import { BenchWorkbenchService } from '../../services/bench-workbench.service';
     @if (state.desktopPanelOpen()) {
       <aside
         aria-label="Controls"
-        class="ais-side-panel ais-enter-panel"
+        class="ais-side-panel ais-glass-shell ais-enter-panel"
         [style.width.px]="state.desktopPanelWidth()"
       >
         <div
@@ -52,14 +52,15 @@ import { BenchWorkbenchService } from '../../services/bench-workbench.service';
       }
 
       .ais-side-panel {
-        position: relative;
+        position: absolute;
+        top: 72px;
+        right: 12px;
+        bottom: 12px;
         display: none;
         flex-direction: column;
-        flex-shrink: 0;
-        height: 100%;
-        background: var(--v4-bg-elevated);
-        border-left: 1px solid var(--v4-border-subtle);
-        color: var(--v4-text-primary);
+        max-width: min(560px, 46vw);
+        border-radius: var(--glass-radius-island);
+        overflow: hidden;
         z-index: var(--z-sidebar);
       }
 
@@ -71,27 +72,31 @@ import { BenchWorkbenchService } from '../../services/bench-workbench.service';
 
       .ais-side-panel__resizer {
         position: absolute;
-        top: 0;
-        bottom: 0;
-        left: -4px;
+        top: 16px;
+        bottom: 16px;
+        left: 0;
         width: 8px;
         cursor: col-resize;
         user-select: none;
         touch-action: none;
         z-index: 10;
         display: flex;
+        align-items: center;
         justify-content: center;
       }
 
       .ais-side-panel__resizer-line {
-        width: 2px;
-        height: 100%;
+        width: 2.5px;
+        height: 44px;
+        border-radius: var(--radius-pill);
         background: transparent;
-        transition: background-color var(--duration-fast) var(--ease-v4-out);
+        transition: background-color var(--duration-fast) var(--ease-v4-out),
+                    height var(--duration-fast) var(--ease-v4-out);
       }
 
       .ais-side-panel__resizer:hover .ais-side-panel__resizer-line,
       .ais-side-panel__resizer.is-dragging .ais-side-panel__resizer-line {
+        height: 76px;
         background: var(--v4-composer-focus-ring);
       }
 

@@ -11,7 +11,7 @@ import type { ModelHealthReport } from '../../../core';
         role="status"
         aria-live="polite"
         aria-label="Import check report"
-        class="ais-import-banner ais-frosted-hud"
+        class="ais-import-banner ais-glass-elevated"
       >
         <div class="ais-import-banner__top">
           <div class="ais-import-banner__head">
@@ -77,11 +77,20 @@ import type { ModelHealthReport } from '../../../core';
   `,
   styles: [
     `
+      :host {
+        display: flex;
+        max-width: 100%;
+        max-height: 100%;
+        min-height: 0;
+      }
+
       .ais-import-banner {
         pointer-events: auto;
-        width: 100%;
-        max-width: 340px;
-        border-radius: var(--radius-md);
+        width: min(340px, 100%);
+        max-width: 100%;
+        max-height: 100%;
+        overflow-y: auto;
+        border-radius: var(--glass-radius-island);
         padding: 12px 14px;
         color: var(--v4-text-primary);
       }

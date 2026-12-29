@@ -61,7 +61,7 @@ html, body {
   padding: 0;
   overflow: hidden;
   overscroll-behavior: none;
-  background-color: var(--v4-bg-stage);
+  background-color: #1c1f26;
   color: var(--v4-text-primary);
   font-family: var(--font-family-ui);
   font-size: 14px;
@@ -71,13 +71,23 @@ html, body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+.light-theme,
+[data-theme="light"] {
+  background-color: #eceef2;
+}
+
+.dark-theme,
+[data-theme="dark"] {
+  letter-spacing: 0.004em;
+}
+
 app-root {
   display: flex;
   flex-direction: column;
   width: 100%;
   height: 100dvh;
   overflow: hidden;
-  background: var(--v4-bg-stage);
+  background: transparent;
   color: var(--v4-text-primary);
 }
 
@@ -217,6 +227,8 @@ button, input, select, textarea {
 .ais-btn--primary {
   background: var(--v4-composer-send-bg);
   color: var(--v4-composer-send-fg);
+  border-color: transparent;
+  box-shadow: 0 2px 8px -2px rgba(15, 18, 24, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 .ais-btn--primary:hover:not(:disabled) {
   background: var(--v4-composer-send-bg-hover);
@@ -226,21 +238,23 @@ button, input, select, textarea {
 }
 
 .ais-btn--tonal {
-  background: var(--color-v3-button-container);
+  background: var(--glass-interactive-bg);
   color: var(--v4-text-primary);
-  border-color: var(--v4-border-subtle);
+  border-color: var(--glass-rim-inner);
+  box-shadow: inset 0 1px 0 var(--glass-rim-specular);
 }
 .ais-btn--tonal:hover:not(:disabled) {
-  background: var(--color-v3-button-container-high);
+  background: var(--glass-interactive-hover);
+  border-color: var(--glass-rim-strong);
 }
 
 .ais-btn--outlined {
-  background: transparent;
+  background: var(--glass-recessed-bg);
   color: var(--v4-text-primary);
-  border-color: var(--v4-border-strong);
+  border-color: var(--glass-rim-strong);
 }
 .ais-btn--outlined:hover:not(:disabled) {
-  background: var(--v4-bg-hover);
+  background: var(--glass-interactive-hover);
 }
 
 .ais-btn--ghost {
@@ -253,18 +267,19 @@ button, input, select, textarea {
 }
 
 .ais-btn--accent {
-  background: var(--color-v3-button-container-accent);
+  background: var(--glass-accent-soft);
   color: var(--v4-text-link);
-  border-color: transparent;
+  border-color: var(--glass-rim-active);
+  box-shadow: inset 0 1px 0 var(--glass-rim-specular);
 }
 .ais-btn--accent:hover:not(:disabled) {
-  background: var(--color-v3-button-container-accent-hover);
+  background: var(--glass-accent-soft-hover);
 }
 
 .ais-btn--danger {
-  background: transparent;
+  background: var(--glass-recessed-bg);
   color: var(--color-v3-error);
-  border-color: var(--v4-border-strong);
+  border-color: var(--glass-rim-strong);
 }
 .ais-btn--danger:hover:not(:disabled) {
   background: var(--color-v3-orchestrator-status-error-container);
@@ -275,6 +290,7 @@ button, input, select, textarea {
   background: var(--v4-composer-send-disabled-bg);
   color: var(--v4-composer-send-disabled-fg);
   border-color: var(--v4-border-subtle);
+  box-shadow: none;
   cursor: not-allowed;
 }
 
@@ -379,8 +395,8 @@ button, input, select, textarea {
   padding: 2px;
   gap: 2px;
   border-radius: var(--radius-pill);
-  background: var(--color-v3-surface-container);
-  border: 1px solid var(--v4-border-subtle);
+  background: var(--glass-recessed-bg);
+  border: 1px solid var(--glass-rim-inner);
 }
 
 .ais-segmented--full {
@@ -397,7 +413,7 @@ button, input, select, textarea {
   gap: 4px;
   min-height: 28px;
   padding: 0 10px;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: var(--radius-pill);
   background: transparent;
   color: var(--v4-text-secondary);
@@ -405,14 +421,18 @@ button, input, select, textarea {
   cursor: pointer;
   white-space: nowrap;
   transition: background-color var(--duration-fast) var(--ease-v4-out),
+              border-color var(--duration-fast) var(--ease-v4-out),
+              box-shadow var(--duration-fast) var(--ease-v4-out),
               color var(--duration-fast) var(--ease-v4-out);
 }
 .ais-segmented__btn:hover:not(:disabled) {
   color: var(--v4-text-primary);
 }
 .ais-segmented__btn--active {
-  background: var(--v4-bg-active);
+  background: var(--glass-active-bg);
   color: var(--v4-text-primary);
+  border-color: var(--glass-rim-outer);
+  box-shadow: var(--glass-shadow-active);
 }
 .ais-segmented__btn:focus-visible {
   outline: 2px solid var(--v4-composer-focus-ring);
@@ -424,10 +444,10 @@ button, input, select, textarea {
 }
 
 .ais-card {
-  background: var(--v4-bg-elevated);
-  border: 1px solid var(--v4-border-subtle);
-  border-radius: var(--radius-md);
-  box-shadow: var(--v4-shadow-card);
+  background: var(--glass-recessed-bg);
+  border: 1px solid var(--glass-rim-inner);
+  border-radius: var(--glass-radius-card);
+  box-shadow: inset 0 1px 0 var(--glass-rim-specular);
 }
 
 .ais-card--padded {
@@ -435,9 +455,9 @@ button, input, select, textarea {
 }
 
 .ais-card--subtle {
-  background: var(--v4-bg-subtle);
-  border: 1px solid var(--v4-border-subtle);
-  border-radius: var(--radius-sm);
+  background: var(--glass-recessed-bg);
+  border: 1px solid var(--glass-rim-inner);
+  border-radius: var(--glass-radius-control);
 }
 
 .ais-section-eyebrow {
@@ -577,50 +597,46 @@ button, input, select, textarea {
 }
 
 /* --------------------------------------------------------------------------
-   Frosted-Glass Viewport HUD (Floating pills/dock over 3D canvas ONLY)
+   3-Tier Optical Frosted Glass Surface Utilities
+   Tier 1 (.ais-glass-shell): Top-level floating islands (header, sidebar, timeline, mobile dock/sheet, HUD)
+   Tier 2 (.ais-glass-elevated): Floating tools, modals, menus, color picker, tooltips
    -------------------------------------------------------------------------- */
+.ais-glass-shell,
 .ais-frosted-hud {
-  background: color-mix(in srgb, var(--v4-bg-elevated) 78%, transparent);
-  backdrop-filter: blur(18px) saturate(135%);
-  -webkit-backdrop-filter: blur(18px) saturate(135%);
-  border: 1px solid var(--color-v3-dialog-border);
-  box-shadow: var(--v3-shadow-popover);
-}
-
-@media (prefers-reduced-transparency: reduce) {
-  .ais-frosted-hud {
-    background: var(--v4-bg-elevated);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-  }
-}
-
-/* Mobile Adaptive Frosted Bottom Sheet */
-.ais-mobile-sheet {
-  background-color: rgba(31, 31, 31, 0.88);
-  backdrop-filter: blur(18px) saturate(135%);
-  -webkit-backdrop-filter: blur(18px) saturate(135%);
-  border-top: 1px solid var(--color-v3-dialog-border);
+  background: var(--glass-shell-bg);
+  backdrop-filter: var(--glass-blur-shell);
+  -webkit-backdrop-filter: var(--glass-blur-shell);
+  border: 1px solid var(--glass-rim-outer);
+  box-shadow: var(--glass-shadow-shell);
   color: var(--v4-text-primary);
-  box-shadow: var(--v3-shadow-dialog);
 }
-.light-theme .ais-mobile-sheet {
-  background-color: rgba(255, 255, 255, 0.88);
+
+.ais-glass-elevated {
+  background: var(--glass-elevated-bg);
+  backdrop-filter: var(--glass-blur-elevated);
+  -webkit-backdrop-filter: var(--glass-blur-elevated);
+  border: 1px solid var(--glass-rim-outer);
+  box-shadow: var(--glass-shadow-elevated);
+  color: var(--v4-text-primary);
 }
-.ais-mobile-sheet[data-sheet-tone="dark"] {
-  background-color: rgba(31, 31, 31, 0.84);
-}
-.ais-mobile-sheet[data-sheet-tone="light"] {
-  background-color: rgba(255, 255, 255, 0.84);
+
+/* Mobile Adaptive Frosted Bottom Sheet & Dock (Tier 1 Shell Glass) */
+.ais-mobile-sheet {
+  background: var(--glass-shell-bg);
+  backdrop-filter: var(--glass-blur-shell);
+  -webkit-backdrop-filter: var(--glass-blur-shell);
+  border: 1px solid var(--glass-rim-outer);
+  color: var(--v4-text-primary);
+  box-shadow: var(--glass-shadow-shell);
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  .ais-mobile-sheet,
-  .ais-mobile-sheet[data-sheet-tone="dark"],
-  .ais-mobile-sheet[data-sheet-tone="light"] {
-    background-color: var(--v4-bg-elevated);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
+  .ais-glass-shell,
+  .ais-glass-elevated,
+  .ais-frosted-hud,
+  .ais-mobile-sheet {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
 }
 
@@ -654,12 +670,12 @@ button, input, select, textarea {
 }
 
 .mat-mdc-tab-group.ais-tabs .mat-mdc-tab-header {
-  background: var(--v4-bg-elevated);
+  background: transparent;
   flex-shrink: 0;
 }
 
-.ais-mobile-sheet .mat-mdc-tab-group.ais-tabs .mat-mdc-tab-header {
-  background: transparent;
+.mat-mdc-tab-group.ais-tabs .mat-mdc-tab.mdc-tab--active {
+  background: var(--glass-tab-active-bg);
 }
 
 .mat-mdc-tab-group.ais-tabs .mat-mdc-tab {
@@ -749,11 +765,11 @@ button, input, select, textarea {
   border-radius: 9999px;
 }
 
-/* Material 21 Expansion Panels (AI Studio Inspector Accordion) */
+/* Material 21 Expansion Panels (Tier 3 Etched Glass Accordion — zero nested blur) */
 .mat-accordion.ais-accordion {
-  --mat-expansion-container-background-color: var(--v4-bg-stage);
+  --mat-expansion-container-background-color: transparent;
   --mat-expansion-container-text-color: var(--v4-text-primary);
-  --mat-expansion-container-shape: var(--radius-md);
+  --mat-expansion-container-shape: var(--glass-radius-card);
   --mat-expansion-header-collapsed-state-height: 40px;
   --mat-expansion-header-expanded-state-height: 40px;
   --mat-expansion-header-hover-state-layer-color: var(--v4-bg-hover);
@@ -767,11 +783,11 @@ button, input, select, textarea {
 }
 
 .mat-accordion.ais-accordion .mat-expansion-panel {
-  background: var(--v4-bg-stage);
+  background: var(--glass-recessed-bg);
   color: var(--v4-text-primary);
-  border: 1px solid var(--v4-border-subtle);
-  border-radius: var(--radius-md) !important;
-  box-shadow: none !important;
+  border: 1px solid var(--glass-rim-inner);
+  border-radius: var(--glass-radius-card) !important;
+  box-shadow: inset 0 1px 0 var(--glass-rim-specular) !important;
   margin-bottom: 8px;
   overflow: hidden;
 }
@@ -817,42 +833,66 @@ button, input, select, textarea {
 
 .mat-accordion.ais-accordion .mat-expansion-panel-body {
   padding: 10px 12px 12px;
-  border-top: 1px solid var(--v4-border-subtle);
-  background: var(--v4-bg-elevated);
+  border-top: 1px solid var(--glass-rim-inner);
+  background: transparent;
 }
 
-/* Material Dialogs -> AI Studio Dialog Spec (#282828 dark / #fff light) */
+/* Material Dialogs -> Tier 2 Elevated Optical Frost */
 .cdk-overlay-dark-backdrop {
-  background: rgba(0, 0, 0, 0.54);
-  backdrop-filter: blur(4px);
+  background: var(--glass-backdrop-scrim);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.ais-dialog-panel {
+  --ais-dlg-max-h: calc(100dvh - 24px);
+  max-width: calc(100vw - 24px) !important;
+  max-height: var(--ais-dlg-max-h) !important;
+}
+
+.ais-dialog-panel .mat-mdc-dialog-container,
+.ais-dialog-panel .mdc-dialog__container,
+.ais-dialog-panel .mat-mdc-dialog-surface {
+  max-height: var(--ais-dlg-max-h) !important;
 }
 
 .ais-dialog-panel .mat-mdc-dialog-surface {
-  background: var(--color-v3-dialog-surface) !important;
+  display: flex !important;
+  flex-direction: column !important;
+  background: var(--glass-elevated-bg) !important;
+  backdrop-filter: var(--glass-blur-elevated) !important;
+  -webkit-backdrop-filter: var(--glass-blur-elevated) !important;
   color: var(--v4-text-primary) !important;
-  border: 1px solid var(--color-v3-dialog-border) !important;
-  border-radius: var(--radius-lg) !important;
-  box-shadow: var(--v3-shadow-dialog) !important;
+  border: 1px solid var(--glass-rim-outer) !important;
+  border-radius: var(--glass-radius-island) !important;
+  box-shadow: var(--glass-shadow-elevated) !important;
   padding: 0 !important;
   overflow: hidden !important;
 }
 
 .ais-dialog-panel--palette .mat-mdc-dialog-surface {
-  border-radius: var(--radius-md) !important;
+  border-radius: var(--glass-radius-bar) !important;
 }
 
 .ais-dialog-panel--floating .mat-mdc-dialog-surface {
   pointer-events: auto;
-  max-height: calc(100dvh - 100px);
 }
 
-/* Material Menu -> AI Studio Context Menu Spec */
+/* Material Menu -> Tier 2 Elevated Optical Frost Context Menu */
+.mat-mdc-menu-panel {
+  background: var(--glass-elevated-bg) !important;
+  backdrop-filter: var(--glass-blur-elevated) !important;
+  -webkit-backdrop-filter: var(--glass-blur-elevated) !important;
+  border: 1px solid var(--glass-rim-outer) !important;
+  border-radius: var(--glass-radius-card) !important;
+  box-shadow: var(--glass-shadow-elevated) !important;
+  max-width: calc(100vw - 24px) !important;
+  max-height: calc(100dvh - 24px) !important;
+  overflow-y: auto !important;
+}
+
 .mat-mdc-menu-panel.ais-menu-panel {
-  background: var(--v4-bg-elevated) !important;
-  border: 1px solid var(--v4-border-subtle);
-  border-radius: var(--radius-sm) !important;
-  box-shadow: var(--v4-composer-shadow-dropdown) !important;
-  min-width: 180px !important;
+  min-width: 184px !important;
 }
 
 .mat-mdc-menu-panel.ais-menu-panel .mat-mdc-menu-content {
@@ -861,7 +901,7 @@ button, input, select, textarea {
 
 .mat-mdc-menu-panel.ais-menu-panel .mat-mdc-menu-item {
   min-height: 34px !important;
-  border-radius: 6px;
+  border-radius: var(--glass-radius-control);
   color: var(--v4-text-primary);
   font-size: 13px;
 }
@@ -885,7 +925,7 @@ button, input, select, textarea {
   height: 4px;
 }
 
-/* Material Tooltip (never intercept clicks on controls below) */
+/* Material Tooltip -> Tier 2 Elevated Optical Frost (never intercepts clicks) */
 .mat-mdc-tooltip-panel,
 mat-tooltip-component,
 mat-tooltip-component *,
@@ -896,13 +936,28 @@ mat-tooltip-component *,
 }
 
 .mdc-tooltip__surface {
-  background: var(--color-v3-dialog-surface) !important;
+  background: var(--glass-elevated-bg) !important;
+  backdrop-filter: var(--glass-blur-elevated) !important;
+  -webkit-backdrop-filter: var(--glass-blur-elevated) !important;
   color: var(--v4-text-primary) !important;
-  border: 1px solid var(--v4-border-strong);
+  border: 1px solid var(--glass-rim-outer);
   font-family: var(--font-family-ui) !important;
   font-size: 11px !important;
-  border-radius: 6px !important;
-  box-shadow: var(--v3-shadow-md);
+  border-radius: var(--glass-radius-control) !important;
+  box-shadow: var(--glass-shadow-shell);
+  max-width: min(260px, calc(100vw - 24px)) !important;
+  white-space: normal !important;
+  word-break: break-word;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .cdk-overlay-dark-backdrop,
+  .ais-dialog-panel .mat-mdc-dialog-surface,
+  .mat-mdc-menu-panel,
+  .mdc-tooltip__surface {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
 }
 
 /* Common Layout Helpers */
@@ -967,13 +1022,15 @@ mat-tooltip-component *,
   border-color: transparent;
 }
 
-/* Dialog standard internal layout */
+/* Dialog standard internal layout (transparent — .mat-mdc-dialog-surface owns Tier 2 frost) */
 .ais-dlg {
   display: flex;
   flex-direction: column;
-  max-height: min(86dvh, 760px);
+  max-height: var(--ais-dlg-max-h, calc(100dvh - 24px));
+  min-height: 0;
   width: 100%;
-  background: var(--color-v3-dialog-surface);
+  overflow: hidden;
+  background: transparent;
   color: var(--v4-text-primary);
 }
 
@@ -1057,22 +1114,22 @@ mat-tooltip-component *,
 @keyframes ais-sheet-enter {
   from {
     opacity: 0;
-    transform: translateY(28px);
+    transform: scale(0.99);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: scale(1);
   }
 }
 
 @keyframes ais-dock-enter {
   from {
     opacity: 0;
-    transform: translateY(12px);
+    transform: scale(0.99);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: scale(1);
   }
 }
 

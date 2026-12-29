@@ -122,20 +122,42 @@ export class BenchWorkbenchService {
       this.handleViewportResize();
     });
 
-    // Mobile bottom-sheet inset
+    // Optical camera centering within the unobstructed full-bleed stage (desktop islands + mobile sheet)
     effect((onCleanup) => {
-      const open = this.state.sheetOpen();
+      const sheetOpen = this.state.sheetOpen();
+      const desktopPanelOpen = this.state.desktopPanelOpen();
+      const desktopPanelWidth = this.state.desktopPanelWidth();
+      const hasTimeline = this.hasDesktopTimeline();
       const ready = this.engineReady();
       if (!ready || !this.engine) return;
       const updateInset = () => {
         if (!this.engine) return;
-        if (window.innerWidth < 768 && useBenchStore.getState().sheetOpen) {
-          this.engine.setViewportInset({ bottom: Math.round(window.innerHeight * 0.42), right: 0 });
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+        if (w < 768) {
+          const isOpen = useBenchStore.getState().sheetOpen;
+          this.engine.setViewportInset({
+            top: 60,
+            left: 0,
+            right: 0,
+            bottom: isOpen ? Math.round(h * 0.42) : 72,
+          });
         } else {
-          this.engine.setViewportInset({ bottom: 0, right: 0 });
+          const store = useBenchStore.getState();
+          const panelOpen = store.desktopPanelOpen;
+          const panelW = Math.min(store.desktopPanelWidth, Math.floor(w * 0.46), 560);
+          this.engine.setViewportInset({
+            top: 72,
+            left: 0,
+            right: panelOpen ? panelW + 24 : 0,
+            bottom: this.hasDesktopTimeline() ? 72 : 0,
+          });
         }
       };
-      void open;
+      void sheetOpen;
+      void desktopPanelOpen;
+      void desktopPanelWidth;
+      void hasTimeline;
       updateInset();
       window.addEventListener('resize', updateInset);
       onCleanup(() => window.removeEventListener('resize', updateInset));

@@ -58,22 +58,28 @@ How to use it:
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
     :host {
-      display: block;
+      display: flex;
+      flex-direction: column;
+      max-height: var(--ais-dlg-max-h, calc(100dvh - 24px));
+      min-height: 0;
     }
 
     .ca-shell {
       display: flex;
       flex-direction: column;
-      max-height: 90dvh;
+      max-height: var(--ais-dlg-max-h, calc(100dvh - 24px));
+      min-height: 0;
       width: 100%;
       overflow: hidden;
     }
 
     .ca-body {
+      flex: 1 1 auto;
+      min-height: 0;
       display: flex;
       flex-direction: column;
       gap: 12px;
-      padding: 16px 20px 20px;
+      padding: 14px 18px;
       overflow-y: auto;
     }
 
@@ -119,22 +125,23 @@ How to use it:
       text-overflow: ellipsis;
       white-space: nowrap;
       padding: 7px 10px;
-      border-radius: var(--radius-xs);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-radius: var(--glass-radius-control);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
       font-family: var(--font-family-mono);
       font-size: 11px;
       color: var(--v4-text-primary);
     }
 
     .ca-prompt {
-      min-height: 200px;
+      min-height: clamp(84px, 24dvh, 180px);
+      flex: 1 1 auto;
       width: 100%;
       resize: none;
       padding: 12px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-radius: var(--glass-radius-control);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
       color: var(--v4-text-primary);
       font-family: var(--font-family-mono);
       font-size: 11px;
@@ -280,14 +287,6 @@ How to use it:
                 [value]="displayedPromptText()"
                 (focus)="selectAll($event)"
               ></textarea>
-              <button
-                type="button"
-                class="ais-btn ais-btn--primary ais-btn--block"
-                (click)="copyPrompt()"
-              >
-                <span class="material-symbols-outlined icon-sm">{{ copiedPrompt() ? 'check' : 'content_copy' }}</span>
-                <span>{{ copiedPrompt() ? 'Copied' : 'Copy ' + (tab() === 'local' ? 'local' : 'cloud') + ' prompt' }}</span>
-              </button>
             } @else {
               <p style="margin: 8px 0 0; font-size: 13px; color: var(--v4-text-secondary)">
                 @if (tab() === 'cloud' && state.bridgeMode() === 'local') {
@@ -299,7 +298,20 @@ How to use it:
                 }
               </p>
             }
-        </div>
+          </div>
+
+          @if (displayedPromptText()) {
+            <div class="ais-dlg__footer">
+              <button
+                type="button"
+                class="ais-btn ais-btn--primary ais-btn--block"
+                (click)="copyPrompt()"
+              >
+                <span class="material-symbols-outlined icon-sm">{{ copiedPrompt() ? 'check' : 'content_copy' }}</span>
+                <span>{{ copiedPrompt() ? 'Copied' : 'Copy ' + (tab() === 'local' ? 'local' : 'cloud') + ' prompt' }}</span>
+              </button>
+            </div>
+          }
       </div>
   `,
 })

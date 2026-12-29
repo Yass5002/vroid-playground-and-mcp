@@ -78,11 +78,15 @@ function buildMetadataRows(
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
     :host {
-      display: block;
+      display: flex;
+      flex-direction: column;
+      max-height: 100%;
+      min-height: 0;
     }
 
     .mi-body {
-      max-height: 72dvh;
+      flex: 1 1 auto;
+      min-height: 0;
       overflow-y: auto;
       padding: 16px 20px 20px;
       display: flex;
@@ -92,9 +96,9 @@ function buildMetadataRows(
 
     .mi-dl {
       margin: 6px 0 0;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-radius: var(--glass-radius-card);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
       overflow: hidden;
     }
 

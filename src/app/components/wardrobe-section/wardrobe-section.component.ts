@@ -572,9 +572,9 @@ type BusyAction = 'saveVrm' | 'exportVrm' | 'extractGlb' | null;
       gap: 4px;
       min-height: 32px;
       padding: 0 4px 0 8px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-radius: var(--glass-radius-control);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
       transition: border-color var(--duration-fast) var(--ease-v4-out),
                   background-color var(--duration-fast) var(--ease-v4-out);
     }
@@ -585,21 +585,23 @@ type BusyAction = 'saveVrm' | 'exportVrm' | 'extractGlb' | null;
 
     .item-row--child {
       min-height: 28px;
-      background: var(--v4-bg-subtle);
+      background: var(--glass-recessed-bg);
     }
 
     .item-row:hover {
-      border-color: var(--v4-border-strong);
+      background: var(--glass-interactive-hover);
+      border-color: var(--glass-rim-strong);
     }
 
     .item-row--selected {
-      border-color: var(--v4-text-link);
-      background: var(--color-v3-button-container-accent);
+      border-color: var(--glass-rim-active);
+      background: var(--glass-active-bg);
+      box-shadow: var(--glass-shadow-active);
     }
 
     .item-row--hidden {
-      opacity: 0.6;
-      background: var(--v4-bg-subtle);
+      opacity: 0.62;
+      background: var(--glass-recessed-bg);
     }
 
     .item-select {
@@ -719,9 +721,9 @@ type BusyAction = 'saveVrm' | 'exportVrm' | 'extractGlb' | null;
     }
 
     .hidden-shelf {
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-radius: var(--glass-radius-control);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
     }
 
     .hidden-shelf__header {
@@ -785,9 +787,9 @@ type BusyAction = 'saveVrm' | 'exportVrm' | 'extractGlb' | null;
       flex-direction: column;
       gap: 6px;
       padding: 8px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-radius: var(--glass-radius-control);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
     }
 
     .export-grid {

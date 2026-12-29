@@ -120,21 +120,19 @@ const COMMON_EXPRESSIONS = [
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
     :host {
-      display: block;
+      display: flex;
+      flex-direction: column;
+      max-height: var(--ais-dlg-max-h, calc(100dvh - 24px));
+      min-height: 0;
     }
 
     .rt-panel {
       display: flex;
       flex-direction: column;
-      max-height: 84dvh;
+      max-height: var(--ais-dlg-max-h, calc(100dvh - 24px));
+      min-height: 0;
       width: 100%;
       overflow: hidden;
-    }
-
-    @media (min-width: 768px) {
-      .rt-panel {
-        max-height: calc(100dvh - 100px);
-      }
     }
 
     .rt-toolbar {
@@ -143,8 +141,8 @@ const COMMON_EXPRESSIONS = [
       flex-direction: column;
       gap: 8px;
       padding: 10px 14px;
-      border-bottom: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-bottom: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
     }
 
     .rt-body {
@@ -160,9 +158,9 @@ const COMMON_EXPRESSIONS = [
 
     .rt-acc {
       flex-shrink: 0;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-radius: var(--glass-radius-card);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
       overflow: hidden;
     }
 
@@ -230,9 +228,9 @@ const COMMON_EXPRESSIONS = [
 
     .rt-subcard {
       padding: 10px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-elevated);
+      border-radius: var(--glass-radius-control);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
       display: flex;
       flex-direction: column;
       gap: 8px;
@@ -336,8 +334,8 @@ const COMMON_EXPRESSIONS = [
       font-weight: 600;
       text-transform: uppercase;
       letter-spacing: 0.03em;
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-elevated);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-interactive-bg);
       color: var(--v4-text-secondary);
       flex-shrink: 0;
     }
@@ -405,8 +403,8 @@ const COMMON_EXPRESSIONS = [
       min-height: 28px;
       padding: 2px 8px;
       border-radius: 6px;
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-interactive-bg);
       color: var(--v4-text-primary);
       font-family: var(--font-mono, 'DM Mono', monospace);
       font-size: 10px;
@@ -591,7 +589,7 @@ const COMMON_EXPRESSIONS = [
               @if (autoCleanupOpen()) {
                 <div class="rt-acc__list">
                   @if (!hasActiveModel()) {
-                    <div class="rt-acc__row" style="background: var(--v4-bg-elevated)">
+                    <div class="rt-acc__row" style="background: var(--glass-recessed-bg)">
                       <div class="ais-row-between" style="gap: 10px; flex-wrap: wrap">
                         <div class="ais-col" style="gap: 2px; min-width: 0; flex: 1">
                           <span style="font-size: 12px; font-weight: 600; color: var(--v4-text-primary)">

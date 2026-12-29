@@ -3,8 +3,10 @@ import {
   Component,
   computed,
   effect,
+  ElementRef,
   inject,
   signal,
+  viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { MatMenuModule } from '@angular/material/menu';
@@ -277,7 +279,7 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
                           <span class="material-symbols-outlined icon-sm">more_horiz</span>
                         </button>
 
-                        <mat-menu #modelMenu="matMenu" panelClass="ais-menu-panel">
+                        <mat-menu #modelMenu="matMenu" xPosition="before" class="ais-menu-panel">
                           @if (item.id === state.activeModelId()) {
                             <button
                               mat-menu-item
@@ -747,7 +749,7 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
                           <span class="material-symbols-outlined icon-sm">more_horiz</span>
                         </button>
 
-                        <mat-menu #clipMenu="matMenu" panelClass="ais-menu-panel">
+                        <mat-menu #clipMenu="matMenu" xPosition="before" class="ais-menu-panel">
                           @if (clip.id === state.animation().activeClipId && state.model()) {
                             <button
                               mat-menu-item
@@ -950,10 +952,12 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
                 </div>
 
                 @if (studioColorPickerOpen()) {
-                  <app-studio-color-picker
-                    [value]="state.inspect().studioColor"
-                    (valueChange)="onStudioColorChange($event)"
-                  />
+                  <div #studioPickerWrap>
+                    <app-studio-color-picker
+                      [value]="state.inspect().studioColor"
+                      (valueChange)="onStudioColorChange($event)"
+                    />
+                  </div>
                 }
 
                 <div class="studio-slider-group">
@@ -1290,9 +1294,9 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
       justify-content: space-between;
       gap: 8px;
       padding: 6px 10px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-radius: var(--glass-radius-control);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
     }
 
     .list-title {
@@ -1315,35 +1319,41 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
       min-height: 40px;
       width: 100%;
       padding: 8px 10px;
-      border-radius: var(--radius-md);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-radius: var(--glass-radius-card);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
       text-align: left;
       cursor: pointer;
       transition: border-color var(--duration-fast) var(--ease-v4-out),
-                  background-color var(--duration-fast) var(--ease-v4-out);
+                  background-color var(--duration-fast) var(--ease-v4-out),
+                  box-shadow var(--duration-fast) var(--ease-v4-out);
     }
 
     .radio-row:hover {
-      border-color: var(--v4-border-strong);
+      background: var(--glass-interactive-hover);
+      border-color: var(--glass-rim-strong);
     }
 
     .radio-row--active {
-      border-color: var(--v4-text-link);
-      background: var(--v4-bg-active);
+      border-color: var(--glass-rim-active);
+      background: var(--glass-active-bg);
+      box-shadow: var(--glass-shadow-active);
     }
 
     .entity-card {
       padding: 10px;
-      border-radius: var(--radius-md);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
-      transition: border-color var(--duration-fast) var(--ease-v4-out);
+      border-radius: var(--glass-radius-card);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
+      transition: border-color var(--duration-fast) var(--ease-v4-out),
+                  background-color var(--duration-fast) var(--ease-v4-out),
+                  box-shadow var(--duration-fast) var(--ease-v4-out);
     }
 
     .entity-card--active {
-      border-color: var(--v4-text-link);
-      background: var(--v4-bg-active);
+      border-color: var(--glass-rim-active);
+      background: var(--glass-active-bg);
+      box-shadow: var(--glass-shadow-active);
     }
 
     .entity-top {
@@ -1534,9 +1544,9 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
       justify-content: space-between;
       gap: 8px;
       padding: 6px 8px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-radius: var(--glass-radius-control);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
     }
 
     .ref-name {
@@ -1548,9 +1558,9 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
     .warnings-box {
       margin-top: 8px;
       padding: 6px 8px;
-      border-radius: var(--radius-sm);
-      background: var(--v4-bg-subtle);
-      border: 1px solid var(--v4-border-subtle);
+      border-radius: var(--glass-radius-control);
+      background: var(--glass-recessed-bg);
+      border: 1px solid var(--glass-rim-outer);
     }
 
     .warning-line {
@@ -1563,9 +1573,9 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
     .layer-box {
       margin-top: 8px;
       padding: 8px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-elevated);
+      border-radius: var(--glass-radius-control);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
       display: flex;
       flex-direction: column;
       gap: 8px;
@@ -1582,9 +1592,9 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
       align-items: center;
       gap: 10px;
       padding: 10px 12px;
-      border-radius: var(--radius-md);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-radius: var(--glass-radius-card);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
     }
 
     .transport-grid {
@@ -1616,9 +1626,9 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
       flex-direction: column;
       gap: 10px;
       padding: 12px;
-      border-radius: var(--radius-md);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-radius: var(--glass-radius-card);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
     }
 
     .setting-title {
@@ -1637,7 +1647,7 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
       flex-direction: column;
       gap: 10px;
       padding-top: 10px;
-      border-top: 1px solid var(--v4-border-subtle);
+      border-top: 1px solid var(--glass-rim-outer);
     }
 
     .studio-color-row {
@@ -1657,9 +1667,9 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
       gap: 8px;
       min-height: 44px;
       padding: 0 8px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-elevated);
+      border-radius: var(--glass-radius-control);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-interactive-bg);
       color: var(--v4-text-primary);
       font-family: inherit;
       cursor: pointer;
@@ -1789,6 +1799,7 @@ export class InspectorTabsComponent {
   readonly urlSavedNotice = signal(false);
   readonly showIosGuide = signal(false);
   readonly studioColorPickerOpen = signal(false);
+  private readonly studioPickerWrap = viewChild<ElementRef<HTMLElement>>('studioPickerWrap');
 
   readonly editingModelId = signal<string | null>(null);
   readonly modelNameDraft = signal('');
@@ -1955,7 +1966,18 @@ export class InspectorTabsComponent {
   }
 
   toggleStudioColorPicker(): void {
-    this.studioColorPickerOpen.update((open) => !open);
+    const next = !this.studioColorPickerOpen();
+    this.studioColorPickerOpen.set(next);
+    if (next) {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          this.studioPickerWrap()?.nativeElement.scrollIntoView({
+            behavior: 'smooth',
+            block: 'nearest',
+          });
+        });
+      });
+    }
   }
 
   onStudioColorChange(hex: string): void {

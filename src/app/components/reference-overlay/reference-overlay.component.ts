@@ -118,8 +118,12 @@ function computePipRectFromState(
     height = clamp(idealMediaH + chrome, PIP_MIN_H, Math.min(maxH, Math.round(vp.height * 0.78)));
   }
 
+  const topSafe = vp.width >= 768 ? 72 : 60;
+  const bottomSafe = vp.width < 768 ? 72 : 72;
   const freeW = Math.max(0, vp.width - width - PIP_PAD_PX * 2);
-  const freeH = Math.max(0, vp.height - height - PIP_PAD_PX * 2);
+  const freeH = Math.max(0, vp.height - height - topSafe - bottomSafe);
+  const desktopLeftSafe = vp.width >= 768 && vp.width - width - PIP_PAD_PX >= 72 ? 72 : PIP_PAD_PX;
+  const topRightSafe = vp.height - height - bottomSafe >= topSafe + 92 ? topSafe + 92 : topSafe;
 
   let left: number;
   if (typeof state.pipX === 'number' && Number.isFinite(state.pipX)) {
@@ -128,21 +132,22 @@ function computePipRectFromState(
     left =
       state.pipCorner === 'top-right' || state.pipCorner === 'bottom-right'
         ? vp.width - width - PIP_PAD_PX
-        : PIP_PAD_PX;
+        : desktopLeftSafe;
   }
 
   let top: number;
   if (typeof state.pipY === 'number' && Number.isFinite(state.pipY)) {
-    top = PIP_PAD_PX + Math.round(clamp(state.pipY, 0, 1) * freeH);
+    top = topSafe + Math.round(clamp(state.pipY, 0, 1) * freeH);
+  } else if (state.pipCorner === 'bottom-left' || state.pipCorner === 'bottom-right') {
+    top = Math.max(topSafe, vp.height - height - bottomSafe);
+  } else if (state.pipCorner === 'top-right') {
+    top = topRightSafe;
   } else {
-    top =
-      state.pipCorner === 'bottom-left' || state.pipCorner === 'bottom-right'
-        ? Math.max(PIP_PAD_PX, vp.height - height - (vp.width < 768 ? 72 : 16))
-        : PIP_PAD_PX;
+    top = topSafe;
   }
 
   left = clamp(left, PIP_PAD_PX, Math.max(PIP_PAD_PX, vp.width - width - PIP_PAD_PX));
-  top = clamp(top, PIP_PAD_PX, Math.max(PIP_PAD_PX, vp.height - height - PIP_PAD_PX));
+  top = clamp(top, topSafe, Math.max(topSafe, vp.height - height - PIP_PAD_PX));
 
   return { left, top, width, height };
 }
@@ -182,31 +187,40 @@ function setPreservesPitch(video: HTMLVideoElement): void {
     .ref-ghost-toolbar {
       pointer-events: auto;
       position: absolute;
-      top: 12px;
-      right: 12px;
+      bottom: calc(var(--stage-bottom-inset, 70px) + 8px);
+      left: 50%;
+      transform: translateX(-50%);
       z-index: 20;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
+      justify-content: center;
       gap: 6px;
+      width: max-content;
       max-width: calc(100% - 24px);
-      padding: 4px 8px;
-      border-radius: var(--radius-md);
+      padding: 5px 10px;
+      border-radius: var(--glass-radius-bar);
+    }
+
+    @media (min-width: 768px) {
+      .ref-ghost-toolbar {
+        left: calc(50% - (var(--stage-right-inset, 12px) - 12px) * 0.5);
+      }
     }
 
     .ref-split-pane {
       pointer-events: auto;
       position: absolute;
-      top: 0;
-      bottom: 0;
-      left: 0;
-      z-index: 10;
+      top: var(--stage-top-inset, 60px);
+      bottom: var(--stage-bottom-inset, 70px);
+      left: var(--stage-left-inset, 8px);
+      z-index: 14;
       display: flex;
       flex-direction: column;
-      min-width: 240px;
+      min-width: min(220px, 48%);
       max-width: 68%;
-      background: var(--v4-bg-stage);
-      border-right: 1px solid var(--v4-border-subtle);
+      border-radius: var(--glass-radius-island);
+      overflow: hidden;
     }
 
     .ref-pip-window {
@@ -216,10 +230,7 @@ function setPreservesPitch(video: HTMLVideoElement): void {
       display: flex;
       flex-direction: column;
       overflow: visible;
-      border-radius: var(--radius-md);
-      border: 1px solid var(--color-v3-dialog-border);
-      background: var(--v4-bg-elevated);
-      box-shadow: var(--v3-shadow-dialog);
+      border-radius: var(--glass-radius-island);
       will-change: transform;
     }
 
@@ -233,7 +244,7 @@ function setPreservesPitch(video: HTMLVideoElement): void {
       width: 100%;
       height: 100%;
       overflow: hidden;
-      border-radius: calc(var(--radius-md) - 1px);
+      border-radius: calc(var(--glass-radius-island) - 1px);
     }
 
     .ref-header {
@@ -244,8 +255,8 @@ function setPreservesPitch(video: HTMLVideoElement): void {
       height: 36px;
       flex-shrink: 0;
       padding: 0 6px;
-      border-bottom: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-elevated);
+      border-bottom: 1px solid var(--glass-rim-outer);
+      background: transparent;
       user-select: none;
       touch-action: none;
     }
@@ -360,8 +371,8 @@ function setPreservesPitch(video: HTMLVideoElement): void {
       flex-direction: column;
       gap: 4px;
       padding: 6px 8px;
-      border-top: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-elevated);
+      border-top: 1px solid var(--glass-rim-outer);
+      background: transparent;
     }
 
     .ref-transport__row {
@@ -386,15 +397,15 @@ function setPreservesPitch(video: HTMLVideoElement): void {
       width: 28px;
       height: 28px;
       flex-shrink: 0;
-      border: none;
+      border: 1px solid rgba(255, 255, 255, 0.22);
       border-radius: var(--radius-sm);
-      background: var(--v4-composer-send-bg);
-      color: var(--v4-composer-send-fg);
+      background: var(--glass-accent-solid);
+      color: var(--glass-accent-on-solid);
       cursor: pointer;
     }
 
     .ref-play-btn:hover {
-      opacity: 0.9;
+      filter: brightness(1.08);
     }
 
     .ref-time {
@@ -442,8 +453,8 @@ function setPreservesPitch(video: HTMLVideoElement): void {
       justify-content: space-between;
       gap: 8px;
       padding: 6px 8px;
-      border-bottom: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-bottom: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
       font-size: 10px;
       color: var(--v4-text-secondary);
     }
@@ -651,7 +662,7 @@ function setPreservesPitch(video: HTMLVideoElement): void {
           <section
             #splitPanel
             aria-label="Reference media split pane"
-            class="ref-split-pane"
+            class="ref-split-pane ais-glass-shell"
             [style.width.%]="splitRatio() * 100"
           >
             <header class="ref-header">
@@ -869,7 +880,7 @@ function setPreservesPitch(video: HTMLVideoElement): void {
             <section
               #pipContainer
               aria-label="Reference media PiP"
-              class="ref-pip-window"
+              class="ref-pip-window ais-glass-elevated"
               [class.ref-pip-window--active]="activeGesture() === 'move' || activeGesture() === 'resize'"
               [style.left.px]="rect.left"
               [style.top.px]="rect.top"

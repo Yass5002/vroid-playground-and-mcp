@@ -36,7 +36,7 @@ function roundScale(scale: number): number {
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (open()) {
-      <aside role="region" aria-label="Model check and fix" class="ais-repair-panel ais-card">
+      <aside role="region" aria-label="Model check and fix" class="ais-repair-panel ais-glass-elevated">
         <div class="ais-repair-panel__header">
           <div class="ais-repair-panel__titles">
             <h2 class="ais-repair-panel__title">Model check &amp; fix</h2>
@@ -206,24 +206,22 @@ function roundScale(scale: number): number {
               }
 
               <div class="ais-repair-xz">
-                <label class="ais-row" style="gap:6px;">
+                <label class="ais-row ais-repair-xz__field">
                   <span class="mono ais-repair-unit">X</span>
                   <input
                     type="number"
-                    class="ais-input ais-input--sm mono"
-                    style="flex:1; min-width:0; text-align:right;"
+                    class="ais-input ais-input--sm mono ais-repair-xz__input"
                     [step]="1"
                     [value]="originXMm()"
                     (input)="onOriginXInput($any($event.target).value)"
                   />
                   <span class="ais-repair-unit">mm</span>
                 </label>
-                <label class="ais-row" style="gap:6px;">
+                <label class="ais-row ais-repair-xz__field">
                   <span class="mono ais-repair-unit">Z</span>
                   <input
                     type="number"
-                    class="ais-input ais-input--sm mono"
-                    style="flex:1; min-width:0; text-align:right;"
+                    class="ais-input ais-input--sm mono ais-repair-xz__input"
                     [step]="1"
                     [value]="originZMm()"
                     (input)="onOriginZInput($any($event.target).value)"
@@ -362,16 +360,22 @@ function roundScale(scale: number): number {
   `,
   styles: [
     `
+      :host {
+        display: flex;
+        max-width: 100%;
+        max-height: 100%;
+        min-height: 0;
+      }
+
       .ais-repair-panel {
         pointer-events: auto;
         display: flex;
         flex-direction: column;
-        width: min(356px, calc(100% - 24px));
-        max-height: calc(100% - 24px);
+        width: min(356px, 100%);
+        max-width: 100%;
+        max-height: 100%;
+        border-radius: var(--glass-radius-island);
         overflow: hidden;
-        background: var(--color-v3-dialog-surface);
-        border: 1px solid var(--color-v3-dialog-border);
-        box-shadow: var(--v3-shadow-dialog);
       }
 
       .ais-repair-panel__header {
@@ -406,8 +410,8 @@ function roundScale(scale: number): number {
         flex-direction: column;
         gap: 8px;
         padding: 10px 14px;
-        background: var(--v4-bg-stage);
-        border-bottom: 1px solid var(--v4-border-subtle);
+        background: var(--glass-recessed-bg);
+        border-bottom: 1px solid var(--glass-rim-outer);
         flex-shrink: 0;
       }
 
@@ -435,9 +439,9 @@ function roundScale(scale: number): number {
       }
 
       .ais-repair-card {
-        background: var(--v4-bg-elevated);
-        border: 1px solid var(--v4-border-subtle);
-        border-radius: var(--radius-sm);
+        background: var(--glass-recessed-bg);
+        border: 1px solid var(--glass-rim-outer);
+        border-radius: var(--glass-radius-card);
         padding: 10px;
       }
 
@@ -474,8 +478,20 @@ function roundScale(scale: number): number {
       .ais-repair-xz {
         margin-top: 8px;
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
         gap: 8px;
+      }
+
+      .ais-repair-xz__field {
+        gap: 6px;
+        min-width: 0;
+      }
+
+      .ais-repair-xz__input {
+        flex: 1 1 0;
+        width: 0;
+        min-width: 0;
+        text-align: right;
       }
 
       .ais-repair-expander {
@@ -519,8 +535,8 @@ function roundScale(scale: number): number {
       .ais-repair-panel__footer {
         flex-shrink: 0;
         padding: 10px 14px;
-        background: var(--v4-bg-stage);
-        border-top: 1px solid var(--v4-border-subtle);
+        background: var(--glass-recessed-bg);
+        border-top: 1px solid var(--glass-rim-outer);
         display: flex;
         flex-direction: column;
         gap: 6px;

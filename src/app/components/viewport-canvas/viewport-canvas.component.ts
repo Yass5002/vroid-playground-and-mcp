@@ -85,12 +85,42 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
       background: var(--v4-bg-stage);
     }
 
-    .vp-fps {
+    .vp-top-stack {
       pointer-events: none;
       position: absolute;
-      top: 12px;
-      left: 72px;
-      z-index: 10;
+      top: var(--stage-top-inset, 60px);
+      left: calc(var(--stage-left-inset, 8px) + 60px);
+      right: var(--stage-right-inset, 8px);
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 8px;
+    }
+
+    .vp-top-stack--has-gizmo {
+      right: calc(var(--stage-right-inset, 8px) + 96px);
+    }
+
+    @media (min-width: 768px) {
+      .vp-top-stack {
+        left: 72px;
+      }
+      .vp-top-stack--has-gizmo {
+        right: calc(var(--stage-right-inset, 12px) + 100px);
+      }
+    }
+
+    .vp-top-meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      max-width: 100%;
+    }
+
+    .vp-fps {
+      pointer-events: none;
       padding: 6px 10px;
       border-radius: var(--radius-sm);
       font-family: var(--font-family-mono);
@@ -98,13 +128,7 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
       line-height: 1;
       font-variant-numeric: tabular-nums;
       color: var(--v4-text-primary);
-    }
-
-    @media (min-width: 768px) {
-      .vp-fps {
-        top: 16px;
-        left: 76px;
-      }
+      max-width: 100%;
     }
 
     .vp-fps__sep {
@@ -114,21 +138,9 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
 
     .vp-pick-anchor {
       pointer-events: none;
-      position: absolute;
-      top: 12px;
-      left: 72px;
-      right: 12px;
-      z-index: 20;
+      width: 100%;
       display: flex;
       justify-content: center;
-    }
-
-    @media (min-width: 768px) {
-      .vp-pick-anchor {
-        top: 16px;
-        left: 76px;
-        right: 76px;
-      }
     }
 
     .vp-pick-bar {
@@ -172,72 +184,64 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
     }
 
     .vp-health-btn {
-      position: absolute;
-      left: 72px;
-      top: 12px;
-      z-index: 20;
+      pointer-events: auto;
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      min-height: 36px;
-      padding: 0 12px;
-      border-radius: var(--radius-sm);
+      min-height: 32px;
+      max-width: 100%;
+      padding: 0 11px;
+      border-radius: var(--glass-radius-control);
       border: 1px solid var(--color-markdown-alert-warning);
-      background: color-mix(in srgb, var(--v4-bg-elevated) 84%, transparent);
-      backdrop-filter: blur(14px) saturate(135%);
-      -webkit-backdrop-filter: blur(14px) saturate(135%);
+      background: var(--glass-elevated-bg);
+      backdrop-filter: var(--glass-blur-elevated);
+      -webkit-backdrop-filter: var(--glass-blur-elevated);
+      box-shadow: var(--glass-shadow-shell);
       color: var(--color-markdown-alert-warning);
       font-size: 12px;
-      font-weight: 500;
+      font-weight: 600;
       cursor: pointer;
     }
 
-    .vp-health-btn--below-fps {
-      top: 46px;
-    }
-
-    @media (min-width: 768px) {
+    @media (prefers-reduced-transparency: reduce) {
       .vp-health-btn {
-        left: 76px;
-        top: 16px;
-      }
-      .vp-health-btn--below-fps {
-        top: 50px;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
       }
     }
 
     .vp-gizmo-anchor {
       position: absolute;
-      top: 12px;
-      right: 12px;
+      top: var(--stage-top-inset, 60px);
+      right: var(--stage-right-inset, 8px);
       z-index: 20;
     }
 
     .vp-bottom-left {
       pointer-events: none;
       position: absolute;
-      top: 12px;
-      left: 12px;
-      bottom: calc(64px + env(safe-area-inset-bottom, 0px));
-      z-index: 20;
+      top: var(--stage-top-inset, 60px);
+      left: var(--stage-left-inset, 8px);
+      right: var(--stage-right-inset, 8px);
+      bottom: var(--stage-bottom-inset, 70px);
+      z-index: 22;
       display: flex;
       flex-direction: column;
+      align-items: flex-start;
       justify-content: flex-end;
     }
 
     @media (min-width: 768px) {
       .vp-bottom-left {
-        top: 16px;
-        left: 16px;
-        bottom: 16px;
+        left: 72px;
       }
     }
 
-    /* Material 3 Vertical Floating Toolbar (top-left) */
+    /* Optical Frosted Glass Vertical Floating Toolbar (top-left) */
     .vp-m3-toolbar {
       position: absolute;
-      top: 12px;
-      left: 12px;
+      top: var(--stage-top-inset, 60px);
+      left: var(--stage-left-inset, 8px);
       z-index: 20;
       display: flex;
       flex-direction: column;
@@ -247,18 +251,11 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
       border-radius: var(--radius-pill);
     }
 
-    @media (min-width: 768px) {
-      .vp-m3-toolbar {
-        top: 16px;
-        left: 16px;
-      }
-    }
-
     .vp-m3-toolbar__divider {
       width: 22px;
       height: 1px;
       margin: 2px 0;
-      background: var(--v4-border-subtle);
+      background: var(--glass-rim-outer);
       flex-shrink: 0;
     }
 
@@ -289,7 +286,7 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
     }
 
     .vp-m3-tool:hover {
-      background: var(--v4-bg-hover);
+      background: var(--glass-interactive-hover);
       color: var(--v4-text-primary);
     }
 
@@ -303,18 +300,19 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
     }
 
     .vp-m3-tool--active {
-      background: var(--color-v3-button-container-accent);
+      background: var(--glass-active-bg);
       color: var(--v4-text-link);
+      box-shadow: inset 0 0 0 1px var(--glass-rim-active), var(--glass-shadow-active);
     }
 
     .vp-m3-tool--active:hover {
-      background: var(--color-v3-button-container-accent-hover);
+      background: var(--glass-active-bg);
       color: var(--v4-text-link);
     }
 
     @media (max-width: 767px) {
       .vp-left-flush-mobile {
-        left: 12px !important;
+        left: var(--stage-left-inset, 8px) !important;
       }
     }
 
@@ -347,19 +345,20 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
     .vp-center-card-anchor {
       pointer-events: none;
       position: absolute;
-      left: 0;
-      right: 0;
-      bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+      left: var(--stage-left-inset, 8px);
+      right: var(--stage-right-inset, 8px);
+      bottom: calc(var(--stage-bottom-inset, 70px) + 12px);
       z-index: 15;
       display: flex;
       justify-content: center;
-      padding: 0 24px;
+      padding: 0 12px;
     }
 
     @media (min-width: 768px) {
       .vp-center-card-anchor {
-        bottom: 32px;
-        padding: 0 16px;
+        left: 72px;
+        bottom: calc(var(--stage-bottom-inset, 12px) + 20px);
+        padding: 0;
       }
     }
 
@@ -368,7 +367,7 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
       width: 100%;
       max-width: 320px;
       padding: 16px;
-      border-radius: var(--radius-lg);
+      border-radius: var(--glass-radius-island);
       display: flex;
       flex-direction: column;
       gap: 10px;
@@ -387,19 +386,30 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
     .vp-drop-overlay {
       pointer-events: none;
       position: absolute;
-      inset: 12px;
+      top: var(--stage-top-inset, 60px);
+      left: var(--stage-left-inset, 8px);
+      right: var(--stage-right-inset, 8px);
+      bottom: var(--stage-bottom-inset, 70px);
       z-index: 30;
       display: flex;
       align-items: center;
       justify-content: center;
-      border-radius: var(--radius-lg);
+      border-radius: var(--glass-radius-island);
       border: 2px dashed var(--v4-text-link);
-      background: color-mix(in srgb, var(--v4-bg-elevated) 78%, transparent);
-      backdrop-filter: blur(18px) saturate(135%);
-      -webkit-backdrop-filter: blur(18px) saturate(135%);
+      background: var(--glass-shell-bg);
+      backdrop-filter: var(--glass-blur-shell);
+      -webkit-backdrop-filter: var(--glass-blur-shell);
+      box-shadow: var(--glass-shadow-elevated);
       font-size: 14px;
       font-weight: 500;
       color: var(--v4-text-primary);
+    }
+
+    @media (prefers-reduced-transparency: reduce) {
+      .vp-drop-overlay {
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+      }
     }
   `,
   template: `
@@ -443,154 +453,163 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
           </div>
         }
 
-        <!-- Optional compact FPS readout -->
-        @if (state.showFps() && !state.webglUnavailable()) {
+        <!-- Non-overlapping top HUD zone: FPS readout, Inspect health button, and Wardrobe Pick bar -->
+        @if (
+          !state.webglUnavailable() &&
+          (state.showFps() ||
+            showInspectHealthTrigger() ||
+            (state.wardrobePickMode() && state.model()))
+        ) {
           <div
-            class="vp-fps ais-frosted-hud"
-            [class.vp-left-flush-mobile]="state.sheetOpen()"
-            aria-live="off"
+            class="vp-top-stack"
+            [class.vp-top-stack--has-gizmo]="canvasMode() === 'inspect'"
+            [class.vp-left-flush-mobile]="state.sheetOpen() || state.repairPanelOpen()"
           >
-            <span>{{ state.perf().fps }} fps</span>
-            <span class="vp-fps__sep">/</span>
-            <span>{{ state.perf().frameMs.toFixed(1) }} ms</span>
-            <span class="vp-fps__sep">/</span>
-            <span>{{ state.perf().dpr }}x</span>
-          </div>
-        }
+            @if (state.showFps() || showInspectHealthTrigger()) {
+              <div class="vp-top-meta-row">
+                @if (state.showFps()) {
+                  <div class="vp-fps ais-frosted-hud" aria-live="off">
+                    <span>{{ state.perf().fps }} fps</span>
+                    <span class="vp-fps__sep">/</span>
+                    <span>{{ state.perf().frameMs.toFixed(1) }} ms</span>
+                    <span class="vp-fps__sep">/</span>
+                    <span>{{ state.perf().dpr }}x</span>
+                  </div>
+                }
 
-        <!-- Interactive 3D Wardrobe Pick Bar -->
-        @if (state.wardrobePickMode() && state.model() && !state.webglUnavailable()) {
-          <div class="vp-pick-anchor">
-            <div role="region" aria-label="3D Wardrobe Pick tools" class="vp-pick-bar ais-frosted-hud ais-enter-popover">
-              <div class="vp-pick-row">
-                <div role="radiogroup" aria-label="Pick scope" class="ais-segmented">
-                  @for (scope of scopeItems; track scope.id) {
+                @if (showInspectHealthTrigger()) {
+                  @if (state.modelHealth(); as health) {
                     <button
                       type="button"
-                      role="radio"
-                      [attr.aria-checked]="state.wardrobePickLevel() === scope.id"
-                      [title]="scope.title"
-                      class="ais-segmented__btn"
-                      [class.ais-segmented__btn--active]="state.wardrobePickLevel() === scope.id"
-                      (click)="workbench.setWardrobePickLevel(scope.id)"
+                      class="vp-health-btn"
+                      title="Inspect detected VRM model issues and stage a real .vrm fix"
+                      (click)="workbench.openModelRepair()"
                     >
-                      {{ scope.label }}
+                      <span class="material-symbols-outlined icon-sm">warning</span>
+                      <span class="ais-mono truncate">
+                        {{ health.problemCount }} {{ health.problemCount === 1 ? 'issue' : 'issues' }} · Check &amp; fix
+                      </span>
                     </button>
                   }
-                </div>
+                }
+              </div>
+            }
 
-                <div class="ais-row" style="gap: 4px">
-                  <button
-                    type="button"
-                    [attr.aria-pressed]="state.wardrobeMultiSelect()"
-                    title="Keep selecting multiple garments on tap (or hold Shift)"
-                    class="ais-btn ais-btn--xs"
-                    [class.ais-btn--accent]="state.wardrobeMultiSelect()"
-                    [class.ais-btn--outlined]="!state.wardrobeMultiSelect()"
-                    (click)="workbench.toggleWardrobeMultiSelect()"
-                  >
-                    Multi
-                  </button>
+            @if (state.wardrobePickMode() && state.model()) {
+              <div class="vp-pick-anchor">
+                <div role="region" aria-label="3D Wardrobe Pick tools" class="vp-pick-bar ais-frosted-hud ais-enter-popover">
+                  <div class="vp-pick-row">
+                    <div role="radiogroup" aria-label="Pick scope" class="ais-segmented">
+                      @for (scope of scopeItems; track scope.id) {
+                        <button
+                          type="button"
+                          role="radio"
+                          [attr.aria-checked]="state.wardrobePickLevel() === scope.id"
+                          [title]="scope.title"
+                          class="ais-segmented__btn"
+                          [class.ais-segmented__btn--active]="state.wardrobePickLevel() === scope.id"
+                          (click)="workbench.setWardrobePickLevel(scope.id)"
+                        >
+                          {{ scope.label }}
+                        </button>
+                      }
+                    </div>
 
-                  @if (state.wardrobe().canUndo) {
-                    <button
-                      type="button"
-                      class="ais-btn ais-btn--xs ais-btn--outlined"
-                      title="Undo last hide/show"
-                      aria-label="Undo wardrobe change"
-                      (click)="workbench.undoWardrobe()"
-                    >
-                      <span class="material-symbols-outlined icon-sm">undo</span>
-                      <span>Undo</span>
-                    </button>
+                    <div class="ais-row" style="gap: 4px">
+                      <button
+                        type="button"
+                        [attr.aria-pressed]="state.wardrobeMultiSelect()"
+                        title="Keep selecting multiple garments on tap (or hold Shift)"
+                        class="ais-btn ais-btn--xs"
+                        [class.ais-btn--accent]="state.wardrobeMultiSelect()"
+                        [class.ais-btn--outlined]="!state.wardrobeMultiSelect()"
+                        (click)="workbench.toggleWardrobeMultiSelect()"
+                      >
+                        Multi
+                      </button>
+
+                      @if (state.wardrobe().canUndo) {
+                        <button
+                          type="button"
+                          class="ais-btn ais-btn--xs ais-btn--outlined"
+                          title="Undo last hide/show"
+                          aria-label="Undo wardrobe change"
+                          (click)="workbench.undoWardrobe()"
+                        >
+                          <span class="material-symbols-outlined icon-sm">undo</span>
+                          <span>Undo</span>
+                        </button>
+                      }
+
+                      <button
+                        type="button"
+                        class="ais-btn ais-btn--xs ais-btn--primary"
+                        (click)="workbench.exitWardrobePickMode()"
+                      >
+                        Done
+                      </button>
+                    </div>
+                  </div>
+
+                  @if (pickedCount() > 0) {
+                    <div class="vp-pick-sub">
+                      <div class="ais-row" style="gap: 6px; min-width: 0; padding-left: 4px">
+                        <span class="material-symbols-outlined icon-sm" style="color: var(--v4-text-link)">my_location</span>
+                        <span style="max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600">
+                          {{ pickedLabel() }}
+                        </span>
+                      </div>
+
+                      <div class="ais-row" style="gap: 4px; flex-wrap: wrap">
+                        <button type="button" class="ais-btn ais-btn--xs ais-btn--outlined" (click)="workbench.hideSelectedWardrobe()">
+                          <span class="material-symbols-outlined icon-sm">{{ anySelectedVisible() ? 'visibility_off' : 'visibility' }}</span>
+                          <span>{{ anySelectedVisible() ? 'Hide' : 'Show' }}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          [attr.aria-pressed]="isSoloingSelection()"
+                          class="ais-btn ais-btn--xs"
+                          [class.ais-btn--primary]="isSoloingSelection()"
+                          [class.ais-btn--outlined]="!isSoloingSelection()"
+                          (click)="workbench.soloSelectedWardrobe()"
+                        >
+                          Solo
+                        </button>
+
+                        <button
+                          type="button"
+                          class="ais-btn ais-btn--xs ais-btn--outlined"
+                          [disabled]="pickExtracting()"
+                          (click)="extractSelected()"
+                        >
+                          <span class="material-symbols-outlined icon-sm">{{ pickExtracting() ? 'progress_activity' : 'deployed_code' }}</span>
+                          <span>Extract .glb</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          class="ais-icon-btn ais-icon-btn--sm"
+                          aria-label="Clear selection"
+                          title="Clear selection"
+                          (click)="workbench.clearWardrobeSelection()"
+                        >
+                          <span class="material-symbols-outlined icon-sm">close</span>
+                        </button>
+                      </div>
+                    </div>
+                  } @else {
+                    <div class="vp-pick-hint">
+                      <span class="material-symbols-outlined" style="font-size: 14px; color: var(--v4-text-link)">my_location</span>
+                      <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+                        {{ hoverHintText() }}
+                      </span>
+                    </div>
                   }
-
-                  <button
-                    type="button"
-                    class="ais-btn ais-btn--xs ais-btn--primary"
-                    (click)="workbench.exitWardrobePickMode()"
-                  >
-                    Done
-                  </button>
                 </div>
               </div>
-
-              @if (pickedCount() > 0) {
-                <div class="vp-pick-sub">
-                  <div class="ais-row" style="gap: 6px; min-width: 0; padding-left: 4px">
-                    <span class="material-symbols-outlined icon-sm" style="color: var(--v4-text-link)">my_location</span>
-                    <span style="max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600">
-                      {{ pickedLabel() }}
-                    </span>
-                  </div>
-
-                  <div class="ais-row" style="gap: 4px">
-                    <button type="button" class="ais-btn ais-btn--xs ais-btn--outlined" (click)="workbench.hideSelectedWardrobe()">
-                      <span class="material-symbols-outlined icon-sm">{{ anySelectedVisible() ? 'visibility_off' : 'visibility' }}</span>
-                      <span>{{ anySelectedVisible() ? 'Hide' : 'Show' }}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      [attr.aria-pressed]="isSoloingSelection()"
-                      class="ais-btn ais-btn--xs"
-                      [class.ais-btn--primary]="isSoloingSelection()"
-                      [class.ais-btn--outlined]="!isSoloingSelection()"
-                      (click)="workbench.soloSelectedWardrobe()"
-                    >
-                      Solo
-                    </button>
-
-                    <button
-                      type="button"
-                      class="ais-btn ais-btn--xs ais-btn--outlined"
-                      [disabled]="pickExtracting()"
-                      (click)="extractSelected()"
-                    >
-                      <span class="material-symbols-outlined icon-sm">{{ pickExtracting() ? 'progress_activity' : 'deployed_code' }}</span>
-                      <span>Extract .glb</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      class="ais-icon-btn ais-icon-btn--sm"
-                      aria-label="Clear selection"
-                      title="Clear selection"
-                      (click)="workbench.clearWardrobeSelection()"
-                    >
-                      <span class="material-symbols-outlined icon-sm">close</span>
-                    </button>
-                  </div>
-                </div>
-              } @else {
-                <div class="vp-pick-hint">
-                  <span class="material-symbols-outlined" style="font-size: 14px; color: var(--v4-text-link)">my_location</span>
-                  <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
-                    {{ hoverHintText() }}
-                  </span>
-                </div>
-              }
-            </div>
+            }
           </div>
-        }
-
-        <!-- Contextual Inspect-mode-only diagnostic trigger -->
-        @if (showInspectHealthTrigger()) {
-          @if (state.modelHealth(); as health) {
-            <button
-              type="button"
-              class="vp-health-btn"
-              [class.vp-health-btn--below-fps]="state.showFps()"
-              [class.vp-left-flush-mobile]="state.sheetOpen()"
-              title="Inspect detected VRM model issues and stage a real .vrm fix"
-              (click)="workbench.openModelRepair()"
-            >
-              <span class="material-symbols-outlined icon-sm">warning</span>
-              <span class="ais-mono">
-                {{ health.problemCount }} {{ health.problemCount === 1 ? 'issue' : 'issues' }} · Check &amp; fix
-              </span>
-            </button>
-          }
         }
 
         <!-- Blender-style interactive 3D navigation axis gizmo — Inspect mode only -->
@@ -639,7 +658,7 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
             aria-orientation="vertical"
             aria-label="Viewport tools"
             class="vp-m3-toolbar ais-frosted-hud ais-enter-popover"
-            [class.vp-hide-mobile]="state.sheetOpen()"
+            [class.vp-hide-mobile]="state.sheetOpen() || state.repairPanelOpen()"
           >
             <button
               type="button"

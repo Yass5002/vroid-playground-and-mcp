@@ -149,7 +149,7 @@ const CLIP_THRESHOLD_M = -0.002;
     `
       .ais-pose-card {
         overflow: hidden;
-        background: var(--v4-bg-stage);
+        background: var(--glass-recessed-bg);
       }
 
       .ais-pose-card__header {
@@ -186,12 +186,12 @@ const CLIP_THRESHOLD_M = -0.002;
       }
 
       .ais-pose-card__body {
-        border-top: 1px solid var(--v4-border-subtle);
+        border-top: 1px solid var(--glass-rim-outer);
         padding: 10px;
         display: flex;
         flex-direction: column;
         gap: 10px;
-        background: var(--v4-bg-elevated);
+        background: transparent;
       }
 
       .ais-pose-card__muted {
@@ -212,8 +212,8 @@ const CLIP_THRESHOLD_M = -0.002;
         justify-content: space-between;
         padding: 5px 8px;
         border-radius: var(--radius-xs);
-        border: 1px solid var(--v4-border-subtle);
-        background: var(--v4-bg-stage);
+        border: 1px solid var(--glass-rim-outer);
+        background: var(--glass-recessed-bg);
         font-size: 11px;
         color: var(--v4-text-primary);
       }
@@ -255,9 +255,9 @@ const CLIP_THRESHOLD_M = -0.002;
       .ais-pose-table-wrap {
         max-height: 200px;
         overflow-y: auto;
-        border: 1px solid var(--v4-border-subtle);
+        border: 1px solid var(--glass-rim-outer);
         border-radius: var(--radius-xs);
-        background: var(--v4-bg-stage);
+        background: var(--glass-recessed-bg);
       }
 
       .ais-pose-table {

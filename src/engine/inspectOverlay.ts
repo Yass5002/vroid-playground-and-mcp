@@ -15,6 +15,8 @@ export interface InspectOverlayRenderParams {
   ctx: CanvasRenderingContext2D;
   /** Target drawing rectangle inside `ctx` (allows split-view right-pane rendering cleanly). */
   rect: { x: number; y: number; width: number; height: number };
+  /** Optional unobstructed live-viewport inset (px) used to keep floating tags clear of glass chrome. */
+  safeInset?: { left: number; right: number; top: number; bottom: number };
   /** Logical scale multiplier (1 for live CSS canvas; screenshot scale factor when compositing). */
   fontScale?: number;
   camera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
@@ -297,6 +299,17 @@ export function drawInspectOverlay2D(params: InspectOverlayRenderParams): void {
 
   if (rect.width < 16 || rect.height < 16) return;
   const scale = params.fontScale ?? 1;
+  const inset = params.safeInset;
+  const safeLeft = inset ? Math.max(0, Math.min(rect.width * 0.45, inset.left)) : 0;
+  const safeRight = inset ? Math.max(0, Math.min(rect.width * 0.55, inset.right)) : 0;
+  const safeTop = inset ? Math.max(0, Math.min(rect.height * 0.35, inset.top)) : 0;
+  const safeBottom = inset ? Math.max(0, Math.min(rect.height * 0.45, inset.bottom)) : 0;
+  const safeRect = {
+    x: rect.x + safeLeft,
+    y: rect.y + safeTop,
+    width: Math.max(32, rect.width - safeLeft - safeRight),
+    height: Math.max(32, rect.height - safeTop - safeBottom),
+  };
 
   // Compute screen-space keep-out box for the avatar so floating tags never obscure the model
   let avatarScreenRect: ScreenBox | null = null;
@@ -407,12 +420,18 @@ export function drawInspectOverlay2D(params: InspectOverlayRenderParams): void {
             ? '0'
             : h.toFixed(1)
           : formatLength(h, unit, { decimals: 0 });
+      // Keep top-right ruler ticks from drawing directly under the live Blender axis gizmo
+      const inGizmoCorner =
+        !showHud &&
+        p.x > safeRect.x + safeRect.width - Math.round(118 * scale) &&
+        p.y < safeRect.y + Math.round(114 * scale);
+      if (inGizmoCorner) continue;
       const tickBox = drawLabelBox(ctx, text, p.x + 4 * scale, p.y, {
         fontSize: tickFont,
         align: 'left',
         padX: Math.round(4.5 * scale),
         padY: Math.round(1.5 * scale),
-        clampRect: { ...rect, margin: 8 },
+        clampRect: { ...safeRect, margin: 8 },
       });
       rulerTickBoxes.push(tickBox);
     }
@@ -423,8 +442,8 @@ export function drawInspectOverlay2D(params: InspectOverlayRenderParams): void {
     const measFont = Math.max(11.5, Math.round(11.5 * scale));
     const edgeMargin = Math.round(12 * scale);
     // Keep clean breathing room below the top-right Blender axis gizmo (~110px from top)
-    const minEdgeY = rect.y + Math.max(Math.round(140 * scale), Math.round(rect.height * 0.36));
-    const maxEdgeY = rect.y + rect.height - Math.round(88 * scale);
+    const minEdgeY = safeRect.y + Math.max(Math.round(140 * scale), Math.round(safeRect.height * 0.36));
+    const maxEdgeY = safeRect.y + safeRect.height - Math.round(88 * scale);
 
     if (pose.face) {
       _worldA.set(pose.face.mouth.x, pose.face.mouth.y, pose.face.mouth.z);
@@ -458,8 +477,9 @@ export function drawInspectOverlay2D(params: InspectOverlayRenderParams): void {
           }
 
           const labelY = Math.max(minEdgeY, Math.min(maxEdgeY, targetY));
+          const leftToolbarClear = !showHud ? Math.round(74 * scale) : edgeMargin;
           const labelX =
-            edge === 'left' ? rect.x + edgeMargin : rect.x + rect.width - edgeMargin;
+            edge === 'left' ? safeRect.x + leftToolbarClear : safeRect.x + safeRect.width - edgeMargin;
           const distLabel = `${side}→M ${formatLength(hand.toMouth.palmDistanceM, unit)}`;
 
           const edgeBox = drawLabelBox(ctx, distLabel, labelX, labelY, {
@@ -543,7 +563,7 @@ export function drawInspectOverlay2D(params: InspectOverlayRenderParams): void {
         align: 'center',
         padX: Math.round(6 * scale),
         padY: Math.round(2.5 * scale),
-        clampRect: { ...rect, margin: 10 },
+        clampRect: { ...safeRect, margin: 10 },
       });
     } else {
       const sideOffsetPx = Math.round(12 * scale);
@@ -559,7 +579,7 @@ export function drawInspectOverlay2D(params: InspectOverlayRenderParams): void {
             align: 'right',
             padX: Math.round(6 * scale),
             padY: Math.round(2.5 * scale),
-            clampRect: { ...rect, margin: 10 },
+            clampRect: { ...safeRect, margin: 10 },
           },
         );
       }
@@ -584,7 +604,7 @@ export function drawInspectOverlay2D(params: InspectOverlayRenderParams): void {
             align: 'left',
             padX: Math.round(6 * scale),
             padY: Math.round(2.5 * scale),
-            clampRect: { ...rect, margin: 10 },
+            clampRect: { ...safeRect, margin: 10 },
           },
         );
       }
@@ -637,7 +657,7 @@ export function drawInspectOverlay2D(params: InspectOverlayRenderParams): void {
           fontSize: measFont,
           padX: Math.round(6 * scale),
           padY: Math.round(2.5 * scale),
-          clampRect: { ...rect, margin: 10 },
+          clampRect: { ...safeRect, margin: 10 },
         },
       );
     }
@@ -673,33 +693,48 @@ export function drawInspectOverlay2D(params: InspectOverlayRenderParams): void {
         };
         const dims = measureLabelBoxLines(ctx, lines, badgeOpts);
         const margin = Math.round(10 * scale);
-        const minX = rect.x + margin;
-        const maxX = Math.max(minX, rect.x + rect.width - margin - dims.w);
-        const minY = rect.y + margin;
-        const maxY = Math.max(minY, rect.y + rect.height - margin - dims.h);
+        const leftSafeMargin = !showHud ? Math.round(74 * scale) : margin;
+        const minX = safeRect.x + leftSafeMargin;
+        const maxX = Math.max(minX, safeRect.x + safeRect.width - margin - dims.w);
+        const minY = safeRect.y + margin;
+        const maxY = Math.max(minY, safeRect.y + safeRect.height - margin - dims.h);
 
         const uiObstacles: ScreenBox[] = [...rulerTickBoxes, ...edgeLabelBoxes];
         if (!showHud) {
           const gizmoSize = Math.round(112 * scale);
           uiObstacles.push({
-            x: rect.x + rect.width - gizmoSize,
-            y: rect.y,
+            x: safeRect.x + safeRect.width - gizmoSize,
+            y: safeRect.y,
             w: gizmoSize,
             h: gizmoSize + Math.round(6 * scale),
           });
+          // Clear the floating left viewport camera/inspect toolbar
+          uiObstacles.push({
+            x: safeRect.x,
+            y: safeRect.y,
+            w: Math.round(74 * scale),
+            h: Math.min(safeRect.height, Math.round(340 * scale)),
+          });
+          // Clear the top-left HUD stack (FPS pill, Inspect health button, Wardrobe bar)
+          uiObstacles.push({
+            x: safeRect.x + leftSafeMargin,
+            y: safeRect.y,
+            w: Math.min(safeRect.width - leftSafeMargin - gizmoSize, Math.round(300 * scale)),
+            h: Math.round(52 * scale),
+          });
         } else {
           uiObstacles.push({
-            x: rect.x + margin,
-            y: rect.y + margin,
-            w: Math.min(rect.width * 0.6, Math.round(360 * scale)),
+            x: safeRect.x + margin,
+            y: safeRect.y + margin,
+            w: Math.min(safeRect.width * 0.6, Math.round(360 * scale)),
             h: Math.round(86 * scale),
           });
         }
 
         const toolbarH = Math.round(58 * scale);
         uiObstacles.push({
-          x: rect.x + rect.width - Math.round(420 * scale),
-          y: rect.y + rect.height - toolbarH,
+          x: safeRect.x + safeRect.width - Math.round(420 * scale),
+          y: safeRect.y + safeRect.height - toolbarH,
           w: Math.round(420 * scale),
           h: toolbarH,
         });
@@ -720,7 +755,7 @@ export function drawInspectOverlay2D(params: InspectOverlayRenderParams): void {
             candidates.push({ x: tickPt.x + Math.round(38 * scale), y: baseY + dy * scale });
           }
         }
-        const gizmoBottom = rect.y + Math.round(118 * scale);
+        const gizmoBottom = safeRect.y + Math.round(118 * scale);
         candidates.push({ x: maxX, y: Math.max(gizmoBottom, baseY) });
         if (avatarScreenRect) {
           candidates.push({
@@ -736,7 +771,7 @@ export function drawInspectOverlay2D(params: InspectOverlayRenderParams): void {
             y: avatarScreenRect.y - dims.h - Math.round(10 * scale),
           });
         }
-        candidates.push({ x: minX, y: showHud ? rect.y + Math.round(104 * scale) : minY });
+        candidates.push({ x: minX, y: showHud ? safeRect.y + Math.round(104 * scale) : minY });
 
         let bestBox: ScreenBox = {
           x: Math.max(minX, Math.min(maxX, baseOutX)),

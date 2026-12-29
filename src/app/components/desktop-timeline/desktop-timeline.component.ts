@@ -10,7 +10,7 @@ const SPEED_OPTIONS = [0.25, 0.5, 1, 1.5, 2] as const;
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (activeClip(); as clip) {
-      <section aria-label="Animation timeline" class="ais-timeline">
+      <section aria-label="Animation timeline" class="ais-timeline ais-glass-shell">
         <div class="ais-timeline__transport">
           <button
             type="button"
@@ -122,16 +122,21 @@ const SPEED_OPTIONS = [0.25, 0.5, 1, 1.5, 2] as const;
   `,
   styles: [
     `
+      :host {
+        display: contents;
+      }
+
       .ais-timeline {
+        position: absolute;
+        bottom: 12px;
+        left: 12px;
+        right: var(--stage-right-inset, 12px);
         display: none;
         align-items: center;
         gap: 10px;
-        height: 46px;
+        height: 48px;
         padding: 0 12px;
-        background: var(--v4-bg-elevated);
-        border-top: 1px solid var(--v4-border-subtle);
-        color: var(--v4-text-primary);
-        flex-shrink: 0;
+        border-radius: var(--glass-radius-bar);
         overflow: hidden;
         container-type: inline-size;
         z-index: var(--z-sticky);
@@ -156,16 +161,18 @@ const SPEED_OPTIONS = [0.25, 0.5, 1, 1.5, 2] as const;
         justify-content: center;
         width: 30px;
         height: 30px;
-        border: 0;
+        border: 1px solid rgba(255, 255, 255, 0.22);
         border-radius: 50%;
-        background: var(--v4-composer-send-bg);
-        color: var(--v4-composer-send-fg);
+        background: var(--glass-accent-solid);
+        color: var(--glass-accent-on-solid);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 1px 4px rgba(0, 0, 0, 0.16);
         cursor: pointer;
         margin: 0 2px;
-        transition: background-color var(--duration-fast) var(--ease-v4-out);
+        transition: filter var(--duration-fast) var(--ease-v4-out),
+                    transform var(--duration-fast) var(--ease-v4-out);
       }
       .ais-timeline__play-btn:hover {
-        background: var(--v4-composer-send-bg-hover);
+        filter: brightness(1.08);
       }
       .ais-timeline__play-btn:focus-visible {
         outline: 2px solid var(--v4-composer-focus-ring);

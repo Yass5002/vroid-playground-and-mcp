@@ -125,9 +125,9 @@ const STUDIO_SWATCH_PRESETS: readonly StudioSwatchPreset[] = [
       flex-direction: column;
       gap: 10px;
       padding: 10px;
-      border-radius: var(--radius-md);
-      border: 1px solid var(--v4-border-card, var(--v4-border-subtle));
-      background: var(--v4-bg-elevated);
+      border-radius: var(--glass-radius-card);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
       box-sizing: border-box;
       width: 100%;
       overflow: hidden;
@@ -136,7 +136,7 @@ const STUDIO_SWATCH_PRESETS: readonly StudioSwatchPreset[] = [
     .scp-sv-field {
       position: relative;
       width: 100%;
-      height: 132px;
+      height: clamp(88px, 18dvh, 132px);
       border-radius: var(--radius-sm);
       border: 1px solid var(--v4-border-subtle);
       cursor: crosshair;
@@ -227,7 +227,7 @@ const STUDIO_SWATCH_PRESETS: readonly StudioSwatchPreset[] = [
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      flex-wrap: nowrap;
+      flex-wrap: wrap;
     }
 
     .scp-hex-wrap {
@@ -236,8 +236,8 @@ const STUDIO_SWATCH_PRESETS: readonly StudioSwatchPreset[] = [
       height: 32px;
       padding: 0 7px;
       border-radius: var(--radius-sm);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-interactive-bg);
       flex: 1 1 76px;
       min-width: 74px;
       max-width: 92px;
@@ -282,8 +282,8 @@ const STUDIO_SWATCH_PRESETS: readonly StudioSwatchPreset[] = [
       height: 30px;
       padding: 0;
       border-radius: var(--radius-sm);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-interactive-bg);
       cursor: pointer;
       transition: border-color 120ms ease, transform 80ms ease;
     }

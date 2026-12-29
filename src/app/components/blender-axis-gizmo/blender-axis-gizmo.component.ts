@@ -52,7 +52,7 @@ const ORBIT_DEG_PER_PX = 0.55;
       role="application"
       aria-label="3D view axis gizmo — click X, Y, or Z to align view, drag to orbit"
       title="Click X / Y / Z to align view (click again to flip) · Drag to orbit"
-      class="ais-axis-gizmo"
+      class="ais-axis-gizmo ais-glass-shell"
       [style.cursor]="cursorStyle()"
       (pointerdown)="onPointerDown($event)"
       (pointermove)="onPointerMove($event)"
@@ -67,6 +67,7 @@ const ORBIT_DEG_PER_PX = 0.55;
       .ais-axis-gizmo {
         width: 84px;
         height: 84px;
+        border-radius: 50%;
         touch-action: none;
         user-select: none;
         display: block;

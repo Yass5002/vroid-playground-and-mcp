@@ -292,7 +292,7 @@ function downloadPresetJson(preset: ParameterPresetRecord): void {
                     >
                       <span class="material-symbols-outlined icon-sm">more_horiz</span>
                     </button>
-                    <mat-menu #presetMenu="matMenu" panelClass="ais-menu-panel">
+                    <mat-menu #presetMenu="matMenu" xPosition="before" class="ais-menu-panel">
                       <button mat-menu-item (click)="workbench.applyPreset(preset.id)">Apply</button>
                       <button mat-menu-item (click)="exportPreset(preset)">Export JSON</button>
                       <button mat-menu-item (click)="startRenamePreset(preset)">Rename</button>
@@ -728,9 +728,9 @@ function downloadPresetJson(preset: ParameterPresetRecord): void {
       gap: 8px;
       height: 40px;
       padding: 0 12px;
-      border-radius: var(--radius-md);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-radius: var(--glass-radius-card);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
     }
 
     .accordion-title {
@@ -790,9 +790,9 @@ function downloadPresetJson(preset: ParameterPresetRecord): void {
       justify-content: space-between;
       gap: 6px;
       padding: 6px 8px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-radius: var(--glass-radius-control);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
     }
 
     .preset-apply {
@@ -836,9 +836,9 @@ function downloadPresetJson(preset: ParameterPresetRecord): void {
       gap: 8px;
       min-height: 32px;
       padding: 4px 8px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-radius: var(--glass-radius-control);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
     }
 
     .expr-label {
@@ -904,9 +904,9 @@ function downloadPresetJson(preset: ParameterPresetRecord): void {
       flex-direction: column;
       gap: 6px;
       padding: 8px 10px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-radius: var(--glass-radius-control);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
     }
 
     .param-changed {
@@ -949,9 +949,9 @@ function downloadPresetJson(preset: ParameterPresetRecord): void {
       gap: 12px;
       min-height: 40px;
       padding: 6px 10px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-radius: var(--glass-radius-control);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
     }
 
     .mat-select {

@@ -137,25 +137,24 @@ const HAND_PRESET_OPTIONS: ReadonlyArray<{ id: ActiveHandPresetId; label: string
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
     :host {
-      display: block;
+      display: flex;
+      flex-direction: column;
+      max-height: var(--ais-dlg-max-h, calc(100dvh - 24px));
+      min-height: 0;
     }
 
     .ps-panel {
       display: flex;
       flex-direction: column;
-      max-height: 82dvh;
+      max-height: var(--ais-dlg-max-h, calc(100dvh - 24px));
+      min-height: 0;
       width: 100%;
       overflow: hidden;
     }
 
-    @media (min-width: 768px) {
-      .ps-panel {
-        max-height: calc(100dvh - 100px);
-      }
-    }
-
     .ps-body {
       flex: 1 1 auto;
+      min-height: 0;
       overflow-y: auto;
       padding: 14px;
       display: flex;
@@ -165,15 +164,15 @@ const HAND_PRESET_OPTIONS: ReadonlyArray<{ id: ActiveHandPresetId; label: string
 
     .ps-starters {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 6px;
     }
 
     .ps-bone-card {
       padding: 8px 10px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-radius: var(--glass-radius-control);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
       display: flex;
       flex-direction: column;
       gap: 6px;
@@ -191,19 +190,19 @@ const HAND_PRESET_OPTIONS: ReadonlyArray<{ id: ActiveHandPresetId; label: string
       flex-direction: column;
       gap: 10px;
       padding: 12px 14px 14px;
-      border-top: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-top: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
     }
 
     .ps-grid-2 {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       gap: 8px;
     }
 
     .ps-grid-3 {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 6px;
     }
 
@@ -211,11 +210,39 @@ const HAND_PRESET_OPTIONS: ReadonlyArray<{ id: ActiveHandPresetId; label: string
       display: flex;
       flex-direction: column;
       gap: 3px;
+      min-width: 0;
     }
 
     .ps-field__label {
       font-size: 10px;
       color: var(--v4-text-secondary);
+    }
+
+    @media (max-height: 560px) {
+      .ps-body {
+        padding: 10px 12px;
+        gap: 8px;
+      }
+      .ps-footer {
+        padding: 8px 12px 10px;
+        gap: 6px;
+      }
+    }
+
+    @media (max-height: 440px) {
+      .ps-panel {
+        overflow-y: auto;
+      }
+      .ps-panel > .ais-dlg__header {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        background: var(--glass-elevated-bg);
+      }
+      .ps-body {
+        flex: 0 0 auto;
+        overflow: visible;
+      }
     }
   `,
   template: `
@@ -269,7 +296,7 @@ const HAND_PRESET_OPTIONS: ReadonlyArray<{ id: ActiveHandPresetId; label: string
             }
 
             <!-- Quick pose starters + Mirror + Fingers -->
-            <div class="ais-card ais-card--padded" style="background: var(--v4-bg-stage); padding: 10px; display: flex; flex-direction: column; gap: 8px">
+            <div class="ais-card ais-card--padded" style="background: var(--glass-recessed-bg); padding: 10px; display: flex; flex-direction: column; gap: 8px">
               <div class="ais-row-between">
                 <span style="font-size: 11px; font-weight: 500; color: var(--v4-text-secondary)">Quick pose</span>
                 <div class="ais-row" style="gap: 4px">

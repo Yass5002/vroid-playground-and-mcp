@@ -17,22 +17,30 @@ import { BenchWorkbenchService, type PaletteAction } from '../services/bench-wor
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
     :host {
-      display: block;
+      display: flex;
+      flex-direction: column;
+      max-height: var(--ais-dlg-max-h, calc(100dvh - 24px));
+      min-height: 0;
     }
 
     .cp-shell {
+      display: flex;
+      flex-direction: column;
+      max-height: var(--ais-dlg-max-h, calc(100dvh - 24px));
+      min-height: 0;
       width: 100%;
       overflow: hidden;
-      background: var(--color-v3-dialog-surface);
+      background: transparent;
       color: var(--v4-text-primary);
     }
 
     .cp-search {
+      flex-shrink: 0;
       display: flex;
       align-items: center;
       gap: 10px;
       padding: 0 14px;
-      border-bottom: 1px solid var(--v4-border-subtle);
+      border-bottom: 1px solid var(--glass-rim-outer);
     }
 
     .cp-search__input {
@@ -51,7 +59,9 @@ import { BenchWorkbenchService, type PaletteAction } from '../services/bench-wor
     }
 
     .cp-list {
-      max-height: 360px;
+      flex: 1 1 auto;
+      min-height: 0;
+      max-height: min(360px, calc(100dvh - 108px));
       overflow-y: auto;
       padding: 6px;
     }
@@ -75,11 +85,12 @@ import { BenchWorkbenchService, type PaletteAction } from '../services/bench-wor
     }
 
     .cp-item:hover {
-      background: var(--v4-bg-hover);
+      background: var(--glass-interactive-hover);
     }
 
     .cp-item--active {
-      background: var(--v4-bg-active);
+      background: var(--glass-active-bg);
+      box-shadow: inset 0 0 0 1px var(--glass-rim-active);
     }
 
     .cp-item__left {

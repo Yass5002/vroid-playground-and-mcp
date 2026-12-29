@@ -9,10 +9,16 @@ import { BenchWorkbenchService } from '../services/bench-workbench.service';
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
     :host {
-      display: block;
+      display: flex;
+      flex-direction: column;
+      max-height: 100%;
+      min-height: 0;
     }
 
     .pd-form {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
       padding: 16px 20px 20px;
       display: flex;
       flex-direction: column;

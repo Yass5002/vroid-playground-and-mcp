@@ -92,9 +92,20 @@ const MOBILE_TABS: ReadonlyArray<{ id: SheetTab; label: string; icon: string }> 
         pointer-events: auto;
         display: grid;
         grid-template-columns: repeat(4, minmax(0, 1fr));
-        padding: 4px 8px calc(6px + env(safe-area-inset-bottom, 0px));
-        border-top-left-radius: var(--radius-lg);
-        border-top-right-radius: var(--radius-lg);
+        gap: 2px;
+        margin: 0 calc(8px + env(safe-area-inset-right, 0px))
+          max(8px, env(safe-area-inset-bottom, 0px))
+          calc(8px + env(safe-area-inset-left, 0px));
+        padding: 4px 6px;
+        border-radius: 18px;
+      }
+
+      @media (max-height: 440px) {
+        .ais-mobile-dock {
+          margin-bottom: max(6px, env(safe-area-inset-bottom, 0px));
+          padding: 2px 6px;
+          border-radius: 14px;
+        }
       }
 
       .ais-mobile-dock__btn {
@@ -103,9 +114,9 @@ const MOBILE_TABS: ReadonlyArray<{ id: SheetTab; label: string; icon: string }> 
         align-items: center;
         justify-content: center;
         gap: 2px;
-        min-height: 48px;
+        min-height: 46px;
         border: 0;
-        border-radius: var(--radius-sm);
+        border-radius: 13px;
         background: transparent;
         color: var(--v4-text-secondary);
         font: 500 11px/14px var(--font-family-ui);
@@ -114,21 +125,43 @@ const MOBILE_TABS: ReadonlyArray<{ id: SheetTab; label: string; icon: string }> 
                     background-color var(--duration-fast) var(--ease-v4-out);
       }
 
+      @media (max-height: 440px) {
+        .ais-mobile-dock__btn {
+          min-height: 44px;
+          flex-direction: row;
+          gap: 5px;
+        }
+      }
+
       .ais-mobile-dock__btn.is-active,
       .ais-mobile-dock__btn:hover {
         color: var(--v4-text-primary);
-        background: var(--v4-bg-hover);
+        background: var(--glass-interactive-hover);
+      }
+
+      .ais-mobile-dock__btn:focus-visible {
+        outline: 2px solid var(--v4-composer-focus-ring);
+        outline-offset: -2px;
       }
 
       .ais-mobile-sheet__drawer {
         pointer-events: auto;
         display: flex;
         flex-direction: column;
-        height: min(56dvh, 480px, calc(100dvh - 88px));
-        border-top-left-radius: var(--radius-lg);
-        border-top-right-radius: var(--radius-lg);
+        height: min(56dvh, 480px, calc(100dvh - 76px));
+        border-top-left-radius: 22px;
+        border-top-right-radius: 22px;
+        border-bottom-left-radius: 0;
+        border-bottom-right-radius: 0;
+        border-bottom: 0;
         padding-bottom: env(safe-area-inset-bottom, 0px);
         transition: transform var(--duration-normal) var(--ease-m3-emphasized);
+      }
+
+      @media (max-height: 480px) {
+        .ais-mobile-sheet__drawer {
+          height: min(72dvh, calc(100dvh - 54px));
+        }
       }
 
       .ais-mobile-sheet__drawer.is-dragging {
@@ -140,17 +173,17 @@ const MOBILE_TABS: ReadonlyArray<{ id: SheetTab; label: string; icon: string }> 
         display: flex;
         align-items: center;
         justify-content: center;
-        min-height: 28px;
+        min-height: 30px;
         flex-shrink: 0;
         touch-action: none;
         cursor: grab;
       }
 
       .ais-mobile-sheet__pill {
-        width: 36px;
+        width: 38px;
         height: 4px;
         border-radius: var(--radius-pill);
-        background: var(--v4-border-strong);
+        background: var(--glass-rim-strong);
       }
 
       .ais-mobile-sheet__close {

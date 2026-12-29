@@ -49,11 +49,15 @@ const SHORTCUT_GROUPS: ReadonlyArray<{ title: string; items: ShortcutRow[] }> = 
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
     :host {
-      display: block;
+      display: flex;
+      flex-direction: column;
+      max-height: 100%;
+      min-height: 0;
     }
 
     .sc-body {
-      max-height: 70vh;
+      flex: 1 1 auto;
+      min-height: 0;
       overflow-y: auto;
       padding: 16px 20px 20px;
       display: flex;
@@ -63,9 +67,9 @@ const SHORTCUT_GROUPS: ReadonlyArray<{ title: string; items: ShortcutRow[] }> = 
 
     .sc-list {
       margin-top: 6px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--v4-border-subtle);
-      background: var(--v4-bg-stage);
+      border-radius: var(--glass-radius-card);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-recessed-bg);
       overflow: hidden;
     }
 

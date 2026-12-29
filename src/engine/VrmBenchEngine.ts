@@ -1115,6 +1115,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     drawInspectOverlay2D({
       ctx,
       rect: { x: 0, y: 0, width: cssW, height: cssH },
+      safeInset: this.viewportInset,
       fontScale: 1,
       camera: this.activeCamera,
       target: this.controls.target,
@@ -4681,6 +4682,17 @@ export class VrmBenchEngine implements EngineLifecycle {
       this.transitionActive = false;
     }
 
+    const prevViewportInset = { ...this.viewportInset };
+    const hadViewportInset =
+      prevViewportInset.left > 0 ||
+      prevViewportInset.right > 0 ||
+      prevViewportInset.top > 0 ||
+      prevViewportInset.bottom > 0;
+    if (hadViewportInset) {
+      this.viewportInset = { left: 0, right: 0, top: 0, bottom: 0 };
+      this.updateCameraProjectionMatrices();
+    }
+
     this.controls.update();
 
     // Sample pose and ensure 3D height ruler matches screenshot toggle before WebGL draw
@@ -5035,9 +5047,13 @@ export class VrmBenchEngine implements EngineLifecycle {
       }
     }
 
-    // Restore live ruler visibility and re-render live frame (including live wireframe if enabled)
+    // Restore live ruler visibility, viewport inset, and re-render live frame (including live wireframe if enabled)
     this.heightRuler.setVisible(prevRulerVis);
-    if (wasLiveWireframe || pass !== 'beauty' || prevRulerVis !== showHeightRuler) {
+    if (hadViewportInset) {
+      this.viewportInset = prevViewportInset;
+      this.updateCameraProjectionMatrices();
+    }
+    if (hadViewportInset || wasLiveWireframe || pass !== 'beauty' || prevRulerVis !== showHeightRuler) {
       this.renderLiveFrame();
     }
 

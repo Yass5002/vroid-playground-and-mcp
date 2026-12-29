@@ -32,38 +32,85 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
   styles: `
     .app-shell {
       position: relative;
-      display: flex;
-      flex-direction: column;
       width: 100%;
       height: 100dvh;
       overflow: hidden;
-      padding-top: env(safe-area-inset-top, 0px);
-      padding-right: env(safe-area-inset-right, 0px);
-      padding-left: env(safe-area-inset-left, 0px);
       background: var(--v4-bg-stage);
       color: var(--v4-text-primary);
+      --stage-top-inset: calc(60px + env(safe-area-inset-top, 0px));
+      --stage-right-inset: calc(8px + env(safe-area-inset-right, 0px));
+      --stage-bottom-inset: calc(70px + env(safe-area-inset-bottom, 0px));
+      --stage-left-inset: calc(8px + env(safe-area-inset-left, 0px));
+    }
+
+    @media (max-height: 440px) and (max-width: 767px) {
+      .app-shell {
+        --stage-top-inset: calc(52px + env(safe-area-inset-top, 0px));
+        --stage-bottom-inset: calc(60px + env(safe-area-inset-bottom, 0px));
+      }
+    }
+
+    @media (min-width: 768px) {
+      .app-shell {
+        --stage-top-inset: 72px;
+        --stage-right-inset: 12px;
+        --stage-bottom-inset: 12px;
+        --stage-left-inset: 12px;
+      }
+
+      .app-shell.is-sidebar-open {
+        --stage-right-inset: calc(min(var(--sidebar-w, 340px), 46vw, 560px) + 24px);
+      }
+
+      .app-shell.has-timeline {
+        --stage-bottom-inset: 72px;
+      }
     }
 
     .app-hidden-input {
       display: none;
     }
 
+    .app-stage-full {
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      display: flex;
+      min-width: 0;
+      min-height: 0;
+    }
+
     .app-header {
-      z-index: 20;
+      position: absolute;
+      top: calc(8px + env(safe-area-inset-top, 0px));
+      left: calc(8px + env(safe-area-inset-left, 0px));
+      right: calc(8px + env(safe-area-inset-right, 0px));
+      z-index: var(--z-header);
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      height: 52px;
-      flex-shrink: 0;
-      padding: 0 12px;
-      background: var(--v4-bg-stage);
-      border-bottom: 1px solid var(--v4-border-subtle);
+      gap: 10px;
+      height: 44px;
+      padding: 0 8px 0 14px;
+      border-radius: 14px;
     }
 
-    @media (min-width: 640px) {
+    @media (max-height: 440px) and (max-width: 767px) {
       .app-header {
-        padding: 0 16px;
+        top: calc(6px + env(safe-area-inset-top, 0px));
+        height: 40px;
+      }
+    }
+
+    @media (min-width: 768px) {
+      .app-header {
+        top: 12px;
+        left: 12px;
+        right: 12px;
+        height: 48px;
+        gap: 12px;
+        padding: 0 12px 0 16px;
+        border-radius: var(--glass-radius-bar);
       }
     }
 
@@ -77,13 +124,19 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
     .app-header__title {
       margin: 0;
       font-family: var(--font-family-display);
-      font-size: 15px;
-      font-weight: 500;
+      font-size: 14.5px;
+      font-weight: 600;
       line-height: 20px;
-      letter-spacing: -0.01em;
+      letter-spacing: -0.015em;
       white-space: nowrap;
       flex-shrink: 0;
       color: var(--v4-text-primary);
+    }
+
+    @media (min-width: 768px) {
+      .app-header__title {
+        font-size: 15px;
+      }
     }
 
     .app-header__offline {
@@ -93,7 +146,8 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
       height: 22px;
       padding: 0 8px;
       border-radius: var(--radius-pill);
-      background: var(--v4-bg-subtle-strong);
+      background: var(--glass-recessed-strong);
+      border: 1px solid var(--glass-rim-outer);
       color: var(--v4-text-secondary);
       font-size: 11px;
       font-weight: 500;
@@ -107,8 +161,9 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
       height: 30px;
       padding: 0 11px;
       border-radius: var(--radius-pill);
-      border: 1px solid var(--v4-border-strong);
-      background: var(--v4-bg-elevated);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--glass-interactive-bg);
+      box-shadow: inset 0 1px 0 var(--glass-rim-specular);
       color: var(--v4-text-primary);
       font-family: var(--font-family-ui);
       font-size: 12px;
@@ -117,12 +172,13 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
       white-space: nowrap;
       cursor: pointer;
       transition: background-color var(--duration-fast) var(--ease-v4-out),
-                  border-color var(--duration-fast) var(--ease-v4-out);
+                  border-color var(--duration-fast) var(--ease-v4-out),
+                  box-shadow var(--duration-fast) var(--ease-v4-out);
     }
 
     .app-header__ai-btn:hover {
-      background: var(--v4-bg-hover);
-      border-color: var(--v4-text-secondary);
+      background: var(--glass-interactive-hover);
+      border-color: var(--glass-rim-strong);
     }
 
     .app-header__ai-btn:focus-visible {
@@ -167,7 +223,7 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
       width: 1px;
       height: 16px;
       margin: 0 2px;
-      background: var(--v4-border-subtle);
+      background: var(--glass-rim-outer);
       flex-shrink: 0;
     }
 
@@ -187,27 +243,14 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
         display: inline-flex;
       }
     }
-
-    .app-main {
-      position: relative;
-      display: flex;
-      flex: 1 1 auto;
-      min-height: 0;
-      overflow: hidden;
-    }
-
-    .app-stage-col {
-      position: relative;
-      display: flex;
-      flex-direction: column;
-      flex: 1 1 auto;
-      min-height: 0;
-      min-width: 0;
-      overflow: hidden;
-    }
   `,
   template: `
-    <div class="app-shell">
+    <div
+      class="app-shell"
+      [class.is-sidebar-open]="state.desktopPanelOpen()"
+      [class.has-timeline]="workbench.hasDesktopTimeline()"
+      [style.--sidebar-w.px]="state.desktopPanelWidth()"
+    >
       <!-- Hidden native file inputs (permissive accept on models/animations for mobile pickers) -->
       <input
         #modelInput
@@ -231,8 +274,13 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
         (change)="onReferenceFileChange($event)"
       />
 
-      <!-- 52px Clean AI Studio Top Bar -->
-      <header class="app-header">
+      <!-- Full-Bleed 3D Stage Canvas (extends edge-to-edge under every floating glass island) -->
+      <main class="app-stage-full">
+        <vrm-viewport-canvas />
+      </main>
+
+      <!-- Floating Optical Frosted Glass Top Bar -->
+      <header class="app-header ais-glass-shell">
         <div class="app-header__left">
           <h1 class="app-header__title">{{ appName }}</h1>
           @if (!state.isOnline()) {
@@ -246,6 +294,7 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
               type="button"
               class="app-header__ai-btn"
               matTooltip="Pair this device with your local AI bridge"
+              matTooltipPosition="below"
               (click)="openPairDialog()"
             >
               <span class="app-header__ai-dot app-header__ai-dot--warn"></span>
@@ -261,6 +310,7 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
                   ? 'AI agent connected (' + (state.bridgeMode() || 'bridge') + ')'
                   : 'Connect an AI agent (' + (state.bridgeMode() || 'bridge') + ')'
               "
+              matTooltipPosition="below"
               (click)="openConnectAi()"
             >
               <span
@@ -282,6 +332,7 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
             class="ais-icon-btn app-desktop-only"
             aria-label="Keyboard shortcuts"
             matTooltip="Keyboard shortcuts (?)"
+            matTooltipPosition="below"
             (click)="openShortcuts()"
           >
             <span class="material-symbols-outlined icon-md">keyboard</span>
@@ -292,6 +343,7 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
             class="ais-icon-btn"
             [attr.aria-label]="state.theme() === 'light' ? 'Dark mode' : 'Light mode'"
             [matTooltip]="state.theme() === 'light' ? 'Dark mode' : 'Light mode'"
+            matTooltipPosition="below"
             (click)="toggleTheme()"
           >
             <span class="material-symbols-outlined icon-md">
@@ -304,6 +356,7 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
             class="ais-icon-btn app-desktop-only"
             [attr.aria-label]="state.desktopPanelOpen() ? 'Hide sidebar' : 'Show sidebar'"
             [matTooltip]="state.desktopPanelOpen() ? 'Hide sidebar (B)' : 'Show sidebar (B)'"
+            matTooltipPosition="below"
             (click)="toggleDesktopPanel()"
           >
             <span class="material-symbols-outlined icon-md">
@@ -313,19 +366,15 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
         </div>
       </header>
 
-      <!-- 2-Pane Workbench Main: Viewport (+ Desktop Timeline) + Resizable Right Inspector -->
-      <main class="app-main">
-        <div class="app-stage-col">
-          <vrm-viewport-canvas />
-          <app-desktop-timeline />
-        </div>
+      <!-- Floating Desktop Timeline Capsule (bottom-left to left of right inspector island) -->
+      <app-desktop-timeline />
 
-        <app-side-panel>
-          <app-inspector-tabs />
-        </app-side-panel>
-      </main>
+      <!-- Floating Right Inspector Glass Island (desktop >= 768px) -->
+      <app-side-panel>
+        <app-inspector-tabs />
+      </app-side-panel>
 
-      <!-- Mobile (<768px) Frosted Adaptive Bottom Sheet -->
+      <!-- Mobile (<768px) Floating Frosted Dock + Adaptive Bottom Sheet -->
       <app-bottom-sheet>
         <app-inspector-tabs />
       </app-bottom-sheet>
