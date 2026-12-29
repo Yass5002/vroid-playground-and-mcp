@@ -8,8 +8,12 @@ import { VRMLookAtQuaternionProxy } from '@pixiv/three-vrm-animation';
 import {
   analyzeMotionClip,
   buildCase4Report,
+  buildPbikSkeletonSpecFromVrm,
+  computePbikComReport,
   DEFAULT_AVATAR_TRANSFORM,
   DEFAULT_INSPECT_SETTINGS,
+  DEFAULT_PBIK_PINS,
+  DEFAULT_POSE_SCULPT_AIDS,
   DEFAULT_RETARGET_CONFIG,
   detachSpringBoneGuard,
   EMPTY_ANIMATION_STATE,
@@ -19,11 +23,16 @@ import {
   getMirroredBoneName,
   hasActivePolishEdits,
   isVrmRepairPatchNoop,
+  jsonTimelineToSourceMotion,
   mirrorCanonicalEulerDeg,
   normalizeRetargetConfig,
+  parseJsonTimeline,
+  PBIK_EFFECTOR_IDS,
+  PBIK_POLE_IDS,
   profileVrmAvatar,
   RetargetPipelineError,
   retargetSourceMotion,
+  solvePbikFullBody,
   syncSpringBoneGuard,
   VRM_HUMAN_BONE_NAMES,
   type ActiveAnimationLayer,
@@ -39,21 +48,38 @@ import {
   type CameraState,
   type ClipDiagnosticsReport,
   type DprPreset,
+  type ExpressionTrackWindow,
+  type FootPinConstraint,
   type InspectSettings,
   type LoadedAnimationClipInfo,
   type LoadedModelInfo,
   type LookParameterSection,
   type LookState,
   type ModelHealthReport,
+  type PbikComReport,
+  type PbikEffectorId,
+  type PbikEffectorTarget,
+  type PbikHandleId,
+  type PbikPinMap,
+  type PbikPoleId,
+  type PbikSkeletonSpec,
   type PerformanceStats,
   type PoseKeyframe,
+  type PoseKeyframeBlendMode,
   type PoseKeyframeMask,
+  type PoseSculptAids,
+  type PoseSculptGizmoMode,
+  type PoseSculptGizmoSpace,
+  type PoseSculptKeyframeSummary,
+  type PoseSculptMode,
   type PoseSculptPresetId,
   type PoseSculptState,
+  type PoseSequenceInterpolation,
   type PoseTelemetry,
   type PoseTweakEase,
   type ReferenceMediaState,
   type RetargetConfig,
+  type RigMetrics,
   type ScreenshotPass,
   type ScreenshotResult,
   type ThemeMode,
@@ -93,7 +119,11 @@ import {
   measureModelDebugMetrics,
   type ParameterApplyError,
 } from './lookParameters';
-import { buildPoseSculptPresetBones } from './poseSculptPresets';
+import {
+  buildPoseSculptPresetBones,
+  getPoseSculptFullBodyStarter,
+} from './poseSculptPresets';
+import { SculptRigOverlay, type GhostSkeletonFrame } from './sculptRigOverlay';
 import {
   computePoseTelemetry,
   measureRestSoleBaseline,
@@ -392,14 +422,42 @@ export class VrmBenchEngine implements EngineLifecycle {
   private clipSeq = 0;
   private lastAnimEmitMs = 0;
 
-  // Live Freeze & Pose Sculpt session state (canonical VRM 1.0 XYZ Euler degrees)
+  // Full-Body PBIK Sculpt Studio session state (canonical VRM 1.0 XYZ Euler degrees + world hips)
+  private readonly sculptOverlay: SculptRigOverlay;
   private sculptActive = false;
   private sculptClipId: string | null = null;
+  private sculptIsScratchClip = false;
   private sculptTimeSec = 0;
-  private sculptMask: PoseKeyframeMask = 'armsAndHands';
+  private sculptMask: PoseKeyframeMask = 'fullBody';
+  private sculptMode: PoseSculptMode = 'ik';
+  private sculptGizmoMode: PoseSculptGizmoMode = 'translate';
+  private sculptGizmoSpace: PoseSculptGizmoSpace = 'world';
+  private sculptSelectedHandle: PbikHandleId | null = 'hips';
+  private sculptSelectedBone: VrmHumanBoneName | null = null;
+  private sculptPins: PbikPinMap = { ...DEFAULT_PBIK_PINS };
+  private sculptAids: PoseSculptAids = { ...DEFAULT_POSE_SCULPT_AIDS };
+  private sculptSkeletonSpec: PbikSkeletonSpec | null = null;
+  private sculptHipsRestPos: [number, number, number] = [0, 0.9, 0];
+  private sculptHipsBasePos: [number, number, number] = [0, 0.9, 0];
+  private sculptHipsCurrentPos: [number, number, number] = [0, 0.9, 0];
+  private sculptPinnedAnchors: Partial<Record<PbikEffectorId, [number, number, number]>> = {};
+  private sculptPoleTargets: Partial<Record<PbikPoleId, [number, number, number]>> = {};
+  private sculptCom: PbikComReport | null = null;
   private sculptSnapshot: Partial<Record<VrmHumanBoneName, [number, number, number]>> = {};
   private sculptCurrent: Partial<Record<VrmHumanBoneName, [number, number, number]>> = {};
   private sculptPresentBones: VrmHumanBoneName[] = [];
+  private sculptUndoStack: Array<{
+    bones: Partial<Record<VrmHumanBoneName, [number, number, number]>>;
+    hipsPos: [number, number, number];
+    pins: PbikPinMap;
+  }> = [];
+  private sculptRedoStack: Array<{
+    bones: Partial<Record<VrmHumanBoneName, [number, number, number]>>;
+    hipsPos: [number, number, number];
+    pins: PbikPinMap;
+  }> = [];
+  private sculptPrevTransformMode: TransformMode = 'view';
+  private lastSculptDragEmitMs = 0;
 
   // Frame loop & software-WebGL pacing state
   private disposed = false;
@@ -679,6 +737,102 @@ export class VrmBenchEngine implements EngineLifecycle {
       this.emitAvatarTransform();
     });
 
+    // Full-Body PBIK Sculpt Studio 3D rig, gizmo, CoM, motion trail & onion-skin overlay
+    this.sculptOverlay = new SculptRigOverlay(
+      this.scene,
+      this.activeCamera,
+      canvas,
+      isCoarsePointerDevice(),
+      {
+        onSelectHandle: (handle) => {
+          this.sculptSelectedHandle = handle;
+          this.refreshSculptMotionTrail();
+          this.emitPoseSculptState();
+        },
+        onSelectFkBone: (bone) => {
+          this.sculptSelectedBone = bone;
+          this.emitPoseSculptState();
+        },
+        onDragStart: () => {
+          this.pushSculptUndoSnapshot();
+          this.captureSculptPinnedAnchors();
+        },
+        onDragMove: (handle, worldPos, worldQuat) => {
+          const isPole = (PBIK_POLE_IDS as readonly string[]).includes(handle);
+          if (isPole) {
+            const poleId = handle as PbikPoleId;
+            this.sculptPoleTargets[poleId] = worldPos;
+            const pairedEffector: PbikEffectorId =
+              poleId === 'leftKneePole'
+                ? 'leftFoot'
+                : poleId === 'rightKneePole'
+                  ? 'rightFoot'
+                  : poleId === 'leftElbowPole'
+                    ? 'leftHand'
+                    : 'rightHand';
+            this.solvePoseSculptIkInternal({
+              activeEffector: pairedEffector,
+              poleTargets: { [poleId]: worldPos },
+              pushUndo: false,
+              throttleEmit: true,
+            });
+          } else {
+            const effId = handle as PbikEffectorId;
+            const target: PbikEffectorTarget = {
+              position: worldPos,
+              ...(worldQuat ? { rotation: worldQuat } : {}),
+            };
+            this.solvePoseSculptIkInternal({
+              effectors: { [effId]: target },
+              activeEffector: effId,
+              pushUndo: false,
+              throttleEmit: true,
+            });
+          }
+        },
+        onDragEnd: () => {
+          this.captureSculptPinnedAnchors();
+          this.emitPoseSculptState();
+        },
+        onFkBoneRotateStart: () => {
+          this.pushSculptUndoSnapshot();
+        },
+        onFkBoneRotateChange: (bone) => {
+          const deg = this.readCanonicalBoneEulerDeg(bone);
+          if (deg) {
+            this.sculptCurrent[bone] = [deg[0], deg[1], deg[2]];
+            if (this.sculptAids.symmetry && (bone.startsWith('left') || bone.startsWith('right'))) {
+              const mirroredBone = getMirroredBoneName(bone);
+              const mirroredDeg = mirrorCanonicalEulerDeg(deg);
+              if (this.writeCanonicalBoneEulerDeg(mirroredBone, mirroredDeg)) {
+                this.sculptCurrent[mirroredBone] = mirroredDeg;
+              }
+            }
+          }
+          this.currentVrm?.update(0);
+          this.avatarRoot.updateMatrixWorld(true);
+          this.refreshSculptComAndOverlay();
+          this.renderLiveFrame();
+          const now = performance.now();
+          if (now - this.lastSculptDragEmitMs >= 32) {
+            this.lastSculptDragEmitMs = now;
+            this.emitPoseSculptState();
+          }
+        },
+        onFkBoneRotateEnd: () => {
+          this.emitPoseSculptState();
+        },
+        onOrbitLockChange: (locked) => {
+          this.isGizmoDragging = locked;
+          this.controls.enabled = !locked;
+          if (locked) this.transitionActive = false;
+        },
+        onRequestRender: () => {
+          if (!this.disposed) this.renderLiveFrame();
+        },
+      },
+    );
+
     // GLTFLoader with VRM plugin
     this.gltfLoader = new GLTFLoader();
     this.gltfLoader.register((parser) => new VRMLoaderPlugin(parser));
@@ -722,12 +876,18 @@ export class VrmBenchEngine implements EngineLifecycle {
         this.pointerDownX = e.clientX;
         this.pointerDownY = e.clientY;
         this.pointerDownTime = performance.now();
+        if (this.sculptActive && this.sculptOverlay.handlePointerDown(e)) {
+          return;
+        }
       }
     };
 
     this.boundPointerUp = (e: PointerEvent) => {
       const wasSingle = this.activePointerCount === 1;
       this.activePointerCount = Math.max(0, this.activePointerCount - 1);
+      if (this.sculptActive && this.sculptOverlay.handlePointerUp(e)) {
+        return;
+      }
       if (!wasSingle || this.isGizmoDragging) return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
 
@@ -771,6 +931,11 @@ export class VrmBenchEngine implements EngineLifecycle {
     };
 
     this.boundPointerMove = (e: PointerEvent) => {
+      if (this.sculptActive) {
+        if (this.sculptOverlay.handlePointerMove(e)) {
+          return;
+        }
+      }
       if (!this.wardrobePickMode || !this.currentVrm) return;
       if (e.pointerType === 'touch' || e.buttons !== 0 || this.isGizmoDragging) return;
       const now = performance.now();
@@ -808,6 +973,7 @@ export class VrmBenchEngine implements EngineLifecycle {
 
     this.boundPointerCancel = () => {
       this.activePointerCount = 0;
+      this.sculptOverlay.handlePointerCancel();
     };
 
     canvas.addEventListener('pointerdown', this.boundPointerDown);
@@ -832,7 +998,9 @@ export class VrmBenchEngine implements EngineLifecycle {
   private applyPixelRatio(): void {
     this.currentDpr = Number(this.computeTargetDpr().toFixed(2));
     this.renderer.setPixelRatio(this.currentDpr);
-    this.transformControls.setSize(isCoarsePointerDevice() ? 1.25 : 0.9);
+    const coarse = isCoarsePointerDevice();
+    this.transformControls.setSize(coarse ? 1.25 : 0.9);
+    this.sculptOverlay?.setCoarsePointer(coarse);
     this.callbacks.onPerfUpdate?.({
       fps: Math.round(1000 / Math.max(this.emaFrameMs, 1)),
       frameMs: Number(this.emaFrameMs.toFixed(1)),
@@ -1160,6 +1328,10 @@ export class VrmBenchEngine implements EngineLifecycle {
       isInspect && Boolean(this.inspectSettings.wireframe),
     );
     this.wardrobeController.syncHighlightTransform();
+    if (this.sculptActive && this.animPlaying) {
+      this.sculptTimeSec = this.getCurrentClipTime();
+      this.sculptOverlay.syncFromVrm(this.sculptCom);
+    }
     if (!isInspect) {
       this.studioRoom.updateBeforeRender({
         renderer: this.renderer,
@@ -1174,6 +1346,7 @@ export class VrmBenchEngine implements EngineLifecycle {
           this.originGizmo.group,
           this.heightRuler.group,
           this.transformHelper,
+          this.sculptOverlay.root,
           this.shadowPlane,
         ],
       });
@@ -2643,6 +2816,14 @@ export class VrmBenchEngine implements EngineLifecycle {
             patch?.poseTweaks !== undefined ? patch.poseTweaks : prevConfig.poseTweaks,
           poseKeyframes:
             patch?.poseKeyframes !== undefined ? patch.poseKeyframes : prevConfig.poseKeyframes,
+          poseKeyframeMode:
+            patch?.poseKeyframeMode !== undefined
+              ? patch.poseKeyframeMode
+              : prevConfig.poseKeyframeMode,
+          poseSequence:
+            patch?.poseSequence !== undefined
+              ? { ...prevConfig.poseSequence, ...patch.poseSequence }
+              : prevConfig.poseSequence,
           grounding: mergedGrounding,
           denoise:
             patch?.denoise !== undefined
@@ -2743,6 +2924,8 @@ export class VrmBenchEngine implements EngineLifecycle {
 
         record.clip = bound.clip;
         record.additiveClip = null;
+        record.source.boneCount = bound.boneCount;
+        record.source.expressionCount = bound.expressionCount;
         record.info = {
           ...record.info,
           duration: Number(bound.duration.toFixed(4)),
@@ -2955,29 +3138,540 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.callbacks.onPoseSculptChange?.(this.getPoseSculptState());
   }
 
+  private isCurrentVrm0(): boolean {
+    return this.currentVrm?.meta?.metaVersion === '0';
+  }
+
+  private worldToCanonicalPoint(world: readonly [number, number, number]): [number, number, number] {
+    this.avatarRoot.updateMatrixWorld(true);
+    const inv = new THREE.Matrix4().copy(this.avatarRoot.matrixWorld).invert();
+    const v = new THREE.Vector3(world[0], world[1], world[2]).applyMatrix4(inv);
+    // Both VRM 0.x (after VRMUtils.rotateVRM0) and VRM 1.0 face +Z with +X left inside avatarRoot.
+    return [v.x, v.y, v.z];
+  }
+
+  private canonicalToWorldPoint(canon: readonly [number, number, number]): [number, number, number] {
+    this.avatarRoot.updateMatrixWorld(true);
+    const v = new THREE.Vector3(canon[0], canon[1], canon[2]).applyMatrix4(this.avatarRoot.matrixWorld);
+    return [v.x, v.y, v.z];
+  }
+
+  private worldToCanonicalQuat(
+    worldQ: readonly [number, number, number, number],
+  ): [number, number, number, number] {
+    this.avatarRoot.updateMatrixWorld(true);
+    const rootQ = new THREE.Quaternion();
+    this.avatarRoot.getWorldQuaternion(rootQ);
+    const q = new THREE.Quaternion(worldQ[0], worldQ[1], worldQ[2], worldQ[3]).normalize();
+    q.premultiply(rootQ.invert()).normalize();
+    return [q.x, q.y, q.z, q.w];
+  }
+
+  private readCanonicalHipsPos(): [number, number, number] {
+    const node = this.currentVrm?.humanoid?.getNormalizedBoneNode('hips');
+    if (!node) return [...this.sculptHipsRestPos];
+    if (this.isCurrentVrm0()) {
+      return [-node.position.x, node.position.y, -node.position.z];
+    }
+    return [node.position.x, node.position.y, node.position.z];
+  }
+
+  private writeCanonicalHipsPos(pos: readonly [number, number, number]): void {
+    const node = this.currentVrm?.humanoid?.getNormalizedBoneNode('hips');
+    if (!node) return;
+    if (this.isCurrentVrm0()) {
+      node.position.set(-pos[0], pos[1], -pos[2]);
+    } else {
+      node.position.set(pos[0], pos[1], pos[2]);
+    }
+  }
+
+  private buildCanonicalPoseQuatsFromCurrent(): Partial<Record<VrmHumanBoneName, THREE.Quaternion>> {
+    const out: Partial<Record<VrmHumanBoneName, THREE.Quaternion>> = {};
+    const deg2rad = Math.PI / 180;
+    const euler = new THREE.Euler(0, 0, 0, 'XYZ');
+    for (const bone of this.sculptPresentBones) {
+      const deg = this.sculptCurrent[bone];
+      if (!deg) continue;
+      euler.set(deg[0] * deg2rad, deg[1] * deg2rad, deg[2] * deg2rad, 'XYZ');
+      out[bone] = new THREE.Quaternion().setFromEuler(euler).normalize();
+    }
+    return out;
+  }
+
+  private captureSculptPinnedAnchors(): void {
+    if (!this.currentVrm?.humanoid) return;
+    this.avatarRoot.updateMatrixWorld(true);
+    const boneMap: Record<PbikEffectorId, VrmHumanBoneName> = {
+      hips: 'hips',
+      chest: 'chest',
+      head: 'head',
+      leftHand: 'leftHand',
+      rightHand: 'rightHand',
+      leftFoot: 'leftFoot',
+      rightFoot: 'rightFoot',
+    };
+    const next: Partial<Record<PbikEffectorId, [number, number, number]>> = {};
+    const v = new THREE.Vector3();
+    for (const id of PBIK_EFFECTOR_IDS) {
+      const node = this.currentVrm.humanoid.getNormalizedBoneNode(boneMap[id]);
+      if (!node) continue;
+      node.getWorldPosition(v);
+      next[id] = this.worldToCanonicalPoint([v.x, v.y, v.z]);
+    }
+    this.sculptPinnedAnchors = next;
+  }
+
+  private cloneSculptBones(
+    src: Partial<Record<VrmHumanBoneName, [number, number, number]>>,
+  ): Partial<Record<VrmHumanBoneName, [number, number, number]>> {
+    const out: Partial<Record<VrmHumanBoneName, [number, number, number]>> = {};
+    for (const [k, v] of Object.entries(src) as Array<
+      [VrmHumanBoneName, [number, number, number] | undefined]
+    >) {
+      if (v) out[k] = [v[0], v[1], v[2]];
+    }
+    return out;
+  }
+
+  private pushSculptUndoSnapshot(): void {
+    this.sculptUndoStack.push({
+      bones: this.cloneSculptBones(this.sculptCurrent),
+      hipsPos: [
+        this.sculptHipsCurrentPos[0],
+        this.sculptHipsCurrentPos[1],
+        this.sculptHipsCurrentPos[2],
+      ],
+      pins: { ...this.sculptPins },
+    });
+    if (this.sculptUndoStack.length > 50) {
+      this.sculptUndoStack.shift();
+    }
+    this.sculptRedoStack = [];
+  }
+
+  private applySculptSnapshotState(snap: {
+    bones: Partial<Record<VrmHumanBoneName, [number, number, number]>>;
+    hipsPos: [number, number, number];
+    pins: PbikPinMap;
+  }): void {
+    this.sculptCurrent = this.cloneSculptBones(snap.bones);
+    this.sculptHipsCurrentPos = [snap.hipsPos[0], snap.hipsPos[1], snap.hipsPos[2]];
+    this.sculptPins = { ...snap.pins };
+
+    this.writeCanonicalHipsPos(this.sculptHipsCurrentPos);
+    for (const bone of this.sculptPresentBones) {
+      const deg = this.sculptCurrent[bone];
+      if (deg) {
+        this.writeCanonicalBoneEulerDeg(bone, deg);
+      }
+    }
+    this.avatarRoot.updateMatrixWorld(true);
+    this.currentVrm?.update(0);
+    this.avatarRoot.updateMatrixWorld(true);
+    this.captureSculptPinnedAnchors();
+    this.refreshSculptComAndOverlay();
+    this.renderLiveFrame();
+    this.emitPoseSculptState();
+  }
+
+  private toWorldComReport(canonCom: PbikComReport | null): PbikComReport | null {
+    if (!canonCom) return null;
+    const worldPos = this.canonicalToWorldPoint(canonCom.worldPos);
+    const floorProj = this.canonicalToWorldPoint(canonCom.floorProj);
+    const supportPolygon: Array<[number, number]> = canonCom.supportPolygon.map(([x, z]) => {
+      const w = this.canonicalToWorldPoint([x, 0, z]);
+      return [w[0], w[2]];
+    });
+    return {
+      worldPos,
+      floorProj: [floorProj[0], 0, floorProj[2]],
+      inSupport: canonCom.inSupport,
+      marginM: canonCom.marginM,
+      supportPolygon,
+    };
+  }
+
+  private refreshSculptComAndOverlay(): void {
+    if (!this.sculptActive || !this.currentVrm) return;
+    if (this.sculptSkeletonSpec) {
+      const fk = this.evaluateCanonicalFkState(
+        this.sculptHipsCurrentPos,
+        this.buildCanonicalPoseQuatsFromCurrent(),
+      );
+      const canonCom = computePbikComReport(
+        this.sculptSkeletonSpec,
+        fk.worldPos,
+        fk.worldQuat,
+        this.sculptPins,
+      );
+      this.sculptCom = this.toWorldComReport(canonCom);
+    } else {
+      this.sculptCom = null;
+    }
+    this.sculptOverlay.updateConfig({
+      mode: this.sculptMode,
+      gizmoMode: this.sculptGizmoMode,
+      gizmoSpace: this.sculptGizmoSpace,
+      selectedHandle: this.sculptSelectedHandle,
+      selectedBone: this.sculptSelectedBone,
+      pins: this.sculptPins,
+      aids: this.sculptAids,
+    });
+    this.sculptOverlay.syncFromVrm(this.sculptCom);
+  }
+
+  private evaluateCanonicalFkState(
+    hipsPos: readonly [number, number, number],
+    rotations: Partial<Record<VrmHumanBoneName, THREE.Quaternion>>,
+  ): {
+    worldPos: Map<VrmHumanBoneName, THREE.Vector3>;
+    worldQuat: Map<VrmHumanBoneName, THREE.Quaternion>;
+  } {
+    const spec = this.sculptSkeletonSpec;
+    const worldPos = new Map<VrmHumanBoneName, THREE.Vector3>();
+    const worldQuat = new Map<VrmHumanBoneName, THREE.Quaternion>();
+    if (!spec) return { worldPos, worldQuat };
+    for (const bone of spec.order) {
+      const localQ = rotations[bone] ?? new THREE.Quaternion();
+      if (bone === 'hips') {
+        worldPos.set('hips', new THREE.Vector3(hipsPos[0], hipsPos[1], hipsPos[2]));
+        worldQuat.set('hips', localQ.clone());
+        continue;
+      }
+      const parent = spec.parentOf[bone];
+      const offset = spec.restLocalOffset[bone];
+      if (!parent || !offset) continue;
+      const pPos = worldPos.get(parent);
+      const pQuat = worldQuat.get(parent);
+      if (!pPos || !pQuat) continue;
+      const offVec = new THREE.Vector3(offset[0], offset[1], offset[2]);
+      worldPos.set(bone, offVec.applyQuaternion(pQuat).add(pPos));
+      worldQuat.set(bone, pQuat.clone().multiply(localQ));
+    }
+    return { worldPos, worldQuat };
+  }
+
+  /**
+   * Evaluates canonical bone world positions from local rotations + hipsPos via lightweight FK
+   * (zero mutations on live VRM) for 3D motion arc trails and onion-skin ghosts.
+   */
+  private evaluateCanonicalFkPositions(
+    hipsPos: readonly [number, number, number],
+    rotations: Partial<Record<VrmHumanBoneName, THREE.Quaternion>>,
+  ): Partial<Record<VrmHumanBoneName, THREE.Vector3>> {
+    const { worldPos } = this.evaluateCanonicalFkState(hipsPos, rotations);
+    const out: Partial<Record<VrmHumanBoneName, THREE.Vector3>> = {};
+    for (const [bone, pos] of worldPos.entries()) {
+      out[bone] = pos;
+    }
+    return out;
+  }
+
+  private refreshSculptMotionTrail(): void {
+    if (!this.sculptActive || !this.sculptAids.showTrail || !this.sculptSkeletonSpec) {
+      this.sculptOverlay.setMotionTrail([], []);
+      return;
+    }
+    const rec = this.sculptClipId ? this.clips.get(this.sculptClipId) ?? null : null;
+    const retargeted = rec?.source.lastRetargeted;
+    if (!retargeted || retargeted.times.length < 2) {
+      this.sculptOverlay.setMotionTrail([], []);
+      return;
+    }
+
+    const handle = this.sculptSelectedHandle ?? 'hips';
+    const boneMap: Record<PbikHandleId, VrmHumanBoneName> = {
+      hips: 'hips',
+      chest: 'chest',
+      head: 'head',
+      leftHand: 'leftHand',
+      rightHand: 'rightHand',
+      leftFoot: 'leftFoot',
+      rightFoot: 'rightFoot',
+      leftKneePole: 'leftLowerLeg',
+      rightKneePole: 'rightLowerLeg',
+      leftElbowPole: 'leftLowerArm',
+      rightElbowPole: 'rightLowerArm',
+    };
+    const targetBone = boneMap[handle] ?? 'hips';
+
+    const frameCount = retargeted.times.length;
+    const sampleCount = Math.min(36, frameCount);
+    const points: Array<[number, number, number]> = [];
+    const boneMapRet = new Map<VrmHumanBoneName, Float32Array>();
+    for (const b of retargeted.bones) {
+      boneMapRet.set(b.vrmBone, b.rotations);
+    }
+
+    const sampleAtFrame = (fIdx: number): [number, number, number] | null => {
+      const f = Math.max(0, Math.min(frameCount - 1, fIdx));
+      const hp: [number, number, number] = [
+        retargeted.hipsPositions[f * 3],
+        retargeted.hipsPositions[f * 3 + 1],
+        retargeted.hipsPositions[f * 3 + 2],
+      ];
+      const rots: Partial<Record<VrmHumanBoneName, THREE.Quaternion>> = {};
+      for (const [bName, arr] of boneMapRet) {
+        const o = f * 4;
+        rots[bName] = new THREE.Quaternion(arr[o], arr[o + 1], arr[o + 2], arr[o + 3]);
+      }
+      const fk = this.evaluateCanonicalFkPositions(hp, rots);
+      const p = fk[targetBone];
+      if (!p) return null;
+      return this.canonicalToWorldPoint([p.x, p.y, p.z]);
+    };
+
+    for (let i = 0; i < sampleCount; i++) {
+      const f = Math.round((i / Math.max(1, sampleCount - 1)) * (frameCount - 1));
+      const pt = sampleAtFrame(f);
+      if (pt) points.push(pt);
+    }
+
+    const keyframePoints: Array<[number, number, number]> = [];
+    const cfg = rec?.source.retargetConfig
+      ? normalizeRetargetConfig(rec.source.retargetConfig)
+      : null;
+    if (cfg && retargeted.duration > 0) {
+      for (const kf of cfg.poseKeyframes) {
+        if (!kf.enabled) continue;
+        const midT = (kf.startSec + kf.endSec) * 0.5;
+        const frac = THREE.MathUtils.clamp(midT / Math.max(retargeted.duration, 1e-4), 0, 1);
+        const pt = sampleAtFrame(Math.round(frac * (frameCount - 1)));
+        if (pt) keyframePoints.push(pt);
+      }
+    }
+
+    this.sculptOverlay.setMotionTrail(points, keyframePoints);
+  }
+
+  private refreshSculptGhostFrames(): void {
+    if (!this.sculptActive || !this.sculptAids.showGhost || !this.sculptSkeletonSpec) {
+      this.sculptOverlay.setGhostFrames([]);
+      return;
+    }
+    const rec = this.sculptClipId ? this.clips.get(this.sculptClipId) ?? null : null;
+    const cfg = rec?.source.retargetConfig
+      ? normalizeRetargetConfig(rec.source.retargetConfig)
+      : null;
+    if (!cfg || cfg.poseKeyframes.length === 0) {
+      this.sculptOverlay.setGhostFrames([]);
+      return;
+    }
+
+    let prevKf: PoseKeyframe | null = null;
+    let prevDist = Infinity;
+    let nextKf: PoseKeyframe | null = null;
+    let nextDist = Infinity;
+
+    for (const kf of cfg.poseKeyframes) {
+      if (!kf.enabled) continue;
+      const mid = (kf.startSec + kf.endSec) * 0.5;
+      const delta = mid - this.sculptTimeSec;
+      if (delta < -0.02 && Math.abs(delta) < prevDist) {
+        prevDist = Math.abs(delta);
+        prevKf = kf;
+      } else if (delta > 0.02 && delta < nextDist) {
+        nextDist = delta;
+        nextKf = kf;
+      }
+    }
+
+    const edges = this.sculptOverlay.getSkeletonEdgePairs();
+    const deg2rad = Math.PI / 180;
+    const euler = new THREE.Euler(0, 0, 0, 'XYZ');
+
+    const buildGhost = (kind: 'prev' | 'next', kf: PoseKeyframe): GhostSkeletonFrame => {
+      const rots: Partial<Record<VrmHumanBoneName, THREE.Quaternion>> = {};
+      for (const [bName, deg] of Object.entries(kf.bones) as Array<
+        [VrmHumanBoneName, [number, number, number] | undefined]
+      >) {
+        if (!deg) continue;
+        euler.set(deg[0] * deg2rad, deg[1] * deg2rad, deg[2] * deg2rad, 'XYZ');
+        rots[bName] = new THREE.Quaternion().setFromEuler(euler).normalize();
+      }
+      const d = kf.hipsPositionDelta ?? [0, 0, 0];
+      const hp: [number, number, number] = [
+        this.sculptHipsRestPos[0] + d[0],
+        this.sculptHipsRestPos[1] + d[1],
+        this.sculptHipsRestPos[2] + d[2],
+      ];
+      const fk = this.evaluateCanonicalFkPositions(hp, rots);
+      const pts = new Float32Array(edges.length * 6);
+      let idx = 0;
+      for (const [bA, bB] of edges) {
+        const pA = fk[bA];
+        const pB = fk[bB];
+        if (pA && pB) {
+          const wA = this.canonicalToWorldPoint([pA.x, pA.y, pA.z]);
+          const wB = this.canonicalToWorldPoint([pB.x, pB.y, pB.z]);
+          pts[idx] = wA[0];
+          pts[idx + 1] = wA[1];
+          pts[idx + 2] = wA[2];
+          pts[idx + 3] = wB[0];
+          pts[idx + 4] = wB[1];
+          pts[idx + 5] = wB[2];
+        }
+        idx += 6;
+      }
+      return { kind, points: pts };
+    };
+
+    const frames: GhostSkeletonFrame[] = [];
+    if (prevKf) frames.push(buildGhost('prev', prevKf));
+    if (nextKf) frames.push(buildGhost('next', nextKf));
+    this.sculptOverlay.setGhostFrames(frames);
+  }
+
+  private getActiveSculptKeyframesSummary(): PoseSculptKeyframeSummary[] {
+    const rec = this.sculptClipId ? this.clips.get(this.sculptClipId) ?? null : null;
+    if (!rec?.source.retargetConfig) return [];
+    const cfg = normalizeRetargetConfig(rec.source.retargetConfig);
+    return cfg.poseKeyframes
+      .filter((k) => k.enabled)
+      .map((k) => ({
+        id: k.id,
+        startSec: k.startSec,
+        endSec: k.endSec,
+        fadeInSec: k.fadeInSec,
+        fadeOutSec: k.fadeOutSec,
+        mask: k.mask,
+        ...(k.label ? { label: k.label } : {}),
+      }))
+      .sort((a, b) => a.startSec - b.startSec);
+  }
+
   private clearPoseSculptSession(emit = true): void {
     const wasActive = this.sculptActive;
     this.sculptActive = false;
     this.sculptClipId = null;
+    this.sculptIsScratchClip = false;
     this.sculptTimeSec = 0;
     this.sculptSnapshot = {};
     this.sculptCurrent = {};
     this.sculptPresentBones = [];
+    this.sculptUndoStack = [];
+    this.sculptRedoStack = [];
+    this.sculptPinnedAnchors = {};
+    this.sculptPoleTargets = {};
+    this.sculptCom = null;
+    this.sculptOverlay.setActive(false, null, null);
+    this.sculptOverlay.setMotionTrail([], []);
+    this.sculptOverlay.setGhostFrames([]);
+    if (wasActive && this.sculptPrevTransformMode !== 'view') {
+      this.setTransformMode(this.sculptPrevTransformMode);
+      this.sculptPrevTransformMode = 'view';
+    }
     if (emit && wasActive) {
       this.emitPoseSculptState();
     }
   }
 
+  private buildPbikSpecForCurrentVrm(): PbikSkeletonSpec | null {
+    if (!this.currentVrm) return null;
+    const leftSoleOffset =
+      this.restSoleBaseline?.leftFootOffsetY !== null &&
+      this.restSoleBaseline?.leftFootOffsetY !== undefined &&
+      this.restSoleBaseline.leftFootOffsetY > 0.01
+        ? this.restSoleBaseline.leftFootOffsetY
+        : undefined;
+    const rightSoleOffset =
+      this.restSoleBaseline?.rightFootOffsetY !== null &&
+      this.restSoleBaseline?.rightFootOffsetY !== undefined &&
+      this.restSoleBaseline.rightFootOffsetY > 0.01
+        ? this.restSoleBaseline.rightFootOffsetY
+        : undefined;
+    return buildPbikSkeletonSpecFromVrm(this.currentVrm, {
+      ...(leftSoleOffset !== undefined ? { leftSoleOffset } : {}),
+      ...(rightSoleOffset !== undefined ? { rightSoleOffset } : {}),
+    });
+  }
+
+  private computeLiveSculptSpatialTelemetry(): {
+    effectorPositions: Partial<Record<PbikEffectorId, [number, number, number]>>;
+    polePositions: Partial<Record<PbikPoleId, [number, number, number]>>;
+    restEffectorCanonical: Partial<Record<PbikEffectorId, [number, number, number]>>;
+  } {
+    const effectorPositions: Partial<Record<PbikEffectorId, [number, number, number]>> = {};
+    const polePositions: Partial<Record<PbikPoleId, [number, number, number]>> = {};
+    const restEffectorCanonical: Partial<Record<PbikEffectorId, [number, number, number]>> = {};
+
+    const round4 = (n: number) => {
+      const r = Math.round(n * 10000) / 10000;
+      return Object.is(r, -0) ? 0 : r;
+    };
+
+    if (this.sculptSkeletonSpec) {
+      const fk = this.evaluateCanonicalFkState(
+        this.sculptHipsCurrentPos,
+        this.buildCanonicalPoseQuatsFromCurrent(),
+      );
+      const restFk = this.evaluateCanonicalFkState(this.sculptHipsRestPos, {});
+
+      for (const id of PBIK_EFFECTOR_IDS) {
+        const bone = this.sculptSkeletonSpec.effectorBones[id];
+        if (!bone) continue;
+        const cp = fk.worldPos.get(bone);
+        if (cp) {
+          const wp = this.canonicalToWorldPoint([cp.x, cp.y, cp.z]);
+          effectorPositions[id] = [round4(wp[0]), round4(wp[1]), round4(wp[2])];
+        }
+        const rp = restFk.worldPos.get(bone);
+        if (rp) {
+          restEffectorCanonical[id] = [rp.x, rp.y, rp.z];
+        }
+      }
+
+      const poleJoints: ReadonlyArray<{ id: PbikPoleId; bone: VrmHumanBoneName; off: [number, number, number] }> = [
+        { id: 'leftKneePole', bone: 'leftLowerLeg', off: [0.02, 0, 0.28] },
+        { id: 'rightKneePole', bone: 'rightLowerLeg', off: [-0.02, 0, 0.28] },
+        { id: 'leftElbowPole', bone: 'leftLowerArm', off: [0.08, 0, -0.26] },
+        { id: 'rightElbowPole', bone: 'rightLowerArm', off: [-0.08, 0, -0.26] },
+      ];
+      for (const pj of poleJoints) {
+        const explicit = this.sculptPoleTargets[pj.id];
+        if (explicit) {
+          polePositions[pj.id] = [round4(explicit[0]), round4(explicit[1]), round4(explicit[2])];
+          continue;
+        }
+        const jp = fk.worldPos.get(pj.bone);
+        if (jp) {
+          const wp = this.canonicalToWorldPoint([jp.x + pj.off[0], jp.y + pj.off[1], jp.z + pj.off[2]]);
+          polePositions[pj.id] = [round4(wp[0]), round4(wp[1]), round4(wp[2])];
+        }
+      }
+    }
+
+    return { effectorPositions, polePositions, restEffectorCanonical };
+  }
+
   public getPoseSculptState(): PoseSculptState {
     if (!this.sculptActive || !this.currentVrm) {
+      const rigMetrics = this.getRigMetrics();
       return {
         ...EMPTY_POSE_SCULPT_STATE,
+        pins: { ...EMPTY_POSE_SCULPT_STATE.pins },
+        aids: { ...EMPTY_POSE_SCULPT_STATE.aids },
+        hipsPos: [...EMPTY_POSE_SCULPT_STATE.hipsPos],
+        hipsRestPos: [...EMPTY_POSE_SCULPT_STATE.hipsRestPos],
+        hipsDelta: [...EMPTY_POSE_SCULPT_STATE.hipsDelta],
+        effectorPositions: {},
+        polePositions: {},
+        soleOffsets: rigMetrics ? { ...rigMetrics.soleOffsetM } : { ...EMPTY_POSE_SCULPT_STATE.soleOffsets },
+        poseKeyframeMode: 'overlay',
+        keyframes: [],
+        rigMetrics,
         bones: {},
         modifiedBones: [],
         presentBones: [],
       };
     }
     const rec = this.sculptClipId ? this.clips.get(this.sculptClipId) ?? null : null;
+    const cfg = rec?.source.retargetConfig
+      ? normalizeRetargetConfig(rec.source.retargetConfig)
+      : null;
+    const poseKeyframeMode: PoseKeyframeBlendMode =
+      cfg?.poseKeyframeMode ?? (this.sculptIsScratchClip ? 'sequence' : 'overlay');
     const bonesCopy: Partial<Record<VrmHumanBoneName, [number, number, number]>> = {};
     for (const bone of this.sculptPresentBones) {
       const val = this.sculptCurrent[bone];
@@ -2985,29 +3679,326 @@ export class VrmBenchEngine implements EngineLifecycle {
         bonesCopy[bone] = [val[0], val[1], val[2]];
       }
     }
+    const deltaRef =
+      poseKeyframeMode === 'sequence' || this.sculptIsScratchClip
+        ? this.sculptHipsRestPos
+        : this.sculptHipsBasePos;
+    const hipsDelta: [number, number, number] = [
+      Number((this.sculptHipsCurrentPos[0] - deltaRef[0]).toFixed(4)),
+      Number((this.sculptHipsCurrentPos[1] - deltaRef[1]).toFixed(4)),
+      Number((this.sculptHipsCurrentPos[2] - deltaRef[2]).toFixed(4)),
+    ];
+    const spatial = this.computeLiveSculptSpatialTelemetry();
+    const soleOffsets = {
+      left: Number((this.sculptSkeletonSpec?.leftSoleOffset ?? 0.08).toFixed(4)),
+      right: Number((this.sculptSkeletonSpec?.rightSoleOffset ?? 0.08).toFixed(4)),
+    };
     return {
       active: true,
       clipId: rec?.id ?? this.sculptClipId,
       clipName: rec?.info.name ?? null,
+      isScratchClip: this.sculptIsScratchClip,
+      playing: Boolean(this.currentVrm && this.animPlaying),
       timeSec: Number(this.sculptTimeSec.toFixed(4)),
       duration: rec ? Number(rec.info.duration.toFixed(4)) : 0,
       mask: this.sculptMask,
+      mode: this.sculptMode,
+      gizmoMode: this.sculptGizmoMode,
+      gizmoSpace: this.sculptGizmoSpace,
+      selectedHandle: this.sculptSelectedHandle,
+      selectedBone: this.sculptSelectedBone,
+      pins: { ...this.sculptPins },
+      aids: { ...this.sculptAids },
+      hipsPos: [
+        Number(this.sculptHipsCurrentPos[0].toFixed(4)),
+        Number(this.sculptHipsCurrentPos[1].toFixed(4)),
+        Number(this.sculptHipsCurrentPos[2].toFixed(4)),
+      ],
+      hipsRestPos: [
+        Number(this.sculptHipsRestPos[0].toFixed(4)),
+        Number(this.sculptHipsRestPos[1].toFixed(4)),
+        Number(this.sculptHipsRestPos[2].toFixed(4)),
+      ],
+      hipsDelta,
+      effectorPositions: spatial.effectorPositions,
+      polePositions: spatial.polePositions,
+      soleOffsets,
+      poseKeyframeMode,
+      com: this.sculptCom ? { ...this.sculptCom } : null,
+      canUndo: this.sculptUndoStack.length > 0,
+      canRedo: this.sculptRedoStack.length > 0,
+      keyframes: this.getActiveSculptKeyframesSummary(),
+      rigMetrics: this.getRigMetrics(),
       bones: bonesCopy,
       modifiedBones: this.computeModifiedSculptBones(),
       presentBones: [...this.sculptPresentBones],
     };
   }
 
+  /**
+   * Avatar-proportional rig metrics for scale-independent `space: "rig"` animation authoring.
+   */
+  public getRigMetrics(): RigMetrics | null {
+    if (!this.currentVrm || !this.currentModelInfo) return null;
+    const spec = this.sculptSkeletonSpec ?? this.buildPbikSpecForCurrentVrm();
+    const heightM = Math.max(0.4, this.currentModelInfo.height || 1.55);
+    const baseLeft = this.restSoleBaseline?.leftFootOffsetY ?? 0;
+    const baseRight = this.restSoleBaseline?.rightFootOffsetY ?? 0;
+    const soleLeft = spec?.leftSoleOffset ?? (baseLeft > 0.01 ? baseLeft : 0.08);
+    const soleRight = spec?.rightSoleOffset ?? (baseRight > 0.01 ? baseRight : 0.08);
+
+    let hipsRestY = spec?.restHipsY ?? heightM * 0.56;
+    let chestRestY = heightM * 0.72;
+    let headRestY = heightM * 0.85;
+    let armSpanHalfM = heightM * 0.36;
+
+    if (spec) {
+      const restHips = spec.restLocalOffset.hips ?? [0, spec.restHipsY, 0];
+      const restFk = this.evaluateCanonicalFkState(restHips, {});
+      hipsRestY = restFk.worldPos.get('hips')?.y ?? hipsRestY;
+      chestRestY =
+        restFk.worldPos.get('upperChest')?.y ??
+        restFk.worldPos.get('chest')?.y ??
+        chestRestY;
+      headRestY = restFk.worldPos.get('head')?.y ?? headRestY;
+      const lHand = restFk.worldPos.get('leftHand');
+      const rHand = restFk.worldPos.get('rightHand');
+      if (lHand && rHand) {
+        const span = (Math.abs(lHand.x) + Math.abs(rHand.x)) * 0.5;
+        if (span > 0.15) armSpanHalfM = span;
+      } else if (lHand && Math.abs(lHand.x) > 0.15) {
+        armSpanHalfM = Math.abs(lHand.x);
+      }
+    }
+
+    return {
+      heightM: Number(heightM.toFixed(4)),
+      hipsRestY: Number(hipsRestY.toFixed(4)),
+      chestRestY: Number(chestRestY.toFixed(4)),
+      headRestY: Number(headRestY.toFixed(4)),
+      armSpanHalfM: Number(armSpanHalfM.toFixed(4)),
+      soleOffsetM: {
+        left: Number(soleLeft.toFixed(4)),
+        right: Number(soleRight.toFixed(4)),
+      },
+      hipsHeightRatio: Number((hipsRestY / heightM).toFixed(4)),
+      axes: { left: '+X', up: '+Y', forward: '+Z' },
+    };
+  }
+
+  private resolveRigSpaceEffectors(
+    effectors: Partial<Record<PbikEffectorId, PbikEffectorTarget>> | undefined,
+    metrics: RigMetrics,
+  ): Partial<Record<PbikEffectorId, PbikEffectorTarget>> | undefined {
+    if (!effectors) return undefined;
+    const out: Partial<Record<PbikEffectorId, PbikEffectorTarget>> = {};
+    for (const [id, tgt] of Object.entries(effectors) as Array<
+      [PbikEffectorId, PbikEffectorTarget | undefined]
+    >) {
+      if (!tgt) continue;
+      const isLeftFoot = id === 'leftFoot';
+      const isRightFoot = id === 'rightFoot';
+      const soleY = isLeftFoot
+        ? metrics.soleOffsetM.left
+        : isRightFoot
+          ? metrics.soleOffsetM.right
+          : 0;
+      out[id] = {
+        ...tgt,
+        ...(tgt.position
+          ? {
+              position: [
+                tgt.position[0] * metrics.armSpanHalfM,
+                soleY + tgt.position[1] * metrics.heightM,
+                tgt.position[2] * metrics.armSpanHalfM,
+              ] as [number, number, number],
+            }
+          : {}),
+        ...(tgt.offset
+          ? {
+              offset: [
+                tgt.offset[0] * metrics.armSpanHalfM,
+                tgt.offset[1] * metrics.heightM,
+                tgt.offset[2] * metrics.armSpanHalfM,
+              ] as [number, number, number],
+            }
+          : {}),
+      };
+    }
+    return out;
+  }
+
+  private resolveRigSpacePoles(
+    poleTargets: Partial<Record<PbikPoleId, [number, number, number]>> | undefined,
+    metrics: RigMetrics,
+  ): Partial<Record<PbikPoleId, [number, number, number]>> | undefined {
+    if (!poleTargets) return undefined;
+    const out: Partial<Record<PbikPoleId, [number, number, number]>> = {};
+    for (const [id, pt] of Object.entries(poleTargets) as Array<
+      [PbikPoleId, [number, number, number] | undefined]
+    >) {
+      if (!pt) continue;
+      out[id] = [
+        pt[0] * metrics.armSpanHalfM,
+        pt[1] * metrics.heightM,
+        pt[2] * metrics.armSpanHalfM,
+      ];
+    }
+    return out;
+  }
+
+  public createPoseSculptClip(options?: {
+    name?: string;
+    durationSec?: number;
+    fps?: number;
+  }): PoseSculptState {
+    if (!this.currentVrm || !this.currentModelInfo) {
+      throw new Error('NO_MODEL_LOADED');
+    }
+    const name = options?.name?.trim() || 'Studio Clip';
+    const durationSec = THREE.MathUtils.clamp(options?.durationSec ?? 2.0, 0.4, 60);
+    const fps = THREE.MathUtils.clamp(options?.fps ?? 30, 12, 60);
+
+    const parsedTimeline = parseJsonTimeline({
+      format: 'vrm-playground-timeline',
+      version: '1.0',
+      name,
+      duration: durationSec,
+      loop: true,
+      fps,
+      bones: {
+        hips: [
+          { t: 0, rot: [0, 0, 0] },
+          { t: durationSec, rot: [0, 0, 0] },
+        ],
+      },
+      hipsPosition: [
+        { t: 0, pos: [0, 0, 0] },
+        { t: durationSec, pos: [0, 0, 0] },
+      ],
+    });
+    if (!parsedTimeline.ok) {
+      throw new Error(parsedTimeline.message);
+    }
+    const rawTimeline = parsedTimeline.data;
+    const fileName = `${name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') || 'studio-clip'}.json`;
+    const sourceMotion = jsonTimelineToSourceMotion(rawTimeline, { name, fileName });
+    const parsed: ParsedAnimationSource = {
+      format: 'json',
+      name,
+      fileName,
+      sizeBytes: 256,
+      duration: durationSec,
+      boneCount: 1,
+      expressionCount: 0,
+      defaultLoop: true,
+      jsonTimeline: rawTimeline,
+      sourceMotion,
+      retargetConfig: {
+        ...DEFAULT_RETARGET_CONFIG,
+        poseKeyframeMode: 'sequence',
+        autoCleanup: { ...DEFAULT_RETARGET_CONFIG.autoCleanup, enabled: false },
+      },
+    };
+
+    const id = `studio-clip-${++this.clipSeq}`;
+    const bound = bindAnimationSourceToVrm(
+      parsed,
+      this.currentVrm,
+      parsed.name,
+      this.restSoleBaseline,
+      this.geometryProfile,
+    );
+    const info: LoadedAnimationClipInfo = {
+      id,
+      name: parsed.name,
+      fileName: parsed.fileName,
+      format: parsed.format,
+      sizeBytes: parsed.sizeBytes,
+      duration: Number(bound.duration.toFixed(4)),
+      trackCount: bound.clip.tracks.length,
+      boneCount: bound.boneCount,
+      expressionCount: bound.expressionCount,
+      warnings: bound.warnings,
+      compatible: true,
+      ...this.extractRetargetClipMeta(parsed),
+    };
+    const record: ClipRecord = {
+      id,
+      info,
+      source: parsed,
+      clip: bound.clip,
+      additiveClip: null,
+    };
+    this.clips.set(id, record);
+    this.sculptIsScratchClip = true;
+    this.playAnimation(id, false);
+    this.pauseAnimation();
+    this.scrubAnimation(0, id);
+    this.emitAnimationState();
+    return this.startPoseSculpt({ clipId: id, timeSec: 0, mask: 'fullBody', createIfMissing: false });
+  }
+
+  private captureCurrentFrameIntoSculptSession(): void {
+    if (!this.currentVrm) return;
+    const snapshot: Partial<Record<VrmHumanBoneName, [number, number, number]>> = {};
+    const current: Partial<Record<VrmHumanBoneName, [number, number, number]>> = {};
+    const presentBones: VrmHumanBoneName[] = [];
+
+    for (const bone of VRM_HUMAN_BONE_NAMES) {
+      const deg = this.readCanonicalBoneEulerDeg(bone);
+      if (deg) {
+        snapshot[bone] = [deg[0], deg[1], deg[2]];
+        current[bone] = [deg[0], deg[1], deg[2]];
+        presentBones.push(bone);
+      }
+    }
+
+    this.sculptSnapshot = snapshot;
+    this.sculptCurrent = current;
+    this.sculptPresentBones = presentBones;
+
+    const curHips = this.readCanonicalHipsPos();
+    this.sculptHipsBasePos = [curHips[0], curHips[1], curHips[2]];
+    this.sculptHipsCurrentPos = [curHips[0], curHips[1], curHips[2]];
+    this.sculptPoleTargets = {};
+    this.captureSculptPinnedAnchors();
+  }
+
   public startPoseSculpt(options?: {
     timeSec?: number;
     clipId?: string;
     mask?: PoseKeyframeMask;
+    createIfMissing?: boolean;
   }): PoseSculptState {
     if (!this.currentVrm || !this.currentModelInfo) {
       throw new Error('NO_MODEL_LOADED');
     }
 
-    const targetClipId = options?.clipId ?? this.activeClipId ?? undefined;
+    const wasAlreadyActive = this.sculptActive;
+    let targetClipId = options?.clipId ?? this.activeClipId ?? undefined;
+    if ((!targetClipId || !this.clips.has(targetClipId)) && options?.createIfMissing !== false) {
+      return this.createPoseSculptClip({ name: 'Studio Clip', durationSec: 2.0, fps: 30 });
+    }
+
+    if (!wasAlreadyActive) {
+      this.sculptPrevTransformMode = this.transformMode;
+      if (this.transformMode !== 'view') {
+        this.setTransformMode('view');
+      }
+      this.sculptSkeletonSpec = this.buildPbikSpecForCurrentVrm();
+      const specHips = this.sculptSkeletonSpec?.restLocalOffset.hips;
+      this.sculptHipsRestPos = specHips
+        ? [specHips[0], specHips[1], specHips[2]]
+        : [0, this.sculptSkeletonSpec?.restHipsY ?? 0.92, 0];
+      this.sculptPins = { ...DEFAULT_PBIK_PINS };
+      this.sculptUndoStack = [];
+      this.sculptRedoStack = [];
+      this.sculptMode = 'ik';
+      this.sculptSelectedHandle = 'hips';
+      this.sculptSelectedBone = 'chest';
+    }
+
     if (targetClipId && this.clips.has(targetClipId)) {
       const targetTime =
         options?.timeSec !== undefined
@@ -3025,31 +4016,362 @@ export class VrmBenchEngine implements EngineLifecycle {
       this.currentVrm.update(0);
     }
 
-    const snapshot: Partial<Record<VrmHumanBoneName, [number, number, number]>> = {};
-    const current: Partial<Record<VrmHumanBoneName, [number, number, number]>> = {};
-    const presentBones: VrmHumanBoneName[] = [];
-
-    for (const bone of VRM_HUMAN_BONE_NAMES) {
-      const deg = this.readCanonicalBoneEulerDeg(bone);
-      if (deg) {
-        snapshot[bone] = [deg[0], deg[1], deg[2]];
-        current[bone] = [deg[0], deg[1], deg[2]];
-        presentBones.push(bone);
-      }
-    }
-
     this.sculptActive = true;
     this.sculptClipId = this.activeClipId;
     this.sculptTimeSec = this.activeClipId ? this.getCurrentClipTime() : 0;
-    this.sculptMask = options?.mask ?? this.sculptMask ?? 'armsAndHands';
-    this.sculptSnapshot = snapshot;
-    this.sculptCurrent = current;
-    this.sculptPresentBones = presentBones;
+    this.sculptMask = options?.mask ?? this.sculptMask ?? 'fullBody';
+    this.captureCurrentFrameIntoSculptSession();
 
+    this.sculptOverlay.setActive(true, this.currentVrm, this.avatarRoot);
+    if (!wasAlreadyActive) {
+      this.frameAvatar(true, true);
+    }
+    this.refreshSculptComAndOverlay();
+    this.refreshSculptMotionTrail();
+    this.refreshSculptGhostFrames();
     this.renderLiveFrame();
     this.emitPoseSculptState();
     this.emitAnimationState();
     return this.getPoseSculptState();
+  }
+
+  private solvePoseSculptIkInternal(options: {
+    effectors?: Partial<Record<PbikEffectorId, PbikEffectorTarget>>;
+    activeEffector?: PbikEffectorId | null;
+    poleTargets?: Partial<Record<PbikPoleId, [number, number, number]>>;
+    pins?: Partial<PbikPinMap>;
+    aids?: Partial<PoseSculptAids>;
+    pushUndo?: boolean;
+    throttleEmit?: boolean;
+    targetsAlreadyCanonical?: boolean;
+  }): PoseSculptState {
+    if (!this.currentVrm) {
+      throw new Error('NO_MODEL_LOADED');
+    }
+    if (!this.sculptActive) {
+      this.startPoseSculpt();
+    }
+    if (!this.sculptSkeletonSpec) {
+      this.sculptSkeletonSpec = this.buildPbikSpecForCurrentVrm();
+    }
+    if (!this.sculptSkeletonSpec) {
+      throw new Error('NO_MODEL_LOADED');
+    }
+
+    if (this.animPlaying) {
+      this.pauseAnimation();
+    }
+    if (options.pushUndo) {
+      this.pushSculptUndoSnapshot();
+    }
+    if (options.pins) {
+      this.sculptPins = { ...this.sculptPins, ...options.pins };
+    }
+    if (options.aids) {
+      this.sculptAids = { ...this.sculptAids, ...options.aids };
+    }
+
+    // Build canonical effector targets (combine pinned anchors with active drag targets)
+    const canonicalEffectors: Partial<Record<PbikEffectorId, PbikEffectorTarget>> = {};
+    for (const id of PBIK_EFFECTOR_IDS) {
+      if (this.sculptPins[id] && this.sculptPinnedAnchors[id] && id !== options.activeEffector) {
+        canonicalEffectors[id] = { position: [...this.sculptPinnedAnchors[id]!] };
+      }
+    }
+
+    if (options.effectors) {
+      const needsFkForOffset = Object.values(options.effectors).some(
+        (t) => Boolean(t && !t.position && t.offset),
+      );
+      const curFk = needsFkForOffset
+        ? this.evaluateCanonicalFkState(
+            this.sculptHipsCurrentPos,
+            this.buildCanonicalPoseQuatsFromCurrent(),
+          )
+        : null;
+      const restFk = needsFkForOffset
+        ? this.evaluateCanonicalFkState(this.sculptHipsRestPos, {})
+        : null;
+
+      for (const [id, tgt] of Object.entries(options.effectors) as Array<
+        [PbikEffectorId, PbikEffectorTarget | undefined]
+      >) {
+        if (!tgt) continue;
+        let pos: [number, number, number] | undefined;
+        if (tgt.position) {
+          pos = options.targetsAlreadyCanonical
+            ? ([tgt.position[0], tgt.position[1], tgt.position[2]] as [number, number, number])
+            : this.worldToCanonicalPoint(tgt.position);
+        } else if (tgt.offset) {
+          const bone = this.sculptSkeletonSpec.effectorBones[id];
+          const refPos =
+            tgt.offsetFrom === 'rest'
+              ? (bone ? restFk?.worldPos.get(bone) : null)
+              : (bone ? curFk?.worldPos.get(bone) : null);
+          const bx = refPos ? refPos.x : this.sculptHipsCurrentPos[0];
+          const by = refPos ? refPos.y : this.sculptHipsCurrentPos[1];
+          const bz = refPos ? refPos.z : this.sculptHipsCurrentPos[2];
+          pos = [bx + tgt.offset[0], by + tgt.offset[1], bz + tgt.offset[2]];
+        }
+
+        let rot: [number, number, number, number] | undefined;
+        if (tgt.rotation) {
+          rot = options.targetsAlreadyCanonical
+            ? ([tgt.rotation[0], tgt.rotation[1], tgt.rotation[2], tgt.rotation[3]] as [
+                number,
+                number,
+                number,
+                number,
+              ])
+            : this.worldToCanonicalQuat(tgt.rotation);
+        } else if (tgt.rotationEulerDeg) {
+          const e = new THREE.Euler(
+            THREE.MathUtils.degToRad(tgt.rotationEulerDeg[0]),
+            THREE.MathUtils.degToRad(tgt.rotationEulerDeg[1]),
+            THREE.MathUtils.degToRad(tgt.rotationEulerDeg[2]),
+            'XYZ',
+          );
+          const q = new THREE.Quaternion().setFromEuler(e).normalize();
+          rot = options.targetsAlreadyCanonical
+            ? [q.x, q.y, q.z, q.w]
+            : this.worldToCanonicalQuat([q.x, q.y, q.z, q.w]);
+        }
+
+        canonicalEffectors[id] = {
+          ...(pos ? { position: pos } : {}),
+          ...(rot ? { rotation: rot } : {}),
+          ...(tgt.weight !== undefined ? { weight: tgt.weight } : {}),
+        };
+      }
+    }
+
+    // Convert pole targets to canonical space
+    const canonicalPoles: Partial<Record<PbikPoleId, [number, number, number]>> = {};
+    const mergedPoles = { ...this.sculptPoleTargets, ...(options.poleTargets ?? {}) };
+    for (const [pId, pt] of Object.entries(mergedPoles) as Array<
+      [PbikPoleId, [number, number, number] | undefined]
+    >) {
+      if (!pt) continue;
+      canonicalPoles[pId] = options.targetsAlreadyCanonical ? pt : this.worldToCanonicalPoint(pt);
+    }
+
+    const result = solvePbikFullBody(
+      this.sculptSkeletonSpec,
+      {
+        hipsPos: this.sculptHipsCurrentPos,
+        localQuats: this.buildCanonicalPoseQuatsFromCurrent(),
+      },
+      canonicalEffectors,
+      this.sculptPins,
+      {
+        activeEffector: options.activeEffector ?? null,
+        poleTargets: canonicalPoles,
+        floorLock: this.sculptAids.floorLock,
+        chainStiffness: this.sculptAids.chainStiffness,
+        autoBalance: this.sculptAids.autoBalance,
+        symmetry: this.sculptAids.symmetry,
+        iterations: 10,
+      },
+    );
+
+    // Apply solved hips + canonical bones directly to live VRM (zero re-bake lag)
+    this.sculptHipsCurrentPos = [result.hipsPos[0], result.hipsPos[1], result.hipsPos[2]];
+    this.writeCanonicalHipsPos(this.sculptHipsCurrentPos);
+
+    const euler = new THREE.Euler(0, 0, 0, 'XYZ');
+    for (const [bone, q] of Object.entries(result.localQuats) as Array<
+      [VrmHumanBoneName, THREE.Quaternion | undefined]
+    >) {
+      if (!q) continue;
+      euler.setFromQuaternion(q, 'XYZ');
+      const deg: [number, number, number] = [
+        this.roundDeg1(THREE.MathUtils.radToDeg(euler.x)),
+        this.roundDeg1(THREE.MathUtils.radToDeg(euler.y)),
+        this.roundDeg1(THREE.MathUtils.radToDeg(euler.z)),
+      ];
+      if (this.writeCanonicalBoneEulerDeg(bone, deg)) {
+        this.sculptCurrent[bone] = deg;
+      }
+    }
+
+    this.avatarRoot.updateMatrixWorld(true);
+    this.currentVrm.update(0);
+    this.avatarRoot.updateMatrixWorld(true);
+    this.sculptCom = this.toWorldComReport(result.com);
+    this.sculptOverlay.syncFromVrm(this.sculptCom);
+    this.renderLiveFrame();
+
+    if (options.throttleEmit) {
+      const now = performance.now();
+      if (now - this.lastSculptDragEmitMs >= 32) {
+        this.lastSculptDragEmitMs = now;
+        this.emitPoseSculptState();
+      }
+    } else {
+      this.emitPoseSculptState();
+    }
+    return this.getPoseSculptState();
+  }
+
+  public solvePoseSculptIk(options: {
+    space?: 'world' | 'rig';
+    effectors?: Partial<Record<PbikEffectorId, PbikEffectorTarget>>;
+    activeEffector?: PbikEffectorId | null;
+    poleTargets?: Partial<Record<PbikPoleId, [number, number, number]>>;
+    pins?: Partial<PbikPinMap>;
+    aids?: Partial<PoseSculptAids>;
+    pushUndo?: boolean;
+  }): PoseSculptState {
+    const useRigSpace = options.space === 'rig';
+    const metrics = useRigSpace ? this.getRigMetrics() : null;
+    const resolvedEffectors =
+      useRigSpace && metrics
+        ? this.resolveRigSpaceEffectors(options.effectors, metrics)
+        : options.effectors;
+    const resolvedPoles =
+      useRigSpace && metrics
+        ? this.resolveRigSpacePoles(options.poleTargets, metrics)
+        : options.poleTargets;
+
+    const state = this.solvePoseSculptIkInternal({
+      ...options,
+      effectors: resolvedEffectors,
+      poleTargets: resolvedPoles,
+      pushUndo: options.pushUndo ?? true,
+      throttleEmit: false,
+      targetsAlreadyCanonical: useRigSpace && Boolean(metrics),
+    });
+    this.captureSculptPinnedAnchors();
+    return state;
+  }
+
+  public configurePoseSculpt(options: {
+    mode?: PoseSculptMode;
+    gizmoMode?: PoseSculptGizmoMode;
+    gizmoSpace?: PoseSculptGizmoSpace;
+    selectedHandle?: PbikHandleId | null;
+    selectedBone?: VrmHumanBoneName | null;
+    mask?: PoseKeyframeMask;
+    pins?: Partial<PbikPinMap>;
+    aids?: Partial<PoseSculptAids>;
+    timeSec?: number;
+  }): PoseSculptState {
+    if (!this.currentVrm) {
+      throw new Error('NO_MODEL_LOADED');
+    }
+    if (!this.sculptActive) {
+      this.startPoseSculpt();
+    }
+
+    if (options.mode) this.sculptMode = options.mode;
+    if (options.gizmoMode) this.sculptGizmoMode = options.gizmoMode;
+    if (options.gizmoSpace) this.sculptGizmoSpace = options.gizmoSpace;
+    if (options.selectedHandle !== undefined) this.sculptSelectedHandle = options.selectedHandle;
+    if (options.selectedBone !== undefined) this.sculptSelectedBone = options.selectedBone;
+    if (options.mask) this.sculptMask = options.mask;
+    if (options.pins) {
+      this.sculptPins = { ...this.sculptPins, ...options.pins };
+      this.captureSculptPinnedAnchors();
+    }
+    if (options.aids) {
+      this.sculptAids = { ...this.sculptAids, ...options.aids };
+    }
+
+    if (options.timeSec !== undefined && this.sculptClipId && this.clips.has(this.sculptClipId)) {
+      this.scrubAnimation(options.timeSec, this.sculptClipId);
+      this.sculptTimeSec = this.getCurrentClipTime();
+      this.captureCurrentFrameIntoSculptSession();
+    }
+
+    this.refreshSculptComAndOverlay();
+    this.refreshSculptMotionTrail();
+    this.refreshSculptGhostFrames();
+    this.renderLiveFrame();
+    this.emitPoseSculptState();
+    return this.getPoseSculptState();
+  }
+
+  public undoPoseSculpt(): PoseSculptState {
+    if (!this.currentVrm || !this.sculptActive || this.sculptUndoStack.length === 0) {
+      return this.getPoseSculptState();
+    }
+    this.sculptRedoStack.push({
+      bones: this.cloneSculptBones(this.sculptCurrent),
+      hipsPos: [
+        this.sculptHipsCurrentPos[0],
+        this.sculptHipsCurrentPos[1],
+        this.sculptHipsCurrentPos[2],
+      ],
+      pins: { ...this.sculptPins },
+    });
+    const prev = this.sculptUndoStack.pop()!;
+    this.applySculptSnapshotState(prev);
+    return this.getPoseSculptState();
+  }
+
+  public redoPoseSculpt(): PoseSculptState {
+    if (!this.currentVrm || !this.sculptActive || this.sculptRedoStack.length === 0) {
+      return this.getPoseSculptState();
+    }
+    this.sculptUndoStack.push({
+      bones: this.cloneSculptBones(this.sculptCurrent),
+      hipsPos: [
+        this.sculptHipsCurrentPos[0],
+        this.sculptHipsCurrentPos[1],
+        this.sculptHipsCurrentPos[2],
+      ],
+      pins: { ...this.sculptPins },
+    });
+    const next = this.sculptRedoStack.pop()!;
+    this.applySculptSnapshotState(next);
+    return this.getPoseSculptState();
+  }
+
+  public deletePoseSculptKeyframe(options: {
+    clipId?: string;
+    keyframeId: string;
+  }): {
+    summary: AnimationRetargetSummary;
+    state: AnimationState;
+    poseSculpt: PoseSculptState;
+  } {
+    if (!this.currentVrm) {
+      throw new Error('NO_MODEL_LOADED');
+    }
+    const record = this.resolveClipRecord(options.clipId ?? this.sculptClipId ?? undefined);
+    const prevConfig = normalizeRetargetConfig(record.source.retargetConfig ?? DEFAULT_RETARGET_CONFIG);
+    const nextKeyframes = prevConfig.poseKeyframes.filter((k) => k.id !== options.keyframeId);
+
+    const prevTime = this.sculptTimeSec;
+    const wasActive = this.sculptActive;
+    const prevMask = this.sculptMask;
+
+    const { summary, state } = this.updateAnimationRetargetConfig(
+      record.id,
+      { poseKeyframes: nextKeyframes, bypassRaw: false },
+      false,
+    );
+
+    if (this.activeClipId === record.id) {
+      this.scrubAnimation(prevTime, record.id, wasActive);
+    }
+
+    if (wasActive) {
+      this.sculptTimeSec = this.getCurrentClipTime();
+      this.sculptMask = prevMask;
+      this.captureCurrentFrameIntoSculptSession();
+      this.refreshSculptComAndOverlay();
+      this.refreshSculptMotionTrail();
+      this.refreshSculptGhostFrames();
+      this.renderLiveFrame();
+      this.emitPoseSculptState();
+    }
+
+    return {
+      summary,
+      state,
+      poseSculpt: this.getPoseSculptState(),
+    };
   }
 
   public setPoseSculptBones(options: {
@@ -3070,13 +4392,90 @@ export class VrmBenchEngine implements EngineLifecycle {
     if (!this.sculptActive) {
       this.startPoseSculpt({ mask: options.mask });
     }
+    if (this.animPlaying) {
+      this.pauseAnimation();
+    }
     if (options.mask) {
       this.sculptMask = options.mask;
     }
 
-    const incoming: Partial<Record<VrmHumanBoneName, [number, number, number]>> = {};
+    this.pushSculptUndoSnapshot();
+
+    // Physical full-body PBIK starters (stand, sit, crouch, kneel) settle feet cleanly onto y = 0
+    let appliedFullBodyStarter = false;
     if (options.sculptPreset) {
+      const fullBodyStarter = getPoseSculptFullBodyStarter(options.sculptPreset);
+      if (fullBodyStarter && this.sculptSkeletonSpec) {
+        // Reset legs to clean neutral before PBIK settles them onto the floor
+        const resetLegs: VrmHumanBoneName[] = [
+          'leftUpperLeg',
+          'leftLowerLeg',
+          'leftFoot',
+          'rightUpperLeg',
+          'rightLowerLeg',
+          'rightFoot',
+        ];
+        for (const lb of resetLegs) {
+          if (this.writeCanonicalBoneEulerDeg(lb, [0, 0, 0])) {
+            this.sculptCurrent[lb] = [0, 0, 0];
+          }
+        }
+        for (const [bName, deg] of Object.entries(fullBodyStarter.seedBones) as Array<
+          [VrmHumanBoneName, [number, number, number]]
+        >) {
+          if (this.writeCanonicalBoneEulerDeg(bName, deg)) {
+            this.sculptCurrent[bName] = [deg[0], deg[1], deg[2]];
+          }
+        }
+
+        const restY = this.sculptHipsRestPos[1];
+        const targetHips: [number, number, number] = [
+          this.sculptHipsRestPos[0] + fullBodyStarter.hipsOffsetRatio[0] * restY,
+          Math.max(0.22, restY + fullBodyStarter.hipsOffsetRatio[1] * restY),
+          this.sculptHipsRestPos[2] + fullBodyStarter.hipsOffsetRatio[2] * restY,
+        ];
+        this.sculptPins = {
+          ...this.sculptPins,
+          leftFoot: fullBodyStarter.pinFeet,
+          rightFoot: fullBodyStarter.pinFeet,
+        };
+        // Anchor feet at neutral stance on floor before PBIK pulls hips down
+        const lfOff = this.sculptSkeletonSpec.restLocalOffset.leftUpperLeg;
+        const rfOff = this.sculptSkeletonSpec.restLocalOffset.rightUpperLeg;
+        const leftAnkleY = this.sculptSkeletonSpec.leftSoleOffset;
+        const rightAnkleY = this.sculptSkeletonSpec.rightSoleOffset;
+        const lfAnchor: [number, number, number] = [lfOff ? lfOff[0] * 1.15 : 0.1, leftAnkleY, 0.04];
+        const rfAnchor: [number, number, number] = [rfOff ? rfOff[0] * 1.15 : -0.1, rightAnkleY, 0.04];
+        this.sculptPinnedAnchors.leftFoot = lfAnchor;
+        this.sculptPinnedAnchors.rightFoot = rfAnchor;
+
+        this.solvePoseSculptIkInternal({
+          effectors: {
+            hips: { position: targetHips },
+            leftFoot: { position: lfAnchor },
+            rightFoot: { position: rfAnchor },
+          },
+          activeEffector: 'hips',
+          pushUndo: false,
+          throttleEmit: false,
+          targetsAlreadyCanonical: true,
+        });
+        this.captureSculptPinnedAnchors();
+        appliedFullBodyStarter = true;
+        // If no additional handPreset, bones, or mirror were requested, return immediately
+        if (!options.handPreset && !options.bones && !options.mirror) {
+          return this.getPoseSculptState();
+        }
+      }
+    }
+
+    const incoming: Partial<Record<VrmHumanBoneName, [number, number, number]>> = {};
+    if (options.sculptPreset && !appliedFullBodyStarter) {
       Object.assign(incoming, buildPoseSculptPresetBones(options.sculptPreset, this.currentVrm));
+      if (options.sculptPreset === 'tPose') {
+        this.sculptHipsCurrentPos = [...this.sculptHipsRestPos];
+        this.writeCanonicalHipsPos(this.sculptHipsCurrentPos);
+      }
     }
     if (options.handPreset) {
       Object.assign(
@@ -3149,6 +4548,8 @@ export class VrmBenchEngine implements EngineLifecycle {
 
     this.currentVrm.update(0);
     this.avatarRoot.updateMatrixWorld(true);
+    this.captureSculptPinnedAnchors();
+    this.refreshSculptComAndOverlay();
     this.renderLiveFrame();
     this.emitPoseSculptState();
     return this.getPoseSculptState();
@@ -3182,9 +4583,12 @@ export class VrmBenchEngine implements EngineLifecycle {
     if (!this.sculptActive) {
       this.startPoseSculpt();
     }
+    this.pushSculptUndoSnapshot();
     this.applySculptMirrorInternal(options.direction, options.bones);
     this.currentVrm.update(0);
     this.avatarRoot.updateMatrixWorld(true);
+    this.captureSculptPinnedAnchors();
+    this.refreshSculptComAndOverlay();
     this.renderLiveFrame();
     this.emitPoseSculptState();
     return this.getPoseSculptState();
@@ -3197,6 +4601,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     if (!this.sculptActive) {
       return this.getPoseSculptState();
     }
+    this.pushSculptUndoSnapshot();
     const targetBones =
       options?.bones && options.bones.length > 0 ? options.bones : this.sculptPresentBones;
     for (const bone of targetBones) {
@@ -3206,8 +4611,14 @@ export class VrmBenchEngine implements EngineLifecycle {
         this.sculptCurrent[bone] = [snap[0], snap[1], snap[2]];
       }
     }
+    if (!options?.bones || options.bones.length === 0 || options.bones.includes('hips')) {
+      this.sculptHipsCurrentPos = [...this.sculptHipsBasePos];
+      this.writeCanonicalHipsPos(this.sculptHipsCurrentPos);
+    }
     this.currentVrm.update(0);
     this.avatarRoot.updateMatrixWorld(true);
+    this.captureSculptPinnedAnchors();
+    this.refreshSculptComAndOverlay();
     this.renderLiveFrame();
     this.emitPoseSculptState();
     return this.getPoseSculptState();
@@ -3216,12 +4627,14 @@ export class VrmBenchEngine implements EngineLifecycle {
   public stampPoseSculptKeyframe(options?: {
     clipId?: string;
     id?: string;
+    timeSec?: number;
     startSec?: number;
     endSec?: number;
     fadeInSec?: number;
     fadeOutSec?: number;
     mask?: PoseKeyframeMask;
     bones?: VrmHumanBoneName[];
+    hipsPositionDelta?: [number, number, number];
     strength?: number;
     ease?: PoseTweakEase;
     label?: string;
@@ -3241,15 +4654,18 @@ export class VrmBenchEngine implements EngineLifecycle {
 
     const record = this.resolveClipRecord(options?.clipId ?? this.sculptClipId ?? undefined);
     const duration = Math.max(record.info.duration, 0.1);
-    const mask: PoseKeyframeMask = options?.mask ?? this.sculptMask ?? 'armsAndHands';
+    const mask: PoseKeyframeMask = options?.mask ?? this.sculptMask ?? 'fullBody';
     this.sculptMask = mask;
+
+    const prevConfig = normalizeRetargetConfig(record.source.retargetConfig ?? DEFAULT_RETARGET_CONFIG);
+    const isSequenceClip = prevConfig.poseKeyframeMode === 'sequence' || this.sculptIsScratchClip;
 
     let selectedBones: readonly VrmHumanBoneName[];
     if (options?.bones && options.bones.length > 0) {
       selectedBones = options.bones;
     } else if (mask === 'custom') {
       const modified = this.computeModifiedSculptBones();
-      selectedBones = modified.length > 0 ? modified : getBonesForPoseMask('armsAndHands');
+      selectedBones = modified.length > 0 ? modified : getBonesForPoseMask('fullBody');
     } else {
       selectedBones = getBonesForPoseMask(mask);
     }
@@ -3265,7 +4681,11 @@ export class VrmBenchEngine implements EngineLifecycle {
       throw new Error('NO_SCULPT_BONES_MATCHED');
     }
 
-    const centerTime = THREE.MathUtils.clamp(this.sculptTimeSec, 0, duration);
+    const centerTime = THREE.MathUtils.clamp(
+      options?.timeSec !== undefined ? options.timeSec : this.sculptTimeSec,
+      0,
+      duration,
+    );
     const startSec =
       options?.startSec !== undefined
         ? THREE.MathUtils.clamp(options.startSec, 0, duration)
@@ -3280,22 +4700,56 @@ export class VrmBenchEngine implements EngineLifecycle {
         ? options.id.trim()
         : `pose-${Math.round(centerTime * 100)}-${Date.now().toString(36).slice(-4)}`;
 
+    const existingIdx = prevConfig.poseKeyframes.findIndex((k) => k.id === keyframeId);
+    const existingKf = existingIdx >= 0 ? prevConfig.poseKeyframes[existingIdx] : null;
+
+    // On scratch/sequence clips, base clip hips are always restPos, so measure delta from restPos
+    // (prevents re-stamping an existing keyframe from zeroing out its previous hipsPositionDelta!).
+    // On overlay mocap clips, if updating an existing keyframe, preserve its existing baseline contribution.
+    let baseHipsRef: [number, number, number] = isSequenceClip
+      ? this.sculptHipsRestPos
+      : this.sculptHipsBasePos;
+    if (!isSequenceClip && existingKf?.hipsPositionDelta) {
+      const prevD = existingKf.hipsPositionDelta;
+      baseHipsRef = [
+        this.sculptHipsBasePos[0] - prevD[0],
+        this.sculptHipsBasePos[1] - prevD[1],
+        this.sculptHipsBasePos[2] - prevD[2],
+      ];
+    }
+
+    const autoHipsDelta: [number, number, number] = [
+      Number((this.sculptHipsCurrentPos[0] - baseHipsRef[0]).toFixed(4)),
+      Number((this.sculptHipsCurrentPos[1] - baseHipsRef[1]).toFixed(4)),
+      Number((this.sculptHipsCurrentPos[2] - baseHipsRef[2]).toFixed(4)),
+    ];
+    const resolvedHipsDelta = options?.hipsPositionDelta ?? autoHipsDelta;
+    const includeHipsDelta =
+      (mask === 'fullBody' || mask === 'legs' || mask === 'custom' || options?.hipsPositionDelta !== undefined) &&
+      (Math.abs(resolvedHipsDelta[0]) > 0.001 ||
+        Math.abs(resolvedHipsDelta[1]) > 0.001 ||
+        Math.abs(resolvedHipsDelta[2]) > 0.001);
+
+    const defaultFadeIn =
+      startSec <= 0.005 ? 0 : Math.min(0.18, Math.max(0, Number((centerTime - startSec).toFixed(3))));
+    const defaultFadeOut =
+      endSec >= duration - 0.005 ? 0 : Math.min(0.18, Math.max(0, Number((endSec - centerTime).toFixed(3))));
+
     const keyframe: PoseKeyframe = {
       id: keyframeId,
       startSec: Number(startSec.toFixed(3)),
       endSec: Number(endSec.toFixed(3)),
-      fadeInSec: options?.fadeInSec !== undefined ? options.fadeInSec : 0.18,
-      fadeOutSec: options?.fadeOutSec !== undefined ? options.fadeOutSec : 0.18,
+      fadeInSec: options?.fadeInSec !== undefined ? options.fadeInSec : defaultFadeIn,
+      fadeOutSec: options?.fadeOutSec !== undefined ? options.fadeOutSec : defaultFadeOut,
       mask,
       strength: options?.strength !== undefined ? options.strength : 1,
       ease: options?.ease ?? 'smoothstep',
       enabled: true,
       bones: stampedBones,
+      ...(includeHipsDelta ? { hipsPositionDelta: resolvedHipsDelta } : {}),
       label: options?.label?.trim() || `Pose @ ${centerTime.toFixed(2)}s`,
     };
 
-    const prevConfig = normalizeRetargetConfig(record.source.retargetConfig ?? DEFAULT_RETARGET_CONFIG);
-    const existingIdx = prevConfig.poseKeyframes.findIndex((k) => k.id === keyframe.id);
     const nextKeyframes =
       existingIdx >= 0
         ? prevConfig.poseKeyframes.map((k, idx) => (idx === existingIdx ? keyframe : k))
@@ -3303,20 +4757,43 @@ export class VrmBenchEngine implements EngineLifecycle {
 
     const exitAfterStamp = options?.exitAfterStamp !== false;
     const prevFrozenTime = centerTime;
-    this.clearPoseSculptSession(false);
+    const prevIsScratch = this.sculptIsScratchClip;
+    const prevMode = this.sculptMode;
+    const prevHandle = this.sculptSelectedHandle;
+    const prevPins = { ...this.sculptPins };
+    const prevAids = { ...this.sculptAids };
+
+    if (exitAfterStamp) {
+      this.clearPoseSculptSession(false);
+    }
 
     const { summary, state } = this.updateAnimationRetargetConfig(
       record.id,
-      { poseKeyframes: nextKeyframes, bypassRaw: false },
+      {
+        poseKeyframes: nextKeyframes,
+        ...(isSequenceClip ? { poseKeyframeMode: 'sequence' } : {}),
+        bypassRaw: false,
+      },
       false,
     );
 
     if (this.activeClipId === record.id) {
-      this.scrubAnimation(prevFrozenTime, record.id);
+      this.scrubAnimation(prevFrozenTime, record.id, !exitAfterStamp);
     }
 
     if (!exitAfterStamp) {
-      this.startPoseSculpt({ clipId: record.id, timeSec: prevFrozenTime, mask });
+      this.sculptIsScratchClip = prevIsScratch;
+      this.sculptMode = prevMode;
+      this.sculptSelectedHandle = prevHandle;
+      this.sculptPins = prevPins;
+      this.sculptAids = prevAids;
+      this.sculptTimeSec = prevFrozenTime;
+      this.captureCurrentFrameIntoSculptSession();
+      this.refreshSculptComAndOverlay();
+      this.refreshSculptMotionTrail();
+      this.refreshSculptGhostFrames();
+      this.renderLiveFrame();
+      this.emitPoseSculptState();
     } else {
       this.emitPoseSculptState();
     }
@@ -3336,9 +4813,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.clearPoseSculptSession(false);
     if (options?.restoreFrame !== false && this.currentVrm) {
       if (this.activeClipId && this.activeAction && this.mixer) {
-        this.resetVrmPoseAndExpressions();
-        this.mixer.update(0);
-        this.currentVrm.update(0);
+        this.reevaluateActiveAnimations();
       } else {
         this.resetVrmPoseAndExpressions();
       }
@@ -3346,6 +4821,466 @@ export class VrmBenchEngine implements EngineLifecycle {
     }
     this.emitPoseSculptState();
     return this.getPoseSculptState();
+  }
+
+  /**
+   * One-shot PBIK multi-keyframe animation composer.
+   * Builds a smooth, physically grounded Studio Clip (`poseKeyframeMode: 'sequence'`)
+   * with full-body PBIK solving, hand presets, bone fine-tuning, facial expression windows,
+   * auto-blink, seamless loop crossfading, and optional diagnostics in a single call.
+   */
+  public buildPoseSculptSequence(options: {
+    name?: string;
+    durationSec?: number;
+    fps?: number;
+    space?: 'world' | 'rig';
+    interpolation?: PoseSequenceInterpolation;
+    overlapSec?: number;
+    breathing?: number;
+    autoFootPins?: boolean;
+    loop?: boolean;
+    loopBlendSec?: number;
+    autoBlink?: boolean;
+    floorLock?: boolean;
+    autoBalance?: boolean;
+    chainStiffness?: number;
+    play?: boolean;
+    exitAfter?: boolean;
+    analyze?: boolean;
+    keyframes: ReadonlyArray<{
+      timeSec: number;
+      holdSec?: number;
+      label?: string;
+      fromPrevious?: boolean;
+      sculptPreset?: PoseSculptPresetId;
+      effectors?: Partial<Record<PbikEffectorId, PbikEffectorTarget>>;
+      activeEffector?: PbikEffectorId | null;
+      poleTargets?: Partial<Record<PbikPoleId, [number, number, number]>>;
+      pins?: Partial<PbikPinMap>;
+      aids?: Partial<PoseSculptAids>;
+      handPreset?: {
+        hand: 'left' | 'right' | 'both';
+        preset: ActiveHandPresetId;
+        strength?: number;
+      };
+      bones?: Partial<Record<VrmHumanBoneName, [number, number, number]>>;
+      relativeBones?: boolean;
+      mirror?: 'leftToRight' | 'rightToLeft';
+      expressions?: Record<string, number>;
+      ease?: PoseTweakEase;
+      mask?: PoseKeyframeMask;
+    }>;
+  }): {
+    clipId: string;
+    name: string;
+    duration: number;
+    keyframeCount: number;
+    footPinCount: number;
+    rigMetrics: RigMetrics | null;
+    keyframes: Array<{
+      id: string;
+      timeSec: number;
+      label: string;
+      hipsDelta: [number, number, number];
+      comInSupport: boolean | null;
+      comMarginM: number | null;
+      effectorPositions: Partial<Record<PbikEffectorId, [number, number, number]>>;
+    }>;
+    analysis: ClipDiagnosticsReport | null;
+    summary: AnimationRetargetSummary;
+    state: AnimationState;
+    poseSculpt: PoseSculptState;
+  } {
+    if (!this.currentVrm || !this.currentModelInfo) {
+      throw new Error('NO_MODEL_LOADED');
+    }
+    if (!options.keyframes || options.keyframes.length === 0) {
+      throw new Error('Provide at least one keyframe for pose.sculptSequence.');
+    }
+
+    const sortedInputs = [...options.keyframes].sort((a, b) => a.timeSec - b.timeSec);
+    const maxInputTime = sortedInputs[sortedInputs.length - 1].timeSec;
+    const durationSec = THREE.MathUtils.clamp(
+      options.durationSec ?? Math.max(1.5, maxInputTime + 0.4),
+      0.4,
+      60,
+    );
+    const fps = THREE.MathUtils.clamp(options.fps ?? 30, 12, 60);
+    const name = options.name?.trim() || 'Studio Sequence';
+    const loop = options.loop !== false;
+    const space: 'world' | 'rig' = options.space ?? 'world';
+    const interpolation: PoseSequenceInterpolation = options.interpolation ?? 'spline';
+    const overlapSec = THREE.MathUtils.clamp(options.overlapSec ?? 0.06, 0, 0.25);
+    const breathing = THREE.MathUtils.clamp(options.breathing ?? 0.35, 0, 1);
+    const autoFootPins = options.autoFootPins !== false;
+    // Periodic C1 spline (`loopWrap: true`) already wraps seamlessly with matching tangents,
+    // so avoid double-blending the tail unless explicitly requested or using non-spline mode.
+    const loopBlendSec =
+      options.loopBlendSec !== undefined
+        ? THREE.MathUtils.clamp(options.loopBlendSec, 0, durationSec * 0.4)
+        : loop && interpolation !== 'spline'
+          ? Math.min(0.22, Number((durationSec * 0.12).toFixed(3)))
+          : 0;
+
+    // 1. Create a fresh blank Studio Clip in sequence mode
+    this.createPoseSculptClip({ name, durationSec, fps });
+    const clipId = this.sculptClipId;
+    if (!clipId) {
+      throw new Error('Failed to initialize Studio Clip.');
+    }
+
+    const rigMetrics = this.getRigMetrics();
+    const baseAids: PoseSculptAids = {
+      ...DEFAULT_POSE_SCULPT_AIDS,
+      floorLock: options.floorLock !== undefined ? options.floorLock : true,
+      autoBalance: options.autoBalance !== undefined ? options.autoBalance : false,
+      chainStiffness:
+        options.chainStiffness !== undefined
+          ? THREE.MathUtils.clamp(options.chainStiffness, 0, 1)
+          : DEFAULT_POSE_SCULPT_AIDS.chainStiffness,
+    };
+    this.sculptAids = { ...baseAids };
+
+    const builtPoseKeyframes: PoseKeyframe[] = [];
+    const builtExpressions: ExpressionTrackWindow[] = [];
+    const solvedFootSamples: Array<{
+      timeSec: number;
+      leftPinned: boolean;
+      rightPinned: boolean;
+      leftFootPos?: [number, number, number];
+      rightFootPos?: [number, number, number];
+    }> = [];
+    const keyframeReports: Array<{
+      id: string;
+      timeSec: number;
+      label: string;
+      hipsDelta: [number, number, number];
+      comInSupport: boolean | null;
+      comMarginM: number | null;
+      effectorPositions: Partial<Record<PbikEffectorId, [number, number, number]>>;
+    }> = [];
+
+    for (let i = 0; i < sortedInputs.length; i++) {
+      const item = sortedInputs[i];
+      const t = THREE.MathUtils.clamp(item.timeSec, 0, durationSec);
+      // Default holdSec = 0 so Kim-Kim-Shin C1 splines flow continuously without robotic dead stops.
+      // Only create an explicit hold plateau when the caller sets holdSec > 0.005.
+      const holdSec = THREE.MathUtils.clamp(item.holdSec ?? 0, 0, Math.max(0.05, durationSec * 0.4));
+      const startSec =
+        holdSec > 0.005
+          ? Number(Math.max(0, t - holdSec * 0.5).toFixed(3))
+          : Number(t.toFixed(3));
+      const endSec =
+        holdSec > 0.005
+          ? Number(Math.min(durationSec, Math.max(startSec + 0.02, t + holdSec * 0.5)).toFixed(3))
+          : startSec;
+      const label = item.label?.trim() || `Key ${i + 1} @ ${t.toFixed(2)}s`;
+      const kfId = `seq-${i + 1}-${Math.round(t * 100)}`;
+
+      // Decide starting pose for this keyframe:
+      // - If `fromPrevious` is true, or no `sculptPreset` is specified after keyframe 0, build incrementally from previous solved pose.
+      // - Otherwise reset cleanly to rest T-pose / stand base before applying this keyframe's preset/targets.
+      const keepPrev = item.fromPrevious === true || (i > 0 && !item.sculptPreset && item.fromPrevious !== false);
+      if (!keepPrev) {
+        for (const bone of this.sculptPresentBones) {
+          if (this.writeCanonicalBoneEulerDeg(bone, [0, 0, 0])) {
+            this.sculptCurrent[bone] = [0, 0, 0];
+          }
+        }
+        this.sculptHipsCurrentPos = [...this.sculptHipsRestPos];
+        this.writeCanonicalHipsPos(this.sculptHipsCurrentPos);
+        this.sculptPins = { ...DEFAULT_PBIK_PINS };
+        this.sculptPoleTargets = {};
+        this.sculptAids = { ...baseAids };
+        this.currentVrm.update(0);
+        this.avatarRoot.updateMatrixWorld(true);
+        this.captureSculptPinnedAnchors();
+      }
+
+      if (item.pins) {
+        this.sculptPins = { ...this.sculptPins, ...item.pins };
+        this.captureSculptPinnedAnchors();
+      }
+      if (item.aids) {
+        this.sculptAids = { ...this.sculptAids, ...item.aids };
+      }
+
+      // Apply preset first (if requested)
+      if (item.sculptPreset) {
+        this.setPoseSculptBones({ sculptPreset: item.sculptPreset });
+      } else if (i === 0 && !item.bones && item.effectors) {
+        // Seed a natural relaxed standing stance before applying PBIK offsets on frame 0
+        this.setPoseSculptBones({ sculptPreset: 'stand' });
+      }
+
+      // Apply PBIK effectors / pole targets (translating rig-proportional space when requested)
+      if (
+        (item.effectors && Object.keys(item.effectors).length > 0) ||
+        (item.poleTargets && Object.keys(item.poleTargets).length > 0)
+      ) {
+        const effKeys = Object.keys(item.effectors ?? {}) as PbikEffectorId[];
+        const inferredActive: PbikEffectorId | null =
+          item.activeEffector !== undefined
+            ? item.activeEffector
+            : effKeys.length === 1
+              ? effKeys[0]
+              : effKeys.includes('hips')
+                ? 'hips'
+                : effKeys[0] ?? null;
+
+        this.solvePoseSculptIk({
+          space,
+          effectors: item.effectors,
+          activeEffector: inferredActive,
+          poleTargets: item.poleTargets,
+          pins: item.pins,
+          aids: item.aids,
+          pushUndo: false,
+        });
+      }
+
+      // Apply handPreset, FK bone tweaks, and mirror on top of PBIK result
+      if (item.handPreset || (item.bones && Object.keys(item.bones).length > 0) || item.mirror) {
+        this.setPoseSculptBones({
+          ...(item.handPreset ? { handPreset: item.handPreset } : {}),
+          ...(item.bones ? { bones: item.bones, relative: item.relativeBones } : {}),
+          ...(item.mirror ? { mirror: item.mirror } : {}),
+        });
+      }
+
+      // Capture final canonical bones & hips delta relative to rest hips
+      const mask: PoseKeyframeMask = item.mask ?? 'fullBody';
+      const maskBones = mask === 'custom' ? this.sculptPresentBones : getBonesForPoseMask(mask);
+      const stampedBones: Partial<Record<VrmHumanBoneName, [number, number, number]>> = {};
+      for (const bone of maskBones) {
+        const deg = this.sculptCurrent[bone] ?? this.readCanonicalBoneEulerDeg(bone);
+        if (deg) {
+          stampedBones[bone] = [deg[0], deg[1], deg[2]];
+        }
+      }
+
+      const hipsDelta: [number, number, number] = [
+        Number((this.sculptHipsCurrentPos[0] - this.sculptHipsRestPos[0]).toFixed(4)),
+        Number((this.sculptHipsCurrentPos[1] - this.sculptHipsRestPos[1]).toFixed(4)),
+        Number((this.sculptHipsCurrentPos[2] - this.sculptHipsRestPos[2]).toFixed(4)),
+      ];
+      const hasHipsDelta =
+        Math.abs(hipsDelta[0]) > 0.001 ||
+        Math.abs(hipsDelta[1]) > 0.001 ||
+        Math.abs(hipsDelta[2]) > 0.001;
+
+      builtPoseKeyframes.push({
+        id: kfId,
+        startSec,
+        endSec,
+        fadeInSec: 0,
+        fadeOutSec: 0,
+        mask,
+        strength: 1,
+        ease: item.ease ?? 'smoothstep',
+        enabled: true,
+        bones: stampedBones,
+        ...(hasHipsDelta ? { hipsPositionDelta: hipsDelta } : {}),
+        label,
+      });
+
+      // Convert per-keyframe facial expressions into smooth ExpressionTrackWindows
+      if (item.expressions) {
+        const prevT = i > 0 ? THREE.MathUtils.clamp(sortedInputs[i - 1].timeSec, 0, durationSec) : 0;
+        const nextT =
+          i < sortedInputs.length - 1
+            ? THREE.MathUtils.clamp(sortedInputs[i + 1].timeSec, 0, durationSec)
+            : durationSec;
+        const exprStart = i === 0 ? 0 : Number(((prevT + t) * 0.5).toFixed(3));
+        const exprEnd = i === sortedInputs.length - 1 ? durationSec : Number(((t + nextT) * 0.5).toFixed(3));
+        const span = Math.max(0.1, exprEnd - exprStart);
+        const fadeIn = i === 0 ? 0 : Number(Math.min(0.25, span * 0.35).toFixed(3));
+        const fadeOut = i === sortedInputs.length - 1 ? 0 : Number(Math.min(0.25, span * 0.35).toFixed(3));
+
+        for (const [exprName, weight] of Object.entries(item.expressions)) {
+          if (!Number.isFinite(weight) || weight <= 0.001) continue;
+          builtExpressions.push({
+            id: `seq-expr-${i + 1}-${exprName}`,
+            expression: exprName,
+            peakWeight: Number(THREE.MathUtils.clamp(weight, 0, 1).toFixed(2)),
+            startSec: exprStart,
+            endSec: Math.max(exprStart + 0.05, exprEnd),
+            fadeInSec: fadeIn,
+            fadeOutSec: fadeOut,
+            ease: item.ease ?? 'smoothstep',
+            enabled: true,
+            label: `${label}: ${exprName}`,
+          });
+        }
+      }
+
+      const spatial = this.computeLiveSculptSpatialTelemetry();
+      solvedFootSamples.push({
+        timeSec: t,
+        leftPinned: Boolean(this.sculptPins.leftFoot),
+        rightPinned: Boolean(this.sculptPins.rightFoot),
+        leftFootPos: spatial.effectorPositions.leftFoot,
+        rightFootPos: spatial.effectorPositions.rightFoot,
+      });
+      keyframeReports.push({
+        id: kfId,
+        timeSec: Number(t.toFixed(3)),
+        label,
+        hipsDelta,
+        comInSupport: this.sculptCom ? this.sculptCom.inSupport : null,
+        comMarginM: this.sculptCom ? Number(this.sculptCom.marginM.toFixed(4)) : null,
+        effectorPositions: spatial.effectorPositions,
+      });
+    }
+
+    // Auto-emit Analytical 2-Bone IK FootPinConstraints for contiguous grounded stance spans
+    // so planted feet never skate or dip through the floor between keyframes.
+    const autoBuiltFootPins: FootPinConstraint[] = [];
+    if (autoFootPins && solvedFootSamples.length >= 2) {
+      const soleLeft = rigMetrics?.soleOffsetM.left ?? 0.08;
+      const soleRight = rigMetrics?.soleOffsetM.right ?? 0.08;
+      const buildSidePins = (side: 'left' | 'right', soleOffset: number) => {
+        const groundTolY = soleOffset + 0.045;
+        let spanStart: number | null = null;
+        let spanEnd: number | null = null;
+        for (let i = 0; i < solvedFootSamples.length - 1; i++) {
+          const a = solvedFootSamples[i];
+          const b = solvedFootSamples[i + 1];
+          const pinnedA = side === 'left' ? a.leftPinned : a.rightPinned;
+          const pinnedB = side === 'left' ? b.leftPinned : b.rightPinned;
+          const posA = side === 'left' ? a.leftFootPos : a.rightFootPos;
+          const posB = side === 'left' ? b.leftFootPos : b.rightFootPos;
+          const groundedA = Boolean(posA && posA[1] <= groundTolY);
+          const groundedB = Boolean(posB && posB[1] <= groundTolY);
+          const dxz = posA && posB ? Math.hypot(posB[0] - posA[0], posB[2] - posA[2]) : 99;
+          const isStanceInterval = pinnedA && pinnedB && groundedA && groundedB && dxz <= 0.06;
+          if (isStanceInterval) {
+            if (spanStart === null) spanStart = a.timeSec;
+            spanEnd = b.timeSec;
+          } else if (spanStart !== null && spanEnd !== null) {
+            if (spanEnd - spanStart >= 0.06) {
+              const fade = Number(Math.min(0.08, (spanEnd - spanStart) * 0.25).toFixed(3));
+              autoBuiltFootPins.push({
+                id: `seq-pin-${side}-${autoBuiltFootPins.length + 1}`,
+                foot: side,
+                mode: 'plant',
+                startSec: Number(spanStart.toFixed(3)),
+                endSec: Number(spanEnd.toFixed(3)),
+                fadeInSec: fade,
+                fadeOutSec: fade,
+                lockXZ: true,
+                floorYMm: 0,
+                ankleLevel: true,
+                ease: 'smoothstep',
+                enabled: true,
+                label: `Auto ${side} stance`,
+              });
+            }
+            spanStart = null;
+            spanEnd = null;
+          }
+        }
+        if (spanStart !== null && spanEnd !== null && spanEnd - spanStart >= 0.06) {
+          const fade = Number(Math.min(0.08, (spanEnd - spanStart) * 0.25).toFixed(3));
+          autoBuiltFootPins.push({
+            id: `seq-pin-${side}-${autoBuiltFootPins.length + 1}`,
+            foot: side,
+            mode: 'plant',
+            startSec: Number(spanStart.toFixed(3)),
+            endSec: Number(spanEnd.toFixed(3)),
+            fadeInSec: fade,
+            fadeOutSec: fade,
+            lockXZ: true,
+            floorYMm: 0,
+            ankleLevel: true,
+            ease: 'smoothstep',
+            enabled: true,
+            label: `Auto ${side} stance`,
+          });
+        }
+      };
+      buildSidePins('left', soleLeft);
+      buildSidePins('right', soleRight);
+    }
+
+    // 2. Bake the entire sequence in ONE clean retarget pass
+    const exitAfter = options.exitAfter === true;
+    if (exitAfter) {
+      this.clearPoseSculptSession(false);
+    }
+
+    const { summary, state } = this.updateAnimationRetargetConfig(
+      clipId,
+      {
+        poseKeyframes: builtPoseKeyframes,
+        poseKeyframeMode: 'sequence',
+        poseSequence: {
+          interpolation,
+          overlapSec,
+          breathing,
+          loopWrap: loop,
+        },
+        footPins: autoBuiltFootPins,
+        face: {
+          autoBlink: options.autoBlink !== false,
+          blinkIntervalSec: 3.2,
+          blinkDurationSec: 0.14,
+          expressions: builtExpressions,
+        },
+        cleanup: {
+          ...DEFAULT_RETARGET_CONFIG.cleanup,
+          loopBlendSec,
+        },
+        bypassRaw: false,
+      },
+      false,
+    );
+
+    this.configureAnimation({ loop });
+    const shouldPlay = options.play !== false;
+    if (shouldPlay) {
+      this.playAnimation(clipId, true);
+    } else {
+      this.scrubAnimation(0, clipId, !exitAfter);
+    }
+
+    if (!exitAfter) {
+      this.sculptIsScratchClip = true;
+      this.sculptTimeSec = this.getCurrentClipTime();
+      if (!shouldPlay) {
+        this.captureCurrentFrameIntoSculptSession();
+        this.refreshSculptComAndOverlay();
+      }
+      this.refreshSculptMotionTrail();
+      this.refreshSculptGhostFrames();
+      this.renderLiveFrame();
+      this.emitPoseSculptState();
+    } else {
+      this.emitPoseSculptState();
+    }
+
+    let analysis: ClipDiagnosticsReport | null = null;
+    if (options.analyze !== false) {
+      try {
+        analysis = this.analyzeAnimation(clipId);
+      } catch {
+        analysis = null;
+      }
+    }
+
+    return {
+      clipId,
+      name,
+      duration: Number(durationSec.toFixed(4)),
+      keyframeCount: builtPoseKeyframes.length,
+      footPinCount: autoBuiltFootPins.length,
+      rigMetrics,
+      keyframes: keyframeReports,
+      analysis,
+      summary,
+      state: this.getAnimationState(),
+      poseSculpt: this.getPoseSculptState(),
+    };
   }
 
   public exportAnimationVrma(
@@ -3469,7 +5404,12 @@ export class VrmBenchEngine implements EngineLifecycle {
     if (!this.currentVrm || !this.mixer) {
       throw new Error('NO_MODEL_LOADED');
     }
-    this.clearPoseSculptSession(true);
+    const stayInSculpt = this.sculptActive && (!clipId || clipId === this.sculptClipId);
+    if (!stayInSculpt) {
+      this.clearPoseSculptSession(true);
+    } else {
+      this.sculptOverlay.setTemporaryHidden(true);
+    }
     const record = this.resolveClipRecord(clipId);
 
     if (!record.clip) {
@@ -3529,6 +5469,9 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.savedAnimTimeSec = this.getCurrentClipTime();
     this.renderLiveFrame();
     this.emitAnimationState();
+    if (stayInSculpt) {
+      this.emitPoseSculptState();
+    }
     return this.getAnimationState();
   }
 
@@ -3536,6 +5479,16 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.savedAnimTimeSec = this.getCurrentClipTime();
     this.animPlaying = false;
     this.resumeAnimOnModelLoad = false;
+    if (this.sculptActive) {
+      this.sculptOverlay.setTemporaryHidden(false);
+      this.sculptTimeSec = this.savedAnimTimeSec;
+      this.captureCurrentFrameIntoSculptSession();
+      this.refreshSculptComAndOverlay();
+      this.refreshSculptMotionTrail();
+      this.refreshSculptGhostFrames();
+      this.renderLiveFrame();
+      this.emitPoseSculptState();
+    }
     this.emitAnimationState();
     return this.getAnimationState();
   }
@@ -3588,11 +5541,17 @@ export class VrmBenchEngine implements EngineLifecycle {
     return this.getAnimationState();
   }
 
-  public scrubAnimation(timeSec: number, clipId?: string): AnimationState {
+  public scrubAnimation(timeSec: number, clipId?: string, preserveSculpt = false): AnimationState {
     if (!this.currentVrm || !this.mixer) {
       throw new Error('NO_MODEL_LOADED');
     }
-    this.clearPoseSculptSession(true);
+    const stayInSculpt =
+      preserveSculpt || (this.sculptActive && (!clipId || clipId === this.sculptClipId));
+    if (!stayInSculpt) {
+      this.clearPoseSculptSession(true);
+    } else {
+      this.sculptOverlay.setTemporaryHidden(false);
+    }
     const record = this.resolveClipRecord(clipId);
     if (!record.clip) {
       const msg =
@@ -3647,8 +5606,7 @@ export class VrmBenchEngine implements EngineLifecycle {
       layer.action.time = this.animLoop ? clamped % lDur : Math.min(clamped, lDur);
     }
 
-    this.mixer.update(0);
-    this.currentVrm.update(0);
+    this.reevaluateActiveAnimations();
     this.renderLiveFrame();
     this.emitAnimationState();
     return this.getAnimationState();
@@ -4315,6 +6273,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.updateCameraProjectionMatrices();
     this.controls.object = this.activeCamera;
     this.transformControls.camera = this.activeCamera;
+    this.sculptOverlay.setCamera(this.activeCamera);
     this.controls.update();
     this.callbacks.onCameraMetaChange?.(this.cameraPreset, this.cameraProjection);
     if (renderNow) {
@@ -4771,6 +6730,7 @@ export class VrmBenchEngine implements EngineLifecycle {
       this.studioRoom.setVisible(false);
     }
 
+    this.sculptOverlay.setTemporaryHidden(true);
     // Synchronous multi-pass render right before reading the WebGL drawing buffer
     try {
       renderSceneForPass({
@@ -4783,6 +6743,7 @@ export class VrmBenchEngine implements EngineLifecycle {
         hideTransformHelper: this.transformHelper,
       });
     } finally {
+      this.sculptOverlay.setTemporaryHidden(false);
       this.studioRoom.setVisible(prevStudioVisShot);
     }
 
@@ -5481,6 +7442,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.clearAllAnimations(false);
     this.unloadModel(false);
     this.wardrobeController.dispose();
+    this.sculptOverlay.dispose();
     this.transformControls.dispose();
     this.controls.dispose();
     this.grid.dispose();

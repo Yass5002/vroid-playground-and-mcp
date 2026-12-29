@@ -10,3 +10,5 @@ dev-dist/
 .wrangler/
 .dev.vars
 npm-pkg/
+.aistudio/
+.playwright-cli/

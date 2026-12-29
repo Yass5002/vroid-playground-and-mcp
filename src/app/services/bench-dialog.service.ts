@@ -5,7 +5,6 @@ import { CommandPaletteDialogComponent } from '../dialogs/command-palette-dialog
 import { ConnectAiDialogComponent } from '../dialogs/connect-ai-dialog.component';
 import { ModelInfoDialogComponent } from '../dialogs/model-info-dialog.component';
 import { PairDeviceDialogComponent } from '../dialogs/pair-device-dialog.component';
-import { PoseSculptDialogComponent } from '../dialogs/pose-sculpt-dialog.component';
 import { RetargetDialogComponent } from '../dialogs/retarget-dialog.component';
 import { ShortcutsDialogComponent } from '../dialogs/shortcuts-dialog.component';
 import { BenchStateService } from './bench-state.service';
@@ -65,7 +64,6 @@ export class BenchDialogService {
   private pairRef: MatDialogRef<PairDeviceDialogComponent> | null = null;
   private modelInfoRef: MatDialogRef<ModelInfoDialogComponent> | null = null;
   private connectAiRef: MatDialogRef<ConnectAiDialogComponent> | null = null;
-  private poseSculptRef: MatDialogRef<PoseSculptDialogComponent> | null = null;
   private retargetRef: MatDialogRef<RetargetDialogComponent> | null = null;
 
   private readonly viewport = signal<ViewportSize>(readViewportSize());
@@ -136,43 +134,6 @@ export class BenchDialogService {
       maxWidth: `calc(100vw - ${EDGE_GAP_PX * 2}px)`,
       maxHeight: `${maxHeightPx}px`,
       position: { top: `${topPx}px`, right: `${rightPx}px` },
-    };
-  });
-
-  private readonly poseSculptLayout = computed<FloatingLayout>(() => {
-    const { width, height } = this.viewport();
-    const sidebarW = this.effectiveSidebarWidth();
-    const hasTimeline = this.desktopTimelineVisible();
-    const retarget = this.retargetLayout();
-    const retargetReserve =
-      this.retargetOpen() && retarget.isFloating ? parseInt(retarget.width, 10) + EDGE_GAP_PX * 2 : 0;
-    const rightReserved = Math.max(
-      sidebarW > 0 ? sidebarW + EDGE_GAP_PX * 2 : EDGE_GAP_PX,
-      retargetReserve,
-    );
-    const availCanvasW = width - TOOLBAR_CLEAR_LEFT_PX - rightReserved;
-    const canFloat = width >= 768 && height >= 440 && availCanvasW >= 300;
-
-    if (!canFloat) {
-      return {
-        isFloating: false,
-        width: `${Math.min(400, width - EDGE_GAP_PX * 2)}px`,
-        maxWidth: `calc(100vw - ${EDGE_GAP_PX * 2}px)`,
-        maxHeight: `${Math.max(200, height - EDGE_GAP_PX * 2)}px`,
-      };
-    }
-
-    const topPx = HEADER_CLEAR_TOP_PX;
-    const bottomPx = hasTimeline ? DESKTOP_TIMELINE_CLEAR_BOTTOM_PX : EDGE_GAP_PX;
-    const widthPx = Math.min(352, availCanvasW, width - TOOLBAR_CLEAR_LEFT_PX - EDGE_GAP_PX);
-    const maxHeightPx = Math.max(220, height - topPx - bottomPx);
-
-    return {
-      isFloating: true,
-      width: `${widthPx}px`,
-      maxWidth: `calc(100vw - ${EDGE_GAP_PX * 2}px)`,
-      maxHeight: `${maxHeightPx}px`,
-      position: { top: `${topPx}px`, left: `${TOOLBAR_CLEAR_LEFT_PX}px` },
     };
   });
 
@@ -330,61 +291,7 @@ export class BenchDialogService {
       }
     });
 
-    // 6. Pose Sculpt (Non-blocking left floating slot clear of toolbar & timeline; centered modal on small viewports)
-    effect(() => {
-      const open = this.state.sculptModalOpen();
-      if (open && !this.poseSculptRef) {
-        if (useBenchStore.getState().repairPanelOpen) {
-          useBenchStore.getState().setRepairPanelOpen(false);
-        }
-        const layout = untracked(() => this.poseSculptLayout());
-        this.poseSculptRef = this.dialog.open(PoseSculptDialogComponent, {
-          panelClass: layout.isFloating
-            ? ['ais-dialog-panel', 'ais-dialog-panel--floating', 'ais-dialog-panel--pose-sculpt']
-            : ['ais-dialog-panel', 'ais-dialog-panel--pose-sculpt'],
-          hasBackdrop: !layout.isFloating,
-          enterAnimationDuration: '0ms',
-          exitAnimationDuration: '0ms',
-          width: layout.width,
-          maxWidth: layout.maxWidth,
-          maxHeight: layout.maxHeight,
-          position: layout.position,
-          autoFocus: false,
-          restoreFocus: false,
-          ariaLabel: 'Freeze and sculpt pose',
-        });
-        applyDialogMaxHeightVar('.ais-dialog-panel--pose-sculpt', layout.maxHeight);
-        this.poseSculptRef.afterClosed().subscribe(() => {
-          this.poseSculptRef = null;
-          if (this.state.sculptModalOpen()) {
-            this.workbench.closeSculpt();
-          }
-        });
-      } else if (!open && this.poseSculptRef) {
-        const ref = this.poseSculptRef;
-        this.poseSculptRef = null;
-        ref.close();
-      }
-    });
-
-    // Keep left floating canvas slot mutually exclusive between ModelRepairPanel and PoseSculpt
-    effect(() => {
-      if (this.state.repairPanelOpen() && untracked(() => this.state.sculptModalOpen())) {
-        this.workbench.closeSculpt();
-      }
-    });
-
-    // Dynamically reposition & resize open Pose Sculpt dialog on viewport/sidebar/timeline changes
-    effect(() => {
-      const layout = this.poseSculptLayout();
-      if (this.poseSculptRef) {
-        this.poseSculptRef.updateSize(layout.width);
-        this.poseSculptRef.updatePosition(layout.position ?? {});
-        applyDialogMaxHeightVar('.ais-dialog-panel--pose-sculpt', layout.maxHeight);
-      }
-    });
-
-    // 7. Retarget & Polish (Non-blocking right floating slot clear of timeline & canvas; centered modal on small viewports)
+    // 6. Retarget & Polish (Non-blocking right floating slot clear of timeline & canvas; centered modal on small viewports)
     effect(() => {
       const open = this.retargetOpen();
       if (open && !this.retargetRef) {

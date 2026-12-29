@@ -3,6 +3,7 @@ import {
   COMMAND_CONTRACT_VERSION,
   errorResult,
   isCommandName,
+  normalizeHandPresetInput,
   okResult,
   parseCommandInput,
   type CommandInputMap,
@@ -2051,6 +2052,7 @@ export class BenchCommandExecutor {
             timeSec: input.timeSec,
             clipId: input.clipId,
             mask: input.mask,
+            createIfMissing: input.createIfMissing,
           });
           useBenchStore.getState().setPoseSculpt(poseSculpt);
           return okResult('pose.sculptStart', {
@@ -2069,13 +2071,90 @@ export class BenchCommandExecutor {
           const poseSculpt = engine.setPoseSculptBones({
             bones: input.bones,
             relative: input.relative,
-            handPreset: input.handPreset,
+            handPreset: normalizeHandPresetInput(input.handPreset),
             sculptPreset: input.sculptPreset,
             mirror: input.mirror,
             mask: input.mask,
           });
           useBenchStore.getState().setPoseSculpt(poseSculpt);
           return okResult('pose.sculptSet', { poseSculpt });
+        }
+
+        case 'pose.sculptIkSolve': {
+          const input = parsed.data as CommandInputMap['pose.sculptIkSolve'];
+          const poseSculpt = engine.solvePoseSculptIk({
+            space: input.space,
+            effectors: input.effectors,
+            activeEffector: input.activeEffector,
+            poleTargets: input.poleTargets,
+            pins: input.pins,
+            aids: input.aids,
+            pushUndo: input.pushUndo,
+          });
+          useBenchStore.getState().setPoseSculpt(poseSculpt);
+          return okResult('pose.sculptIkSolve', { poseSculpt });
+        }
+
+        case 'pose.sculptConfig': {
+          const input = parsed.data as CommandInputMap['pose.sculptConfig'];
+          const poseSculpt = engine.configurePoseSculpt({
+            mode: input.mode,
+            gizmoMode: input.gizmoMode,
+            gizmoSpace: input.gizmoSpace,
+            selectedHandle: input.selectedHandle,
+            selectedBone: input.selectedBone,
+            mask: input.mask,
+            pins: input.pins,
+            aids: input.aids,
+            timeSec: input.timeSec,
+          });
+          useBenchStore.getState().setPoseSculpt(poseSculpt);
+          return okResult('pose.sculptConfig', { poseSculpt });
+        }
+
+        case 'pose.sculptUndo': {
+          const poseSculpt = engine.undoPoseSculpt();
+          useBenchStore.getState().setPoseSculpt(poseSculpt);
+          return okResult('pose.sculptUndo', { poseSculpt });
+        }
+
+        case 'pose.sculptRedo': {
+          const poseSculpt = engine.redoPoseSculpt();
+          useBenchStore.getState().setPoseSculpt(poseSculpt);
+          return okResult('pose.sculptRedo', { poseSculpt });
+        }
+
+        case 'pose.sculptCreateClip': {
+          const input = parsed.data as CommandInputMap['pose.sculptCreateClip'];
+          const poseSculpt = engine.createPoseSculptClip({
+            name: input.name,
+            durationSec: input.durationSec,
+            fps: input.fps,
+          });
+          useBenchStore.getState().setPoseSculpt(poseSculpt);
+          return okResult('pose.sculptCreateClip', {
+            poseSculpt,
+            state: this.buildSceneState(engine),
+          });
+        }
+
+        case 'pose.sculptDeleteKeyframe': {
+          const input = parsed.data as CommandInputMap['pose.sculptDeleteKeyframe'];
+          const res = engine.deletePoseSculptKeyframe({
+            clipId: input.clipId,
+            keyframeId: input.keyframeId,
+          });
+          useBenchStore.getState().setPoseSculpt(res.poseSculpt);
+          try {
+            await updateStoredAnimationRetargetConfig(res.summary.clipId, res.summary.config);
+          } catch {
+            // Non-fatal if IndexedDB unavailable
+          }
+          return okResult('pose.sculptDeleteKeyframe', {
+            retarget: res.summary,
+            poseSculpt: res.poseSculpt,
+            state: this.buildSceneState(engine),
+          });
         }
 
         case 'pose.sculptMirror': {
@@ -2102,26 +2181,76 @@ export class BenchCommandExecutor {
           const res = engine.stampPoseSculptKeyframe({
             clipId: input.clipId,
             id: input.id,
+            timeSec: input.timeSec,
             startSec: input.startSec,
             endSec: input.endSec,
             fadeInSec: input.fadeInSec,
             fadeOutSec: input.fadeOutSec,
             mask: input.mask,
             bones: input.bones,
+            hipsPositionDelta: input.hipsPositionDelta,
             strength: input.strength,
             ease: input.ease,
             label: input.label,
             exitAfterStamp: input.exitAfterStamp,
           });
+          useBenchStore.getState().setPoseSculpt(res.poseSculpt);
+          useBenchStore.getState().setAnimationError(null);
           try {
             await updateStoredAnimationRetargetConfig(res.summary.clipId, res.summary.config);
           } catch {
             // Non-fatal if IndexedDB unavailable
           }
-          useBenchStore.getState().setPoseSculpt(res.poseSculpt);
-          useBenchStore.getState().setAnimationError(null);
           return okResult('pose.sculptStamp', {
             keyframe: res.keyframe,
+            retarget: res.summary,
+            poseSculpt: res.poseSculpt,
+            state: this.buildSceneState(engine),
+          });
+        }
+
+        case 'pose.sculptSequence': {
+          const input = parsed.data as CommandInputMap['pose.sculptSequence'];
+          const res = engine.buildPoseSculptSequence({
+            name: input.name,
+            durationSec: input.durationSec,
+            fps: input.fps,
+            space: input.space,
+            interpolation: input.interpolation,
+            overlapSec: input.overlapSec,
+            breathing: input.breathing,
+            autoFootPins: input.autoFootPins,
+            loop: input.loop,
+            loopBlendSec: input.loopBlendSec,
+            autoBlink: input.autoBlink,
+            floorLock: input.floorLock,
+            autoBalance: input.autoBalance,
+            chainStiffness: input.chainStiffness,
+            play: input.play,
+            exitAfter: input.exitAfter,
+            analyze: input.analyze,
+            keyframes: input.keyframes.map((kf) => ({
+              ...kf,
+              handPreset: normalizeHandPresetInput(kf.handPreset),
+            })),
+          });
+          useBenchStore.getState().setPoseSculpt(res.poseSculpt);
+          useBenchStore.getState().setAnimation(res.state);
+          useBenchStore.getState().setAnimationError(null);
+          try {
+            await updateStoredAnimationRetargetConfig(res.summary.clipId, res.summary.config);
+          } catch {
+            // Non-fatal if IndexedDB unavailable
+          }
+          return okResult('pose.sculptSequence', {
+            clipId: res.clipId,
+            name: res.name,
+            duration: res.duration,
+            keyframeCount: res.keyframeCount,
+            footPinCount: res.footPinCount,
+            rigMetrics: res.rigMetrics,
+            keyframes: res.keyframes,
+            analysis: res.analysis,
             retarget: res.summary,
             poseSculpt: res.poseSculpt,
             state: this.buildSceneState(engine),

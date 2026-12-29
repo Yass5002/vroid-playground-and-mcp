@@ -456,6 +456,7 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
         <!-- Non-overlapping top HUD zone: FPS readout, Inspect health button, and Wardrobe Pick bar -->
         @if (
           !state.webglUnavailable() &&
+          !state.poseSculpt().active &&
           (state.showFps() ||
             showInspectHealthTrigger() ||
             (state.wardrobePickMode() && state.model()))
@@ -613,14 +614,14 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
         }
 
         <!-- Blender-style interactive 3D navigation axis gizmo — Inspect mode only -->
-        @if (canvasMode() === 'inspect' && !state.webglUnavailable()) {
+        @if (canvasMode() === 'inspect' && !state.webglUnavailable() && !state.poseSculpt().active) {
           <div class="vp-gizmo-anchor">
             <app-blender-axis-gizmo />
           </div>
         }
 
         <!-- Non-blocking bottom-left anchor for Import Check banner or Model Repair panel -->
-        @if (!state.webglUnavailable() && (state.repairPanelOpen() || showImportBanner())) {
+        @if (!state.webglUnavailable() && !state.poseSculpt().active && (state.repairPanelOpen() || showImportBanner())) {
           @if (state.model(); as model) {
             @if (state.modelHealth(); as health) {
               <div
@@ -652,7 +653,7 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
         }
 
         <!-- Material 3 Vertical Floating Toolbar (top-left) -->
-        @if (!state.webglUnavailable()) {
+        @if (!state.webglUnavailable() && !state.poseSculpt().active) {
           <div
             role="toolbar"
             aria-orientation="vertical"

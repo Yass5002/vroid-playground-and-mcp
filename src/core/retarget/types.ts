@@ -538,8 +538,31 @@ export interface PoseKeyframe {
   enabled: boolean;
   /** Absolute canonical VRM 1.0 normalized bone Euler XYZ angles in degrees `[rx, ry, rz]`. */
   bones: Partial<Record<VrmHumanBoneName, [number, number, number]>>;
+  /** Optional hips translation offset in meters `[dx, dy, dz]` relative to the clip's hips track at that frame. */
+  hipsPositionDelta?: [number, number, number];
   label?: string;
 }
+
+export type PoseKeyframeBlendMode = 'overlay' | 'sequence';
+export type PoseSequenceInterpolation = 'spline' | 'smoothstep' | 'linear';
+
+export interface PoseSequenceOptions {
+  /** 'spline' uses C1 monotone-clamped Catmull-Rom / SQUAD curves for continuous organic flow; 'smoothstep' eases to zero velocity at every key; 'linear' uses constant-speed SLERP. */
+  interpolation: PoseSequenceInterpolation;
+  /** Hierarchical kinematic follow-through delay in seconds (0..0.25). Proximal torso/shoulders lead while elbows, wrists, fingers, and head trail organically. */
+  overlapSec: number;
+  /** Subtle deterministic living breath & micro-sway amplitude in [0, 1] (0 = off). */
+  breathing: number;
+  /** Wrap follow-through and breathing cycle seamlessly across duration when looping. */
+  loopWrap: boolean;
+}
+
+export const DEFAULT_POSE_SEQUENCE_OPTIONS: PoseSequenceOptions = {
+  interpolation: 'spline',
+  overlapSec: 0.06,
+  breathing: 0.35,
+  loopWrap: false,
+};
 
 export type FootPinMode = 'plant' | 'airborne';
 export type FootPinTarget = 'left' | 'right' | 'both';
@@ -804,6 +827,10 @@ export interface RetargetConfig {
   poseTweaks: PoseTweak[];
   /** Non-destructive stamped absolute poses with body-part masks and smooth blend envelopes. */
   poseKeyframes: PoseKeyframe[];
+  /** 'overlay' blends keyframes inside their [startSec, endSec] windows over the base clip; 'sequence' interpolates pose-to-pose continuously across all keyframes with zero T-pose gaps. */
+  poseKeyframeMode: PoseKeyframeBlendMode;
+  /** Motion-flow controls for sequence-mode Sculpt Studio clips (C1 spline interpolation, kinematic follow-through, living breath). */
+  poseSequence: PoseSequenceOptions;
   /** Analytical 2-bone leg IK foot contact pins and airborne parabolic gravity arcs. */
   footPins: FootPinConstraint[];
   /** Analytical 2-bone arm IK body-relative hand gesture targets. */
@@ -835,6 +862,8 @@ export const DEFAULT_RETARGET_CONFIG: RetargetConfig = {
   limbRollOffsetsDeg: {},
   poseTweaks: [],
   poseKeyframes: [],
+  poseKeyframeMode: 'overlay',
+  poseSequence: { ...DEFAULT_POSE_SEQUENCE_OPTIONS },
   footPins: [],
   handTargets: [],
   cleanup: { ...DEFAULT_CLIP_CLEANUP_CONFIG },
@@ -991,6 +1020,19 @@ export function normalizeRetargetConfig(
           ? item.label.trim().slice(0, 60)
           : undefined;
 
+      const rawHipsDelta = Array.isArray(item.hipsPositionDelta) && item.hipsPositionDelta.length >= 3
+        ? ([
+            clampFinite(item.hipsPositionDelta[0], -3, 3, 0, 4),
+            clampFinite(item.hipsPositionDelta[1], -3, 3, 0, 4),
+            clampFinite(item.hipsPositionDelta[2], -3, 3, 0, 4),
+          ] as [number, number, number])
+        : undefined;
+      const hasHipsDelta =
+        rawHipsDelta !== undefined &&
+        (Math.abs(rawHipsDelta[0]) > 1e-4 ||
+          Math.abs(rawHipsDelta[1]) > 1e-4 ||
+          Math.abs(rawHipsDelta[2]) > 1e-4);
+
       poseKeyframes.push({
         id,
         startSec,
@@ -1002,6 +1044,7 @@ export function normalizeRetargetConfig(
         ease,
         enabled: item.enabled !== undefined ? Boolean(item.enabled) : true,
         bones: normalizedBones,
+        ...(hasHipsDelta ? { hipsPositionDelta: rawHipsDelta } : {}),
         ...(label ? { label } : {}),
       });
     }
@@ -1354,6 +1397,29 @@ export function normalizeRetargetConfig(
       rawAuto?.loopMode === 'force' || rawAuto?.loopMode === 'off' ? rawAuto.loopMode : 'auto',
   };
 
+  const rawSeq = raw.poseSequence;
+  const poseSequence: PoseSequenceOptions = {
+    interpolation:
+      rawSeq?.interpolation === 'smoothstep' || rawSeq?.interpolation === 'linear'
+        ? rawSeq.interpolation
+        : 'spline',
+    overlapSec: clampFinite(
+      rawSeq?.overlapSec,
+      0,
+      0.25,
+      DEFAULT_POSE_SEQUENCE_OPTIONS.overlapSec,
+      3,
+    ),
+    breathing: clampFinite(
+      rawSeq?.breathing,
+      0,
+      1,
+      DEFAULT_POSE_SEQUENCE_OPTIONS.breathing,
+      2,
+    ),
+    loopWrap: Boolean(rawSeq?.loopWrap),
+  };
+
   return {
     version: 1,
     bypassRaw: Boolean(raw.bypassRaw),
@@ -1377,6 +1443,8 @@ export function normalizeRetargetConfig(
     limbRollOffsetsDeg: rollOffsets,
     poseTweaks,
     poseKeyframes,
+    poseKeyframeMode: raw.poseKeyframeMode === 'sequence' ? 'sequence' : 'overlay',
+    poseSequence,
     footPins,
     handTargets,
     cleanup,

@@ -466,6 +466,23 @@ function clampQuaternionToJointSpec(q: THREE.Quaternion, spec: JointRomSpec): nu
 }
 
 /**
+ * Clamps a single canonical VRM 1.0 local bone quaternion in-place against the exact
+ * Dobrowolski swing-twist + Baerlocher & Boulic / Eberly 4-quadrant elliptical AAOS cone.
+ * Returns the violation angle in degrees (0 when already strictly inside limits).
+ */
+export function clampBoneQuaternionToAaos(
+  boneName: VrmHumanBoneName,
+  q: THREE.Quaternion,
+): number {
+  const spec = AAOS_JOINT_LIMITS[boneName];
+  if (!spec) {
+    q.normalize();
+    return 0;
+  }
+  return clampQuaternionToJointSpec(q, spec);
+}
+
+/**
  * Case 5: Anatomical Joint Limits (Exact Elliptical Swing-Twist Cone with C¹ Soft Knee).
  */
 export function runCase5JointLimits(

@@ -33,6 +33,7 @@ import {
   DEFAULT_FACE_CONFIG,
   DEFAULT_GROUNDING_CONFIG,
   DEFAULT_HANDS_CONFIG,
+  DEFAULT_POSE_SEQUENCE_OPTIONS,
   DEFAULT_RETARGET_CONFIG,
   normalizeRetargetConfig,
   OPTIONAL_HUMANOID_BONES,
@@ -237,6 +238,7 @@ function buildNativeVrmMapping(motion: SourceMotion): {
 }
 
 function buildBypassRawConfig(config: RetargetConfig): RetargetConfig {
+  const isSequence = config.poseKeyframeMode === 'sequence' && config.poseKeyframes.length > 0;
   return {
     ...DEFAULT_RETARGET_CONFIG,
     bypassRaw: true,
@@ -260,7 +262,10 @@ function buildBypassRawConfig(config: RetargetConfig): RetargetConfig {
     face: { ...DEFAULT_FACE_CONFIG, expressions: [] },
     limbRollOffsetsDeg: {},
     poseTweaks: [],
-    poseKeyframes: [],
+    // In sequence mode, poseKeyframes ARE the raw authored animation (not a polish overlay).
+    poseKeyframes: isSequence ? config.poseKeyframes : [],
+    poseKeyframeMode: isSequence ? 'sequence' : 'overlay',
+    poseSequence: isSequence ? { ...config.poseSequence } : { ...DEFAULT_POSE_SEQUENCE_OPTIONS },
     footPins: [],
     handTargets: [],
     cleanup: { ...DEFAULT_CLIP_CLEANUP_CONFIG },
@@ -809,6 +814,58 @@ export function retargetSourceMotion(
     }
   }
 
+  const registerCreatedBones = (
+    created: readonly VrmHumanBoneName[],
+    rotMap: Map<VrmHumanBoneName, Float32Array>,
+  ) => {
+    if (created.length === 0) return;
+    const presentBones = new Set<VrmHumanBoneName>(boneNodesMap.keys());
+    for (const kb of created) presentBones.add(kb);
+    for (const kb of created) {
+      if (boneNodesMap.has(kb)) continue;
+      const parentVrmBone = findPresentParentBone(kb, presentBones);
+      const hintTrans = targetVrmHints?.restBoneTranslations?.[kb];
+      const restTranslation: [number, number, number] = hintTrans
+        ? [hintTrans[0], hintTrans[1], hintTrans[2]]
+        : getCanonicalRestTranslation(kb, parentVrmBone, restHipsHeight);
+      const node: RetargetedBoneNode = {
+        vrmBone: kb,
+        parentVrmBone,
+        childrenVrmBones: [],
+        restTranslation,
+        rotations: rotMap.get(kb)!,
+      };
+      bones.push(node);
+      boneNodesMap.set(kb, node);
+      if (parentVrmBone) {
+        const parentNode = boneNodesMap.get(parentVrmBone);
+        if (parentNode && !parentNode.childrenVrmBones.includes(kb)) {
+          parentNode.childrenVrmBones.push(kb);
+        }
+      }
+    }
+    for (const b of bones) {
+      const updated = rotMap.get(b.vrmBone);
+      if (updated) b.rotations = updated;
+    }
+  };
+
+  // Stage 3.5 (Sequence mode): When Sculpt Studio keyframes ARE the authored animation,
+  // synthesize all 50+ full-body bone tracks & hips deltas BEFORE Grounding, Auto-Cleanup,
+  // and Analytical 2-Bone Foot-Pin IK so floor contact & Auto-Polish see the real skeleton.
+  let sequencePoseKfResult: { activeCount: number; createdBones: VrmHumanBoneName[] } | null = null;
+  if (evalConfig.poseKeyframeMode === 'sequence' && evalConfig.poseKeyframes.length > 0) {
+    sequencePoseKfResult = applyPoseKeyframesToBones(
+      workingTimes,
+      boneRotationsMap,
+      evalConfig.poseKeyframes,
+      hipsPositions,
+      'sequence',
+      evalConfig.poseSequence,
+    );
+    registerCreatedBones(sequencePoseKfResult.createdBones, boneRotationsMap);
+  }
+
   // Stage 4: Avatar-Aware Floor Grounding, Linear Drift Removal & Anti-Skate
   // Skip duplicate legacy grounding/anti-skate when Auto Cleanup Case 1 is actively handling floor contact
   const autoCleanupOwnsGrounding = Boolean(
@@ -964,35 +1021,43 @@ export function retargetSourceMotion(
     evalConfig.poseTweaks,
   );
 
-  // Stage 6c: Stamped absolute pose keyframes (body-masked smooth SLERP overrides)
-  const poseKfResult = applyPoseKeyframesToBones(
-    workingTimes,
-    workingBoneRotations,
-    evalConfig.poseKeyframes,
-  );
-  if (poseKfResult.createdBones.length > 0) {
-    const presentBones = new Set<VrmHumanBoneName>(boneNodesMap.keys());
-    for (const kb of poseKfResult.createdBones) presentBones.add(kb);
-    for (const kb of poseKfResult.createdBones) {
-      if (boneNodesMap.has(kb)) continue;
-      const parentVrmBone = findPresentParentBone(kb, presentBones);
-      const restTranslation = getCanonicalRestTranslation(kb, parentVrmBone, restHipsHeight);
-      const node: RetargetedBoneNode = {
-        vrmBone: kb,
-        parentVrmBone,
-        childrenVrmBones: [],
-        restTranslation,
-        rotations: workingBoneRotations.get(kb)!,
-      };
-      bones.push(node);
-      boneNodesMap.set(kb, node);
-      if (parentVrmBone) {
-        const parentNode = boneNodesMap.get(parentVrmBone);
-        if (parentNode && !parentNode.childrenVrmBones.includes(kb)) {
-          parentNode.childrenVrmBones.push(kb);
-        }
-      }
-    }
+  // Stage 6c: Stamped absolute pose keyframes in overlay mode (sequence mode already ran at Stage 3.5)
+  const poseKfResult =
+    sequencePoseKfResult ??
+    applyPoseKeyframesToBones(
+      workingTimes,
+      workingBoneRotations,
+      evalConfig.poseKeyframes,
+      workingHipsPositions,
+      evalConfig.poseKeyframeMode,
+      evalConfig.poseSequence,
+    );
+  if (!sequencePoseKfResult && poseKfResult.createdBones.length > 0) {
+    registerCreatedBones(poseKfResult.createdBones, workingBoneRotations);
+  }
+
+  // Post-Stage-6c floor-clamp safety for overlay poseKeyframes when grounding/auto-cleanup floor contact is enabled
+  let postOverlayClampLiftY = 0;
+  if (
+    !sequencePoseKfResult &&
+    poseKfResult.activeCount > 0 &&
+    (evalConfig.grounding.mode !== 'off' || autoCleanupOwnsGrounding)
+  ) {
+    const postClamp = applyAvatarGrounding(
+      workingTimes,
+      bones,
+      workingBoneRotations,
+      workingHipsPositions,
+      baseHipsScale,
+      {
+        mode: 'clamp',
+        removeDrift: false,
+        footOffsetMm: evalConfig.grounding.footOffsetMm,
+        antiSkate: 0,
+      },
+      targetVrmHints,
+    );
+    postOverlayClampLiftY = postClamp.maxLiftY;
   }
 
   // Stage 7: Auto-Blink & Windowed Facial Expression Tracks
@@ -1084,7 +1149,11 @@ export function retargetSourceMotion(
     foldedUpperChest,
     aPoseAlignedBones,
     groundingMode: evalConfig.grounding.mode,
-    floorClampOffsetY: Math.max(groundingResult.maxLiftY, autoCleanupResult.maxLiftM),
+    floorClampOffsetY: Math.max(
+      groundingResult.maxLiftY,
+      autoCleanupResult.maxLiftM,
+      postOverlayClampLiftY,
+    ),
     groundingOffsetY: groundingResult.groundingOffsetY,
     groundingDriftRemovedY: Math.max(
       groundingResult.driftRemovedY,
@@ -1113,7 +1182,16 @@ export function retargetSourceMotion(
     hipsPositions: finalHipsPositions,
     bones,
     expressions: finalExpressions,
-    mappingReport: mapping.report,
+    mappingReport:
+      sequencePoseKfResult && bones.length > mapping.report.matchedCount
+        ? {
+            ...mapping.report,
+            sourceBoneCount: Math.max(mapping.report.sourceBoneCount, bones.length),
+            matchedCount: bones.length,
+            coreValid: true,
+            missingCore: [],
+          }
+        : mapping.report,
     config: storedConfig,
     warnings,
     autoCleanupReport: autoCleanupResult.report,

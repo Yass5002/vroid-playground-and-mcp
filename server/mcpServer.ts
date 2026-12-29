@@ -8,14 +8,21 @@ import {
   COMMAND_CONTRACT_VERSION,
   errorResult,
   ExternalPresetSchema,
+  HandPresetInputSchema,
   LookParameterSectionSchema,
   LookParameterValueSchema,
   okResult,
   PartialVec3Schema,
+  PbikEffectorIdSchema,
+  PbikEffectorsMapSchema,
+  PbikHandleIdSchema,
+  PbikPinPatchSchema,
   PoseKeyframeMaskSchema,
+  PoseSculptAidsPatchSchema,
   PoseSculptPresetSchema,
   RetargetConfigPatchSchema,
   ScreenshotPassSchema,
+  Vec3InputSchema,
   Vec3Schema,
   VrmHumanBoneNameSchema,
   WardrobeCategorySchema,
@@ -37,6 +44,96 @@ function formatJsonToolResult(result: CommandResult) {
     ...(result.ok ? {} : { isError: true }),
   };
 }
+
+const MCP_POLE_VEC3_SCHEMA = z.tuple([
+  z.number().finite().min(-10).max(10),
+  z.number().finite().min(-5).max(10),
+  z.number().finite().min(-10).max(10),
+]);
+
+const MCP_POLE_TARGETS_MAP_SCHEMA = z
+  .object({
+    leftKneePole: MCP_POLE_VEC3_SCHEMA,
+    rightKneePole: MCP_POLE_VEC3_SCHEMA,
+    leftElbowPole: MCP_POLE_VEC3_SCHEMA,
+    rightElbowPole: MCP_POLE_VEC3_SCHEMA,
+    leftKnee: MCP_POLE_VEC3_SCHEMA,
+    rightKnee: MCP_POLE_VEC3_SCHEMA,
+    leftElbow: MCP_POLE_VEC3_SCHEMA,
+    rightElbow: MCP_POLE_VEC3_SCHEMA,
+  })
+  .partial();
+
+function normalizeMcpPoleTargets(
+  raw?: Record<string, [number, number, number]>,
+): Record<'leftKneePole' | 'rightKneePole' | 'leftElbowPole' | 'rightElbowPole', [number, number, number]> | undefined {
+  if (!raw) return undefined;
+  const aliasMap: Record<string, 'leftKneePole' | 'rightKneePole' | 'leftElbowPole' | 'rightElbowPole'> = {
+    leftKneePole: 'leftKneePole',
+    rightKneePole: 'rightKneePole',
+    leftElbowPole: 'leftElbowPole',
+    rightElbowPole: 'rightElbowPole',
+    leftKnee: 'leftKneePole',
+    rightKnee: 'rightKneePole',
+    leftElbow: 'leftElbowPole',
+    rightElbow: 'rightElbowPole',
+  };
+  const out: Partial<
+    Record<'leftKneePole' | 'rightKneePole' | 'leftElbowPole' | 'rightElbowPole', [number, number, number]>
+  > = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const canonical = aliasMap[k];
+    if (canonical && v) out[canonical] = v;
+  }
+  return Object.keys(out).length > 0
+    ? (out as Record<
+        'leftKneePole' | 'rightKneePole' | 'leftElbowPole' | 'rightElbowPole',
+        [number, number, number]
+      >)
+    : undefined;
+}
+
+const McpSequenceKeyframeSchema = z.object({
+  timeSec: z.number().finite().min(0).max(60).describe('Timestamp in seconds for this keyframe.'),
+  holdSec: z
+    .number()
+    .finite()
+    .min(0)
+    .max(10)
+    .optional()
+    .describe('Optional hold plateau duration in seconds around timeSec (default 0 = smooth C1 spline flow without dead stops; set >0 only for deliberate pauses).'),
+  label: z.string().trim().max(60).optional().describe('Human-readable label (e.g. "Sit down", "Wave").'),
+  fromPrevious: z
+    .boolean()
+    .optional()
+    .describe(
+      'When true (or when no sculptPreset is given on keyframe > 0), builds incrementally from the previous keyframe pose; set false to start from neutral.',
+    ),
+  sculptPreset: PoseSculptPresetSchema.optional().describe(
+    'Optional starter pose ("stand", "sit", "crouch", "kneel", "heartHands", "prayerHands", "talkingOpen", "waveRight", "tPose").',
+  ),
+  effectors: PbikEffectorsMapSchema.optional().describe(
+    'PBIK effector targets keyed by "hips"|"chest"|"head"|"leftHand"|"rightHand"|"leftFoot"|"rightFoot". Each supports relative `offset: [dx,dy,dz]` (meters, +X avatar left, +Y up, +Z forward; optional `offsetFrom: "current"|"rest"`), absolute `position: [x,y,z]`, optional `rotationEulerDeg: [rx,ry,rz]` or quaternion `rotation`, and `weight`.',
+  ),
+  activeEffector: PbikEffectorIdSchema.nullable().optional(),
+  poleTargets: MCP_POLE_TARGETS_MAP_SCHEMA.optional().describe(
+    'Optional pole vector hints ("leftKneePole"|"rightKneePole"|"leftElbowPole"|"rightElbowPole", short aliases like "leftKnee" also accepted).',
+  ),
+  pins: PbikPinPatchSchema.optional(),
+  aids: PoseSculptAidsPatchSchema.optional(),
+  handPreset: HandPresetInputSchema.optional().describe(
+    'Optional finger preset: shorthand string ("relaxed"|"open"|"fist"|"point"|"peace"|"pinch"|"heart") or { hand?: "left"|"right"|"both", preset, strength?: 0..1 }.',
+  ),
+  bones: BoneEulerRecordSchema.optional().describe('Optional canonical VRM 1.0 Euler XYZ degree bone overrides applied after PBIK.'),
+  relativeBones: z.boolean().optional().describe('When true, composes `bones` as local deltas onto PBIK pose.'),
+  mirror: z.enum(['leftToRight', 'rightToLeft']).optional(),
+  expressions: z
+    .record(z.string().min(1).max(40), z.number().finite().min(0).max(1))
+    .optional()
+    .describe('Optional facial expression weights active around this keyframe (e.g. { happy: 0.85 } or { surprised: 0.6 }).'),
+  ease: z.enum(['smoothstep', 'linear', 'easeInOut']).optional().describe('Transition easing into this keyframe (default "smoothstep").'),
+  mask: PoseKeyframeMaskSchema.optional().describe('Body mask (default "fullBody").'),
+});
 
 export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
   const server = new McpServer({
@@ -807,8 +904,8 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
           'Optional camera projection override: "orthographic" or "perspective".',
         ),
         frame: z.boolean().optional().describe('Frame the loaded avatar centered in the visible viewport.'),
-        position: Vec3Schema.optional().describe('Exact camera world position {x, y, z}.'),
-        target: Vec3Schema.optional().describe('Exact camera look-at target {x, y, z}.'),
+        position: Vec3InputSchema.optional().describe('Exact camera world position {x, y, z} or [x, y, z].'),
+        target: Vec3InputSchema.optional().describe('Exact camera look-at target {x, y, z} or [x, y, z].'),
         fov: z.number().finite().min(10).max(120).optional().describe('Vertical field of view in degrees (10..120).'),
         orbit: z
           .object({
@@ -1881,20 +1978,145 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
   );
 
   // ---------------------------------------------------------------------------
-  // POSE SCULPT tool (Freeze Frame -> Live Bone Sculpt -> Stamp Keyframe)
+  // POSE SCULPT STUDIO tool (Full-Body PBIK + Live FK Sculpt -> Stamp Keyframe)
   // ---------------------------------------------------------------------------
 
   server.registerTool(
     'pose_sculpt',
     {
-      title: 'Freeze & Sculpt Live Pose Keyframe',
+      title: 'PBIK Sculpt Studio & Animation Composer',
       description:
-        'Freeze the avatar at an exact timestamp, directly sculpt any VRM normalized bone rotations live with zero clip re-bake lag (with L<->R mirroring, finger presets, and quick pose starters), verify visually with scene_get_pose + viewport_screenshot, and stamp the sculpted pose into the active animation clip with a body-part mask (e.g. armsAndHands, handsOnly, upperBody, fullBody) and smooth fade-in/fade-out blending. All bone rotations use canonical VRM 1.0 XYZ Euler degrees (auto-converted for VRM 0.x models).',
+        'Create fluid, natural full-body animations from scratch or pose-sculpt any frame using Full-Body PBIK (Position-Based Inverse Kinematics) with C1 cubic quaternion splines, hierarchical kinematic follow-through, living breathing, auto-pinned stance feet, CoM balance, floor lock, and facial expressions. EASIEST & MOST PORTABLE WORKFLOW: call action="sequence" with space="rig" (avatar-proportional coordinates: x/z scale to half-wingspan where +1=left/+1=forward, y scales to standing height where foot y=0 sits flush on the floor), interpolation="spline" (default), overlapSec=0.06 (natural spine->arm->wrist follow-through), breathing=0.35, and autoFootPins=true (locks planted feet with analytical 2-bone IK). Check `rigMetrics` from `scene_get_state` or `pose_sculpt({ action: "get" })` for exact avatar proportions.',
       inputSchema: {
         action: z
-          .enum(['start', 'get', 'set', 'mirror', 'reset', 'stamp', 'exit'])
+          .enum([
+            'sequence',
+            'start',
+            'get',
+            'set',
+            'ikSolve',
+            'config',
+            'undo',
+            'redo',
+            'createClip',
+            'deleteKeyframe',
+            'mirror',
+            'reset',
+            'stamp',
+            'exit',
+          ])
           .describe(
-            '"start" (freeze current frame or timeSec & snapshot all bones), "get" (read current sculpted bone Euler angles), "set" (live-update bone rotations, handPreset, or sculptPreset), "mirror" (copy left<->right across sagittal plane), "reset" (restore frozen snapshot), "stamp" (bake sculpted pose into clip poseKeyframes with smooth blend envelope), or "exit" (leave sculpt mode).',
+            '"sequence" (RECOMMENDED ONE-SHOT ANIMATION COMPOSER: build a fluid, C1-spline, physically grounded multi-keyframe animation with PBIK, hierarchical follow-through, breathing, autoFootPins, expressions, auto-blink, playback & diagnostics in ONE call), "start" (enter Sculpt Studio), "get" (read current pose, rigMetrics, live effectorPositions, polePositions, soleOffsets, pins, CoM balance, and keyframes), "set" (FK bone rotations, handPreset, or sculptPreset), "ikSolve" (solve full-body PBIK in "world" or "rig" space), "config", "undo"/"redo", "createClip", "deleteKeyframe", "mirror", "reset", "stamp", or "exit".',
+          ),
+        keyframes: z
+          .array(McpSequenceKeyframeSchema)
+          .min(1)
+          .max(48)
+          .optional()
+          .describe(
+            'Ordered keyframe specs for action="sequence" (each with timeSec, optional holdSec [default 0 for smooth C1 flow], sculptPreset, effectors with offset/position, pins, handPreset, bones, expressions, ease).',
+          ),
+        space: z
+          .enum(['world', 'rig'])
+          .optional()
+          .default('world')
+          .describe(
+            'Coordinate space for effector positions/offsets & poleTargets on action="sequence" or "ikSolve". "world" = meters (+X left, +Y up, +Z forward). "rig" = avatar-proportional normalized units (x/z in half-wingspan fractions, y in height fractions, and foot y=0 sits flush on Y=0 floor automatically!).',
+          ),
+        interpolation: z
+          .enum(['spline', 'smoothstep', 'linear'])
+          .optional()
+          .default('spline')
+          .describe(
+            'On action="sequence", curve interpolation mode: "spline" (default: C1 cumulative cubic quaternion spline + monotone Hermite hips, zero overshoot, continuous momentum through keys), "smoothstep" (stop-at-each-key), or "linear".',
+          ),
+        overlapSec: z
+          .number()
+          .finite()
+          .min(0)
+          .max(0.25)
+          .optional()
+          .default(0.06)
+          .describe(
+            'On action="sequence", deterministic hierarchical kinematic follow-through lag in seconds (0 = rigid/none, 0.06 = natural organic spine->upperArm->forearm->wrist->head lag, up to 0.25 for dramatic flowing dance/cloth-like arms). Lower body stays at 0 lag so planted feet stay locked.',
+          ),
+        breathing: z
+          .number()
+          .finite()
+          .min(0)
+          .max(1)
+          .optional()
+          .default(0.35)
+          .describe(
+            'On action="sequence", subtle deterministic loop-seamless ribcage/shoulder breathing amplitude (0 = off, 0.35 = natural alive breath, 1.0 = deep expressive breath).',
+          ),
+        autoFootPins: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe(
+            'On action="sequence", automatically emit Analytical 2-Bone IK FootPinConstraints across consecutive grounded pinned-foot keyframes to eliminate foot skate and floor dip (default true).',
+          ),
+        loop: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe('On action="sequence", loop playback seamlessly (default true; enables periodic C1 spline wrap when interpolation="spline").'),
+        loopBlendSec: z
+          .number()
+          .finite()
+          .min(0)
+          .max(10)
+          .optional()
+          .describe(
+            'On action="sequence", optional tail crossfade seconds into frame 0 (0 by default with C1 periodic spline; auto-computed for smoothstep/linear).',
+          ),
+        autoBlink: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe('On action="sequence", add natural blinking automatically (default true).'),
+        floorLock: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe('On action="sequence", keep feet/pelvis cleanly above y=0 (default true).'),
+        autoBalance: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe(
+            'On action="sequence", enable Cascadeur-style CoM auto-balance over planted feet (default false).',
+          ),
+        chainStiffness: z
+          .number()
+          .finite()
+          .min(0)
+          .max(1)
+          .optional()
+          .describe(
+            'On action="sequence", spine pull-chain stiffness in [0,1] (0 = full-body Cascadeur follow, 1 = isolated limbs; default 0.28).',
+          ),
+        play: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe(
+            'On action="sequence", immediately start playing the built clip (default true; set false to freeze at t=0).',
+          ),
+        exitAfter: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe(
+            'On action="sequence", exit Sculpt Studio overlay after baking so viewport shows the clean playing animation (default false).',
+          ),
+        analyze: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe(
+            'On action="sequence", run diagnostics and include foot clearance & quality score in the response (default true).',
           ),
         timeSec: z
           .number()
@@ -1902,12 +2124,19 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
           .min(0)
           .max(3600)
           .optional()
-          .describe('Timestamp in seconds to freeze on action="start".'),
+          .describe(
+            'Timestamp in seconds to freeze on action="start", scrub on action="config", or stamp at on action="stamp".',
+          ),
         clipId: z
           .string()
           .min(1)
           .optional()
-          .describe('Optional target clipId for action="start" or "stamp" (defaults to active clip).'),
+          .describe('Optional target clipId for action="start", "stamp", or "deleteKeyframe".'),
+        createIfMissing: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe('On action="start", auto-create a blank Studio Clip if no animation is loaded (default true).'),
         mask: PoseKeyframeMaskSchema.optional().describe(
           'Body mask for stamping: "armsAndHands", "handsOnly", "upperBody", "leftArm", "rightArm", "head", "legs", "fullBody", or "custom" (only modified bones).',
         ),
@@ -1919,17 +2148,78 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
           .optional()
           .default(false)
           .describe('When true on action="set", composes bones as local deltas onto current sculpted rotations.'),
-        handPreset: z
-          .object({
-            hand: z.enum(['left', 'right', 'both']).optional().default('both'),
-            preset: ActiveHandPresetSchema,
-            strength: z.number().finite().min(0).max(1).optional().default(1),
-          })
-          .optional()
-          .describe('Apply a finger pose preset ("relaxed", "open", "fist", "point", "peace", "pinch", "heart") during action="set".'),
-        sculptPreset: PoseSculptPresetSchema.optional().describe(
-          'Apply a quick starter pose ("heartHands", "prayerHands", "talkingOpen", "waveRight", "tPose") during action="set".',
+        handPreset: HandPresetInputSchema.optional().describe(
+          'Apply a finger pose preset during action="set": shorthand string ("relaxed"|"open"|"fist"|"point"|"peace"|"pinch"|"heart") or { hand?: "left"|"right"|"both", preset, strength?: 0..1 }.',
         ),
+        sculptPreset: PoseSculptPresetSchema.optional().describe(
+          'Apply a starter pose ("stand", "sit", "crouch", "kneel", "heartHands", "prayerHands", "talkingOpen", "waveRight", "tPose") during action="set". Can be combined with handPreset and bones in the same call.',
+        ),
+        effectors: PbikEffectorsMapSchema.optional().describe(
+          'PBIK effector targets for action="ikSolve", keyed by "hips" | "chest" | "head" | "leftHand" | "rightHand" | "leftFoot" | "rightFoot". Each supports relative `offset: [dx,dy,dz]` (meters, +X avatar left, +Y up, +Z forward; optional `offsetFrom: "current"|"rest"`), absolute `position: [x,y,z]`, optional `rotationEulerDeg: [rx,ry,rz]` or quaternion `rotation`, and `weight`.',
+        ),
+        activeEffector: PbikEffectorIdSchema.nullable()
+          .optional()
+          .describe('Primary dragged effector for action="ikSolve" (enables Cascadeur pull-chain & live symmetry).'),
+        poleTargets: MCP_POLE_TARGETS_MAP_SCHEMA.optional().describe(
+          'Optional pole vector hints for action="ikSolve" ("leftKneePole" | "rightKneePole" | "leftElbowPole" | "rightElbowPole"; short aliases "leftKnee"|"rightKnee"|"leftElbow"|"rightElbow" also accepted).',
+        ),
+        pins: PbikPinPatchSchema.optional().describe(
+          'Pin/unpin effectors in world space (e.g. { leftFoot: true, rightFoot: true }) for action="ikSolve" or "config".',
+        ),
+        aids: PoseSculptAidsPatchSchema.optional().describe(
+          'Studio aids patch ({ floorLock, showCom, autoBalance, symmetry, showTrail, showGhost, chainStiffness }) for action="ikSolve" or "config".',
+        ),
+        pushUndo: z
+          .boolean()
+          .optional()
+          .default(true)
+          .describe('Record an undo snapshot before action="ikSolve" (default true).'),
+        mode: z
+          .enum(['ik', 'fk'])
+          .optional()
+          .describe('Switch between Full-Body IK ("ik") and FK Bone Rotate ("fk") on action="config".'),
+        gizmoMode: z
+          .enum(['translate', 'rotate'])
+          .optional()
+          .describe('Switch transform gizmo between "translate" and "rotate" on action="config".'),
+        gizmoSpace: z
+          .enum(['world', 'local'])
+          .optional()
+          .describe('Switch transform gizmo space between "world" and "local" on action="config".'),
+        selectedHandle: PbikHandleIdSchema.nullable()
+          .optional()
+          .describe('Select or clear an IK handle or pole vector on action="config".'),
+        selectedBone: VrmHumanBoneNameSchema.nullable()
+          .optional()
+          .describe('Select or clear an FK bone on action="config".'),
+        name: z
+          .string()
+          .trim()
+          .min(1)
+          .max(120)
+          .optional()
+          .describe('Clip name for action="createClip" (default "Studio Clip").'),
+        durationSec: z
+          .number()
+          .finite()
+          .min(0.4)
+          .max(60)
+          .optional()
+          .describe('Clip duration in seconds for action="createClip" (default 2.0).'),
+        fps: z
+          .number()
+          .finite()
+          .min(12)
+          .max(60)
+          .optional()
+          .describe('Clip FPS for action="createClip" (default 30).'),
+        keyframeId: z
+          .string()
+          .trim()
+          .min(1)
+          .max(80)
+          .optional()
+          .describe('Target poseKeyframe ID to delete on action="deleteKeyframe".'),
         mirrorDirection: z
           .enum(['leftToRight', 'rightToLeft'])
           .optional()
@@ -1946,6 +2236,14 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
           .max(80)
           .optional()
           .describe('Optional poseKeyframe ID to upsert on action="stamp".'),
+        hipsPositionDelta: z
+          .tuple([
+            z.number().finite().min(-3).max(3),
+            z.number().finite().min(-3).max(3),
+            z.number().finite().min(-3).max(3),
+          ])
+          .optional()
+          .describe('Optional explicit hips position offset [dx, dy, dz] in meters on action="stamp" (auto-captured from PBIK hips displacement if omitted).'),
         startSec: z
           .number()
           .finite()
@@ -1990,12 +2288,12 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
           .trim()
           .max(60)
           .optional()
-          .describe('Human-readable label for the stamped keyframe (e.g. "Two-hand heart").'),
+          .describe('Human-readable label for the stamped keyframe (e.g. "Sitting crouch").'),
         exitAfterStamp: z
           .boolean()
           .optional()
           .default(true)
-          .describe('Exit sculpt mode after stamping (default true; set false to keep tweaking).'),
+          .describe('Exit sculpt mode after stamping (default true; set false to keep authoring keyframes).'),
         restoreFrame: z
           .boolean()
           .optional()
@@ -2006,16 +2304,48 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
     },
     async ({
       action,
+      keyframes,
+      space,
+      interpolation,
+      overlapSec,
+      breathing,
+      autoFootPins,
+      loop,
+      loopBlendSec,
+      autoBlink,
+      floorLock,
+      autoBalance,
+      chainStiffness,
+      play,
+      exitAfter,
+      analyze,
       timeSec,
       clipId,
+      createIfMissing,
       mask,
       bones,
       relative,
       handPreset,
       sculptPreset,
+      effectors,
+      activeEffector,
+      poleTargets,
+      pins,
+      aids,
+      pushUndo,
+      mode,
+      gizmoMode,
+      gizmoSpace,
+      selectedHandle,
+      selectedBone,
+      name,
+      durationSec,
+      fps,
+      keyframeId,
       mirrorDirection,
       boneFilter,
       id,
+      hipsPositionDelta,
       startSec,
       endSec,
       fadeInSec,
@@ -2028,6 +2358,50 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
       clientId,
     }) => {
       switch (action) {
+        case 'sequence': {
+          if (!keyframes || keyframes.length === 0) {
+            return formatJsonToolResult(
+              errorResult(
+                'pose.sculptSequence',
+                'VALIDATION_ERROR',
+                'keyframes array with at least one keyframe is required for action="sequence".',
+                {
+                  hint: 'Pass keyframes: [{ timeSec: 0, sculptPreset: "stand" }, { timeSec: 1.0, sculptPreset: "sit", effectors: { rightHand: { offset: [0, 0.25, 0.3] } }, expressions: { happy: 0.8 } }] with space="rig".',
+                },
+              ),
+            );
+          }
+          const normalizedKeyframes = keyframes.map((kf) => ({
+            ...kf,
+            ...(kf.poleTargets ? { poleTargets: normalizeMcpPoleTargets(kf.poleTargets) } : {}),
+          }));
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'pose.sculptSequence',
+              {
+                ...(name ? { name } : {}),
+                ...(durationSec !== undefined ? { durationSec } : {}),
+                ...(fps !== undefined ? { fps } : {}),
+                space,
+                interpolation,
+                overlapSec,
+                breathing,
+                autoFootPins,
+                loop,
+                ...(loopBlendSec !== undefined ? { loopBlendSec } : {}),
+                autoBlink,
+                floorLock,
+                autoBalance,
+                ...(chainStiffness !== undefined ? { chainStiffness } : {}),
+                play,
+                exitAfter,
+                analyze,
+                keyframes: normalizedKeyframes,
+              },
+              { clientId },
+            ),
+          );
+        }
         case 'start':
           return formatJsonToolResult(
             await bridge.dispatch(
@@ -2036,6 +2410,7 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
                 ...(timeSec !== undefined ? { timeSec } : {}),
                 ...(clipId ? { clipId } : {}),
                 ...(mask ? { mask } : {}),
+                createIfMissing,
               },
               { clientId },
             ),
@@ -2055,6 +2430,85 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
                 ...(sculptPreset ? { sculptPreset } : {}),
                 ...(mirrorDirection ? { mirror: mirrorDirection } : {}),
                 ...(mask ? { mask } : {}),
+              },
+              { clientId },
+            ),
+          );
+        case 'ikSolve': {
+          const normPoles = normalizeMcpPoleTargets(poleTargets);
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'pose.sculptIkSolve',
+              {
+                space,
+                ...(effectors ? { effectors } : {}),
+                ...(activeEffector !== undefined ? { activeEffector } : {}),
+                ...(normPoles ? { poleTargets: normPoles } : {}),
+                ...(pins ? { pins } : {}),
+                ...(aids ? { aids } : {}),
+                pushUndo,
+              },
+              { clientId },
+            ),
+          );
+        }
+        case 'config':
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'pose.sculptConfig',
+              {
+                ...(mode ? { mode } : {}),
+                ...(gizmoMode ? { gizmoMode } : {}),
+                ...(gizmoSpace ? { gizmoSpace } : {}),
+                ...(selectedHandle !== undefined ? { selectedHandle } : {}),
+                ...(selectedBone !== undefined ? { selectedBone } : {}),
+                ...(mask ? { mask } : {}),
+                ...(pins ? { pins } : {}),
+                ...(aids ? { aids } : {}),
+                ...(timeSec !== undefined ? { timeSec } : {}),
+              },
+              { clientId },
+            ),
+          );
+        case 'undo':
+          return formatJsonToolResult(
+            await bridge.dispatch('pose.sculptUndo', {}, { clientId }),
+          );
+        case 'redo':
+          return formatJsonToolResult(
+            await bridge.dispatch('pose.sculptRedo', {}, { clientId }),
+          );
+        case 'createClip':
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'pose.sculptCreateClip',
+              {
+                ...(name ? { name } : {}),
+                ...(durationSec !== undefined ? { durationSec } : {}),
+                ...(fps !== undefined ? { fps } : {}),
+              },
+              { clientId },
+            ),
+          );
+        case 'deleteKeyframe':
+          if (!keyframeId) {
+            return formatJsonToolResult(
+              errorResult(
+                'pose.sculptDeleteKeyframe',
+                'VALIDATION_ERROR',
+                'keyframeId is required for action="deleteKeyframe".',
+                {
+                  hint: 'Call pose_sculpt({ action: "get" }) to list active keyframe IDs.',
+                },
+              ),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'pose.sculptDeleteKeyframe',
+              {
+                ...(clipId ? { clipId } : {}),
+                keyframeId,
               },
               { clientId },
             ),
@@ -2085,12 +2539,14 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
               {
                 ...(clipId ? { clipId } : {}),
                 ...(id ? { id } : {}),
+                ...(timeSec !== undefined ? { timeSec } : {}),
                 ...(startSec !== undefined ? { startSec } : {}),
                 ...(endSec !== undefined ? { endSec } : {}),
                 ...(fadeInSec !== undefined ? { fadeInSec } : {}),
                 ...(fadeOutSec !== undefined ? { fadeOutSec } : {}),
                 ...(mask ? { mask } : {}),
                 ...(boneFilter ? { bones: boneFilter } : {}),
+                ...(hipsPositionDelta ? { hipsPositionDelta } : {}),
                 ...(strength !== undefined ? { strength } : {}),
                 ...(ease ? { ease } : {}),
                 ...(label ? { label } : {}),

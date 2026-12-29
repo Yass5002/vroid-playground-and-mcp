@@ -438,9 +438,9 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
                 @if (state.model()) {
                   <button
                     type="button"
-                    class="ais-btn ais-btn--sm ais-btn--tonal"
+                    class="ais-btn ais-btn--sm ais-btn--accent"
                     (click)="workbench.openSculpt()"
-                    title="Freeze current frame and sculpt pose keyframe"
+                    title="Enter full-viewport PBIK Sculpt Studio (drag handles to pose & animate)"
                   >
                     <span class="material-symbols-outlined icon-sm">accessibility_new</span>
                     <span>Sculpt</span>

@@ -521,6 +521,10 @@ export interface BatchPoseTelemetry {
 }
 
 export const POSE_SCULPT_PRESET_IDS = [
+  'stand',
+  'sit',
+  'crouch',
+  'kneel',
   'heartHands',
   'prayerHands',
   'talkingOpen',
@@ -530,16 +534,96 @@ export const POSE_SCULPT_PRESET_IDS = [
 
 export type PoseSculptPresetId = (typeof POSE_SCULPT_PRESET_IDS)[number];
 
+export type PoseSculptMode = 'ik' | 'fk';
+export type PoseSculptGizmoMode = 'translate' | 'rotate';
+export type PoseSculptGizmoSpace = 'world' | 'local';
+
+export interface PoseSculptAids {
+  floorLock: boolean;
+  showCom: boolean;
+  autoBalance: boolean;
+  symmetry: boolean;
+  showTrail: boolean;
+  showGhost: boolean;
+  /** 0 = Cascadeur full-body follow, 1 = stiff isolated limbs. */
+  chainStiffness: number;
+}
+
+export const DEFAULT_POSE_SCULPT_AIDS: PoseSculptAids = {
+  floorLock: true,
+  showCom: true,
+  autoBalance: false,
+  symmetry: false,
+  showTrail: true,
+  showGhost: false,
+  chainStiffness: 0.28,
+};
+
+export interface PoseSculptKeyframeSummary {
+  id: string;
+  startSec: number;
+  endSec: number;
+  fadeInSec: number;
+  fadeOutSec: number;
+  mask: import('./retarget/types').PoseKeyframeMask;
+  label?: string;
+}
+
 export interface PoseSculptState {
   active: boolean;
   clipId: string | null;
   clipName: string | null;
+  isScratchClip: boolean;
+  playing: boolean;
   timeSec: number;
   duration: number;
   mask: import('./retarget/types').PoseKeyframeMask;
+  mode: PoseSculptMode;
+  gizmoMode: PoseSculptGizmoMode;
+  gizmoSpace: PoseSculptGizmoSpace;
+  selectedHandle: import('./retarget/pbikSolver').PbikHandleId | null;
+  selectedBone: import('./retarget/types').VrmHumanBoneName | null;
+  pins: import('./retarget/pbikSolver').PbikPinMap;
+  aids: PoseSculptAids;
+  hipsPos: [number, number, number];
+  hipsRestPos: [number, number, number];
+  hipsDelta: [number, number, number];
+  /** Live world-space positions (meters) of all 7 PBIK effectors (`+X` avatar left, `+Y` up, `+Z` forward). */
+  effectorPositions: Partial<Record<import('./retarget/pbikSolver').PbikEffectorId, [number, number, number]>>;
+  /** Live world-space positions (meters) of all 4 knee/elbow pole hints. */
+  polePositions: Partial<Record<import('./retarget/pbikSolver').PbikPoleId, [number, number, number]>>;
+  /** Ankle-to-sole vertical floor clearance offsets in meters. */
+  soleOffsets: { left: number; right: number };
+  /** Keyframe blending mode on the active clip ('sequence' = smooth pose-to-pose, 'overlay' = windowed blend). */
+  poseKeyframeMode: import('./retarget/types').PoseKeyframeBlendMode;
+  com: import('./retarget/pbikSolver').PbikComReport | null;
+  canUndo: boolean;
+  canRedo: boolean;
+  keyframes: PoseSculptKeyframeSummary[];
+  /** Avatar-proportional rig metrics for scale-independent `space: "rig"` authoring. */
+  rigMetrics: RigMetrics | null;
   bones: Partial<Record<import('./retarget/types').VrmHumanBoneName, [number, number, number]>>;
   modifiedBones: import('./retarget/types').VrmHumanBoneName[];
   presentBones: import('./retarget/types').VrmHumanBoneName[];
+}
+
+export interface RigMetrics {
+  /** Total standing height in meters (sole to crown). */
+  heightM: number;
+  /** Standing rest hips Y in meters. */
+  hipsRestY: number;
+  /** Standing rest chest Y in meters. */
+  chestRestY: number;
+  /** Standing rest head Y in meters. */
+  headRestY: number;
+  /** Half-wingspan (center-to-hand horizontal reach in T-pose) in meters. */
+  armSpanHalfM: number;
+  /** Ankle-to-sole vertical floor offsets in meters. */
+  soleOffsetM: { left: number; right: number };
+  /** Standing hips height as a fraction of total height (hipsRestY / heightM). */
+  hipsHeightRatio: number;
+  /** Canonical avatar coordinate axes (+X left, +Y up, +Z forward). */
+  axes: { left: '+X'; up: '+Y'; forward: '+Z' };
 }
 
 export interface VrmaExportStats {
@@ -728,9 +812,38 @@ export const EMPTY_POSE_SCULPT_STATE: PoseSculptState = {
   active: false,
   clipId: null,
   clipName: null,
+  isScratchClip: false,
+  playing: false,
   timeSec: 0,
   duration: 0,
-  mask: 'armsAndHands',
+  mask: 'fullBody',
+  mode: 'ik',
+  gizmoMode: 'translate',
+  gizmoSpace: 'world',
+  selectedHandle: null,
+  selectedBone: null,
+  pins: {
+    hips: false,
+    chest: false,
+    head: false,
+    leftHand: false,
+    rightHand: false,
+    leftFoot: true,
+    rightFoot: true,
+  },
+  aids: { ...DEFAULT_POSE_SCULPT_AIDS },
+  hipsPos: [0, 0.9, 0],
+  hipsRestPos: [0, 0.9, 0],
+  hipsDelta: [0, 0, 0],
+  effectorPositions: {},
+  polePositions: {},
+  soleOffsets: { left: 0.08, right: 0.08 },
+  poseKeyframeMode: 'overlay',
+  com: null,
+  canUndo: false,
+  canRedo: false,
+  keyframes: [],
+  rigMetrics: null,
   bones: {},
   modifiedBones: [],
   presentBones: [],

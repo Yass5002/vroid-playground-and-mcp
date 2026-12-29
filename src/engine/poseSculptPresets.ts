@@ -205,10 +205,117 @@ export function solveAdaptiveHeartHands(dims: HeartRigDims): BoneEulerMap {
  * `HeartRigDims`) is supplied, `heartHands` adapts to the avatar's real shoulder
  * width, arm lengths, and hand length so fingertips meet cleanly without crossing.
  */
+export interface PoseSculptFullBodyStarter {
+  /** Desired hips offset relative to rest hips position as a fraction of rest hips height `[dx, dy, dz]`. */
+  hipsOffsetRatio: [number, number, number];
+  /** Optional subtle bone posture seed applied before PBIK settles feet onto floor. */
+  seedBones: BoneEulerMap;
+  /** Whether feet should stay floor-pinned while PBIK solves this starter. */
+  pinFeet: boolean;
+}
+
+/**
+ * Returns full-body PBIK starter geometry for physical studio stances (`stand`, `sit`,
+ * `crouch`, `kneel`). Returns null for upper-body-only presets (`heartHands`, `waveRight`, etc.).
+ */
+export function getPoseSculptFullBodyStarter(
+  preset: PoseSculptPresetId,
+): PoseSculptFullBodyStarter | null {
+  switch (preset) {
+    case 'stand':
+      return {
+        hipsOffsetRatio: [0, 0, 0],
+        pinFeet: true,
+        seedBones: {
+          hips: [0, 0, 0],
+          spine: [1, 0, 0],
+          chest: [-1, 0, 0],
+          upperChest: [0, 0, 0],
+          neck: [0, 0, 0],
+          head: [0, 0, 0],
+          ...withMirroredRightArm({
+            leftShoulder: [0, 0, -4],
+            leftUpperArm: [2, 2, -72],
+            leftLowerArm: [0, -10, 0],
+            leftHand: [0, 0, -4],
+          }),
+          ...getHandPresetCanonicalEulers('both', 'relaxed', 0.8),
+        },
+      };
+    case 'sit':
+      return {
+        hipsOffsetRatio: [0, -0.42, -0.06],
+        pinFeet: true,
+        seedBones: {
+          hips: [4, 0, 0],
+          spine: [5, 0, 0],
+          chest: [-3, 0, 0],
+          upperChest: [-2, 0, 0],
+          neck: [2, 0, 0],
+          head: [-2, 0, 0],
+          ...withMirroredRightArm({
+            leftShoulder: [0, -2, -4],
+            leftUpperArm: [10, -18, -64],
+            leftLowerArm: [0, -56, 0],
+            leftHand: [-12, 6, -8],
+          }),
+          ...getHandPresetCanonicalEulers('both', 'relaxed', 0.85),
+        },
+      };
+    case 'crouch':
+      return {
+        hipsOffsetRatio: [0, -0.34, -0.03],
+        pinFeet: true,
+        seedBones: {
+          hips: [10, 0, 0],
+          spine: [12, 0, 0],
+          chest: [6, 0, 0],
+          upperChest: [-4, 0, 0],
+          neck: [-10, 0, 0],
+          head: [-8, 0, 0],
+          ...withMirroredRightArm({
+            leftShoulder: [0, -4, -4],
+            leftUpperArm: [8, -22, -56],
+            leftLowerArm: [0, -68, 0],
+            leftHand: [0, 0, -6],
+          }),
+          ...getHandPresetCanonicalEulers('both', 'relaxed', 0.9),
+        },
+      };
+    case 'kneel':
+      return {
+        hipsOffsetRatio: [0, -0.46, 0.02],
+        pinFeet: true,
+        seedBones: {
+          hips: [3, 0, 0],
+          spine: [4, 0, 0],
+          chest: [-2, 0, 0],
+          upperChest: [-2, 0, 0],
+          neck: [0, 0, 0],
+          head: [-2, 0, 0],
+          ...withMirroredRightArm({
+            leftShoulder: [0, -2, -4],
+            leftUpperArm: [4, -10, -68],
+            leftLowerArm: [0, -34, 0],
+            leftHand: [-6, 4, -6],
+          }),
+          ...getHandPresetCanonicalEulers('both', 'relaxed', 0.75),
+        },
+      };
+    default:
+      return null;
+  }
+}
+
 export function buildPoseSculptPresetBones(
   preset: PoseSculptPresetId,
   vrmOrDims?: VRM | HeartRigDims | null,
 ): BoneEulerMap {
+  const fullBody = getPoseSculptFullBodyStarter(preset);
+  if (fullBody) {
+    return fullBody.seedBones;
+  }
+
   switch (preset) {
     case 'heartHands': {
       const dims: HeartRigDims =
@@ -249,11 +356,18 @@ export function buildPoseSculptPresetBones(
     case 'tPose':
     default: {
       return {
+        hips: [0, 0, 0],
         spine: [0, 0, 0],
         chest: [0, 0, 0],
         upperChest: [0, 0, 0],
         neck: [0, 0, 0],
         head: [0, 0, 0],
+        leftUpperLeg: [0, 0, 0],
+        leftLowerLeg: [0, 0, 0],
+        leftFoot: [0, 0, 0],
+        rightUpperLeg: [0, 0, 0],
+        rightLowerLeg: [0, 0, 0],
+        rightFoot: [0, 0, 0],
         leftShoulder: [0, 0, 0],
         leftUpperArm: [0, 0, 0],
         leftLowerArm: [0, 0, 0],
@@ -267,3 +381,4 @@ export function buildPoseSculptPresetBones(
     }
   }
 }
+

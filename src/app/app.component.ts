@@ -11,6 +11,7 @@ import { APP_META, useBenchStore } from '../core';
 import { BottomSheetComponent } from './components/bottom-sheet/bottom-sheet.component';
 import { DesktopTimelineComponent } from './components/desktop-timeline/desktop-timeline.component';
 import { InspectorTabsComponent } from './components/inspector-tabs/inspector-tabs.component';
+import { SculptStudioComponent } from './components/sculpt-studio/sculpt-studio.component';
 import { SidePanelComponent } from './components/side-panel/side-panel.component';
 import { ViewportCanvasComponent } from './components/viewport-canvas/viewport-canvas.component';
 import { BenchDialogService } from './services/bench-dialog.service';
@@ -27,6 +28,7 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
     SidePanelComponent,
     BottomSheetComponent,
     InspectorTabsComponent,
+    SculptStudioComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
@@ -279,105 +281,110 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
         <vrm-viewport-canvas />
       </main>
 
-      <!-- Floating Optical Frosted Glass Top Bar -->
-      <header class="app-header ais-glass-shell">
-        <div class="app-header__left">
-          <h1 class="app-header__title">{{ appName }}</h1>
-          @if (!state.isOnline()) {
-            <span class="app-header__offline">Offline</span>
-          }
-        </div>
+      @if (!state.poseSculpt().active) {
+        <!-- Floating Optical Frosted Glass Top Bar -->
+        <header class="app-header ais-glass-shell">
+          <div class="app-header__left">
+            <h1 class="app-header__title">{{ appName }}</h1>
+            @if (!state.isOnline()) {
+              <span class="app-header__offline">Offline</span>
+            }
+          </div>
 
-        <div class="app-header__right">
-          @if (state.isOnline() && state.bridgeStatus() === 'pairing_required') {
+          <div class="app-header__right">
+            @if (state.isOnline() && state.bridgeStatus() === 'pairing_required') {
+              <button
+                type="button"
+                class="app-header__ai-btn"
+                matTooltip="Pair this device with your local AI bridge"
+                matTooltipPosition="below"
+                (click)="openPairDialog()"
+              >
+                <span class="app-header__ai-dot app-header__ai-dot--warn"></span>
+                <span>Pair AI</span>
+              </button>
+              <span class="app-header__divider" aria-hidden="true"></span>
+            } @else if (state.bridgeMcpUrl() || state.bridgeMode()) {
+              <button
+                type="button"
+                class="app-header__ai-btn"
+                [matTooltip]="
+                  state.bridgeStatus() === 'ai_connected'
+                    ? 'AI agent connected (' + (state.bridgeMode() || 'bridge') + ')'
+                    : 'Connect an AI agent (' + (state.bridgeMode() || 'bridge') + ')'
+                "
+                matTooltipPosition="below"
+                (click)="openConnectAi()"
+              >
+                <span
+                  class="app-header__ai-dot"
+                  [class.app-header__ai-dot--connected]="state.bridgeStatus() === 'ai_connected'"
+                ></span>
+                <span class="app-header__ai-label-full">
+                  {{ state.bridgeStatus() === 'ai_connected' ? 'AI connected' : 'Connect AI' }}
+                </span>
+                <span class="app-header__ai-label-short">
+                  {{ state.bridgeStatus() === 'ai_connected' ? 'Connected' : 'AI' }}
+                </span>
+              </button>
+              <span class="app-header__divider" aria-hidden="true"></span>
+            }
+
             <button
               type="button"
-              class="app-header__ai-btn"
-              matTooltip="Pair this device with your local AI bridge"
+              class="ais-icon-btn app-desktop-only"
+              aria-label="Keyboard shortcuts"
+              matTooltip="Keyboard shortcuts (?)"
               matTooltipPosition="below"
-              (click)="openPairDialog()"
+              (click)="openShortcuts()"
             >
-              <span class="app-header__ai-dot app-header__ai-dot--warn"></span>
-              <span>Pair AI</span>
+              <span class="material-symbols-outlined icon-md">keyboard</span>
             </button>
-            <span class="app-header__divider" aria-hidden="true"></span>
-          } @else if (state.bridgeMcpUrl() || state.bridgeMode()) {
+
             <button
               type="button"
-              class="app-header__ai-btn"
-              [matTooltip]="
-                state.bridgeStatus() === 'ai_connected'
-                  ? 'AI agent connected (' + (state.bridgeMode() || 'bridge') + ')'
-                  : 'Connect an AI agent (' + (state.bridgeMode() || 'bridge') + ')'
-              "
+              class="ais-icon-btn"
+              [attr.aria-label]="state.theme() === 'light' ? 'Dark mode' : 'Light mode'"
+              [matTooltip]="state.theme() === 'light' ? 'Dark mode' : 'Light mode'"
               matTooltipPosition="below"
-              (click)="openConnectAi()"
+              (click)="toggleTheme()"
             >
-              <span
-                class="app-header__ai-dot"
-                [class.app-header__ai-dot--connected]="state.bridgeStatus() === 'ai_connected'"
-              ></span>
-              <span class="app-header__ai-label-full">
-                {{ state.bridgeStatus() === 'ai_connected' ? 'AI connected' : 'Connect AI' }}
-              </span>
-              <span class="app-header__ai-label-short">
-                {{ state.bridgeStatus() === 'ai_connected' ? 'Connected' : 'AI' }}
+              <span class="material-symbols-outlined icon-md">
+                {{ state.theme() === 'light' ? 'dark_mode' : 'light_mode' }}
               </span>
             </button>
-            <span class="app-header__divider" aria-hidden="true"></span>
-          }
 
-          <button
-            type="button"
-            class="ais-icon-btn app-desktop-only"
-            aria-label="Keyboard shortcuts"
-            matTooltip="Keyboard shortcuts (?)"
-            matTooltipPosition="below"
-            (click)="openShortcuts()"
-          >
-            <span class="material-symbols-outlined icon-md">keyboard</span>
-          </button>
+            <button
+              type="button"
+              class="ais-icon-btn app-desktop-only"
+              [attr.aria-label]="state.desktopPanelOpen() ? 'Hide sidebar' : 'Show sidebar'"
+              [matTooltip]="state.desktopPanelOpen() ? 'Hide sidebar (B)' : 'Show sidebar (B)'"
+              matTooltipPosition="below"
+              (click)="toggleDesktopPanel()"
+            >
+              <span class="material-symbols-outlined icon-md">
+                {{ state.desktopPanelOpen() ? 'right_panel_close' : 'right_panel_open' }}
+              </span>
+            </button>
+          </div>
+        </header>
 
-          <button
-            type="button"
-            class="ais-icon-btn"
-            [attr.aria-label]="state.theme() === 'light' ? 'Dark mode' : 'Light mode'"
-            [matTooltip]="state.theme() === 'light' ? 'Dark mode' : 'Light mode'"
-            matTooltipPosition="below"
-            (click)="toggleTheme()"
-          >
-            <span class="material-symbols-outlined icon-md">
-              {{ state.theme() === 'light' ? 'dark_mode' : 'light_mode' }}
-            </span>
-          </button>
+        <!-- Floating Desktop Timeline Capsule (bottom-left to left of right inspector island) -->
+        <app-desktop-timeline />
 
-          <button
-            type="button"
-            class="ais-icon-btn app-desktop-only"
-            [attr.aria-label]="state.desktopPanelOpen() ? 'Hide sidebar' : 'Show sidebar'"
-            [matTooltip]="state.desktopPanelOpen() ? 'Hide sidebar (B)' : 'Show sidebar (B)'"
-            matTooltipPosition="below"
-            (click)="toggleDesktopPanel()"
-          >
-            <span class="material-symbols-outlined icon-md">
-              {{ state.desktopPanelOpen() ? 'right_panel_close' : 'right_panel_open' }}
-            </span>
-          </button>
-        </div>
-      </header>
+        <!-- Floating Right Inspector Glass Island (desktop >= 768px) -->
+        <app-side-panel>
+          <app-inspector-tabs />
+        </app-side-panel>
 
-      <!-- Floating Desktop Timeline Capsule (bottom-left to left of right inspector island) -->
-      <app-desktop-timeline />
-
-      <!-- Floating Right Inspector Glass Island (desktop >= 768px) -->
-      <app-side-panel>
-        <app-inspector-tabs />
-      </app-side-panel>
-
-      <!-- Mobile (<768px) Floating Frosted Dock + Adaptive Bottom Sheet -->
-      <app-bottom-sheet>
-        <app-inspector-tabs />
-      </app-bottom-sheet>
+        <!-- Mobile (<768px) Floating Frosted Dock + Adaptive Bottom Sheet -->
+        <app-bottom-sheet>
+          <app-inspector-tabs />
+        </app-bottom-sheet>
+      } @else {
+        <!-- Dedicated Full-Viewport PBIK Sculpt Studio Mode -->
+        <app-sculpt-studio />
+      }
     </div>
   `,
 })

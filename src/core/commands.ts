@@ -7,6 +7,7 @@ import {
   VRM_HUMAN_BONE_NAMES,
   type VrmHumanBoneName,
 } from './retarget/types';
+import { PBIK_EFFECTOR_IDS, PBIK_POLE_IDS } from './retarget/pbikSolver';
 import { POSE_SCULPT_PRESET_IDS } from './types';
 
 export const COMMAND_CONTRACT_VERSION = '1.0.0' as const;
@@ -18,6 +19,17 @@ export const Vec3Schema = z.object({
   y: z.number().finite().min(-1000).max(1000),
   z: z.number().finite().min(-1000).max(1000),
 });
+
+export const Vec3InputSchema = z.union([
+  Vec3Schema,
+  z
+    .tuple([
+      z.number().finite().min(-1000).max(1000),
+      z.number().finite().min(-1000).max(1000),
+      z.number().finite().min(-1000).max(1000),
+    ])
+    .transform(([x, y, z]) => ({ x, y, z })),
+]);
 
 export const PartialVec3Schema = z.object({
   x: z.number().finite().min(-1000).max(1000).optional(),
@@ -159,8 +171,8 @@ export const LibraryClearInputSchema = z
 
 export const CameraSetInputSchema = z
   .object({
-    position: Vec3Schema.optional(),
-    target: Vec3Schema.optional(),
+    position: Vec3InputSchema.optional(),
+    target: Vec3InputSchema.optional(),
     fov: z.number().finite().min(10).max(120).optional(),
     projection: CameraProjectionSchema.optional(),
     instant: z.boolean().optional().default(true),
@@ -381,6 +393,13 @@ export const PoseKeyframeSchema = z.object({
   ease: z.enum(['smoothstep', 'linear', 'easeInOut']).optional().default('smoothstep'),
   enabled: z.boolean().optional().default(true),
   bones: BoneEulerRecordSchema,
+  hipsPositionDelta: z
+    .tuple([
+      z.number().finite().min(-3).max(3),
+      z.number().finite().min(-3).max(3),
+      z.number().finite().min(-3).max(3),
+    ])
+    .optional(),
   label: z.string().trim().max(60).optional(),
 });
 
@@ -540,6 +559,13 @@ export const AutoCleanupPatchSchema = z.object({
   loopMode: z.enum(['auto', 'force', 'off']).optional(),
 });
 
+export const PoseSequencePatchSchema = z.object({
+  interpolation: z.enum(['spline', 'smoothstep', 'linear']).optional(),
+  overlapSec: z.number().finite().min(0).max(0.25).optional(),
+  breathing: z.number().finite().min(0).max(1).optional(),
+  loopWrap: z.boolean().optional(),
+});
+
 export const RetargetConfigPatchSchema = z.object({
   bypassRaw: z.boolean().optional(),
   autoCleanup: AutoCleanupPatchSchema.optional(),
@@ -561,6 +587,8 @@ export const RetargetConfigPatchSchema = z.object({
   limbRollOffsetsDeg: LimbRollOffsetsSchema.optional(),
   poseTweaks: z.array(PoseTweakSchema).max(64).optional(),
   poseKeyframes: z.array(PoseKeyframeSchema).max(64).optional(),
+  poseKeyframeMode: z.enum(['overlay', 'sequence']).optional(),
+  poseSequence: PoseSequencePatchSchema.optional(),
   footPins: z.array(FootPinConstraintSchema).max(64).optional(),
   handTargets: z.array(HandTargetConstraintSchema).max(64).optional(),
   cleanup: ClipCleanupPatchSchema.optional(),
@@ -858,15 +886,136 @@ export const ReferenceConfigureInputSchema = z
 export const ReferenceClearInputSchema = z.object({}).optional().default({});
 export const ReferenceGetStateInputSchema = z.object({}).optional().default({});
 
-// Phase 7: Freeze Frame -> Live Pose Sculpt -> Stamp Keyframe
+// Phase 7: Full-Body PBIK Sculpt Studio -> Direct Drag -> Stamp Keyframe
+export const PbikEffectorIdSchema = z.enum(PBIK_EFFECTOR_IDS);
+export const PbikPoleIdSchema = z.enum(PBIK_POLE_IDS);
+export const PbikHandleIdSchema = z.union([PbikEffectorIdSchema, PbikPoleIdSchema]);
+
+export const PbikPinPatchSchema = z
+  .object({
+    hips: z.boolean().optional(),
+    chest: z.boolean().optional(),
+    head: z.boolean().optional(),
+    leftHand: z.boolean().optional(),
+    rightHand: z.boolean().optional(),
+    leftFoot: z.boolean().optional(),
+    rightFoot: z.boolean().optional(),
+  })
+  .strict();
+
+export const PoseSculptAidsPatchSchema = z
+  .object({
+    floorLock: z.boolean().optional(),
+    showCom: z.boolean().optional(),
+    autoBalance: z.boolean().optional(),
+    symmetry: z.boolean().optional(),
+    showTrail: z.boolean().optional(),
+    showGhost: z.boolean().optional(),
+    chainStiffness: z.number().finite().min(0).max(1).optional(),
+  })
+  .strict();
+
+export const PbikEffectorTargetSchema = z.object({
+  position: z
+    .tuple([
+      z.number().finite().min(-10).max(10),
+      z.number().finite().min(-5).max(10),
+      z.number().finite().min(-10).max(10),
+    ])
+    .optional(),
+  offset: z
+    .tuple([
+      z.number().finite().min(-5).max(5),
+      z.number().finite().min(-5).max(5),
+      z.number().finite().min(-5).max(5),
+    ])
+    .optional(),
+  offsetFrom: z.enum(['current', 'rest']).optional(),
+  rotation: z
+    .tuple([
+      z.number().finite().min(-1.05).max(1.05),
+      z.number().finite().min(-1.05).max(1.05),
+      z.number().finite().min(-1.05).max(1.05),
+      z.number().finite().min(-1.05).max(1.05),
+    ])
+    .optional(),
+  rotationEulerDeg: z
+    .tuple([
+      z.number().finite().min(-180).max(180),
+      z.number().finite().min(-180).max(180),
+      z.number().finite().min(-180).max(180),
+    ])
+    .optional(),
+  weight: z.number().finite().min(0).max(1).optional(),
+});
+
+export const PbikEffectorsMapSchema = z
+  .object({
+    hips: PbikEffectorTargetSchema,
+    chest: PbikEffectorTargetSchema,
+    head: PbikEffectorTargetSchema,
+    leftHand: PbikEffectorTargetSchema,
+    rightHand: PbikEffectorTargetSchema,
+    leftFoot: PbikEffectorTargetSchema,
+    rightFoot: PbikEffectorTargetSchema,
+  })
+  .partial();
+
+export const PbikPoleVec3Schema = z.tuple([
+  z.number().finite().min(-10).max(10),
+  z.number().finite().min(-5).max(10),
+  z.number().finite().min(-10).max(10),
+]);
+
+export const PbikPoleTargetsMapSchema = z
+  .object({
+    leftKneePole: PbikPoleVec3Schema,
+    rightKneePole: PbikPoleVec3Schema,
+    leftElbowPole: PbikPoleVec3Schema,
+    rightElbowPole: PbikPoleVec3Schema,
+  })
+  .partial();
+
+export const HandPresetInputSchema = z.union([
+  ActiveHandPresetSchema,
+  z.object({
+    hand: z.enum(['left', 'right', 'both']).optional().default('both'),
+    preset: ActiveHandPresetSchema,
+    strength: z.number().finite().min(0).max(1).optional().default(1),
+  }),
+]);
+
+export type HandPresetInput = z.infer<typeof HandPresetInputSchema>;
+
+export function normalizeHandPresetInput(
+  input: HandPresetInput | undefined,
+):
+  | {
+      hand: 'left' | 'right' | 'both';
+      preset: z.infer<typeof ActiveHandPresetSchema>;
+      strength: number;
+    }
+  | undefined {
+  if (!input) return undefined;
+  if (typeof input === 'string') {
+    return { hand: 'both', preset: input, strength: 1 };
+  }
+  return {
+    hand: input.hand ?? 'both',
+    preset: input.preset,
+    strength: input.strength ?? 1,
+  };
+}
+
 export const PoseSculptStartInputSchema = z
   .object({
     timeSec: z.number().finite().min(0).max(3600).optional(),
     clipId: z.string().min(1).optional(),
     mask: PoseKeyframeMaskSchema.optional(),
+    createIfMissing: z.boolean().optional().default(true),
   })
   .optional()
-  .default({});
+  .default({ createIfMissing: true });
 
 export const PoseSculptGetInputSchema = z.object({}).optional().default({});
 
@@ -874,13 +1023,7 @@ export const PoseSculptSetInputSchema = z
   .object({
     bones: BoneEulerRecordSchema.optional(),
     relative: z.boolean().optional().default(false),
-    handPreset: z
-      .object({
-        hand: z.enum(['left', 'right', 'both']).optional().default('both'),
-        preset: ActiveHandPresetSchema,
-        strength: z.number().finite().min(0).max(1).optional().default(1),
-      })
-      .optional(),
+    handPreset: HandPresetInputSchema.optional(),
     sculptPreset: PoseSculptPresetSchema.optional(),
     mirror: z.enum(['leftToRight', 'rightToLeft']).optional(),
     mask: PoseKeyframeMaskSchema.optional(),
@@ -896,6 +1039,45 @@ export const PoseSculptSetInputSchema = z
       message: 'Provide bones, handPreset, sculptPreset, mirror, or mask.',
     },
   );
+
+export const PoseSculptIkSolveInputSchema = z.object({
+  space: z.enum(['world', 'rig']).optional().default('world'),
+  effectors: PbikEffectorsMapSchema.optional(),
+  activeEffector: PbikEffectorIdSchema.nullable().optional(),
+  poleTargets: PbikPoleTargetsMapSchema.optional(),
+  pins: PbikPinPatchSchema.optional(),
+  aids: PoseSculptAidsPatchSchema.optional(),
+  pushUndo: z.boolean().optional().default(true),
+});
+
+export const PoseSculptConfigInputSchema = z.object({
+  mode: z.enum(['ik', 'fk']).optional(),
+  gizmoMode: z.enum(['translate', 'rotate']).optional(),
+  gizmoSpace: z.enum(['world', 'local']).optional(),
+  selectedHandle: PbikHandleIdSchema.nullable().optional(),
+  selectedBone: VrmHumanBoneNameSchema.nullable().optional(),
+  mask: PoseKeyframeMaskSchema.optional(),
+  pins: PbikPinPatchSchema.optional(),
+  aids: PoseSculptAidsPatchSchema.optional(),
+  timeSec: z.number().finite().min(0).max(3600).optional(),
+});
+
+export const PoseSculptUndoInputSchema = z.object({}).optional().default({});
+export const PoseSculptRedoInputSchema = z.object({}).optional().default({});
+
+export const PoseSculptCreateClipInputSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional().default('Studio Clip'),
+    durationSec: z.number().finite().min(0.4).max(60).optional().default(2.0),
+    fps: z.number().finite().min(12).max(60).optional().default(30),
+  })
+  .optional()
+  .default({ name: 'Studio Clip', durationSec: 2.0, fps: 30 });
+
+export const PoseSculptDeleteKeyframeInputSchema = z.object({
+  clipId: z.string().min(1).optional(),
+  keyframeId: z.string().trim().min(1).max(80),
+});
 
 export const PoseSculptMirrorInputSchema = z.object({
   direction: z.enum(['leftToRight', 'rightToLeft']).optional().default('leftToRight'),
@@ -913,12 +1095,20 @@ export const PoseSculptStampInputSchema = z
   .object({
     clipId: z.string().min(1).optional(),
     id: z.string().trim().min(1).max(80).optional(),
+    timeSec: z.number().finite().min(0).max(3600).optional(),
     startSec: z.number().finite().min(0).max(3600).optional(),
     endSec: z.number().finite().min(0).max(3600).optional(),
     fadeInSec: z.number().finite().min(0).max(30).optional(),
     fadeOutSec: z.number().finite().min(0).max(30).optional(),
     mask: PoseKeyframeMaskSchema.optional(),
     bones: z.array(VrmHumanBoneNameSchema).max(64).optional(),
+    hipsPositionDelta: z
+      .tuple([
+        z.number().finite().min(-3).max(3),
+        z.number().finite().min(-3).max(3),
+        z.number().finite().min(-3).max(3),
+      ])
+      .optional(),
     strength: z.number().finite().min(0).max(1).optional(),
     ease: z.enum(['smoothstep', 'linear', 'easeInOut']).optional(),
     label: z.string().trim().max(60).optional(),
@@ -926,6 +1116,47 @@ export const PoseSculptStampInputSchema = z
   })
   .optional()
   .default({ exitAfterStamp: true });
+
+export const PoseSculptSequenceKeyframeSchema = z.object({
+  timeSec: z.number().finite().min(0).max(60),
+  holdSec: z.number().finite().min(0).max(10).optional(),
+  label: z.string().trim().max(60).optional(),
+  fromPrevious: z.boolean().optional(),
+  sculptPreset: PoseSculptPresetSchema.optional(),
+  effectors: PbikEffectorsMapSchema.optional(),
+  activeEffector: PbikEffectorIdSchema.nullable().optional(),
+  poleTargets: PbikPoleTargetsMapSchema.optional(),
+  pins: PbikPinPatchSchema.optional(),
+  aids: PoseSculptAidsPatchSchema.optional(),
+  handPreset: HandPresetInputSchema.optional(),
+  bones: BoneEulerRecordSchema.optional(),
+  relativeBones: z.boolean().optional(),
+  mirror: z.enum(['leftToRight', 'rightToLeft']).optional(),
+  expressions: z.record(z.string().min(1).max(40), z.number().finite().min(0).max(1)).optional(),
+  ease: z.enum(['smoothstep', 'linear', 'easeInOut']).optional(),
+  mask: PoseKeyframeMaskSchema.optional(),
+});
+
+export const PoseSculptSequenceInputSchema = z.object({
+  name: z.string().trim().min(1).max(120).optional().default('Studio Sequence'),
+  durationSec: z.number().finite().min(0.4).max(60).optional(),
+  fps: z.number().finite().min(12).max(60).optional().default(30),
+  space: z.enum(['world', 'rig']).optional().default('world'),
+  interpolation: z.enum(['spline', 'smoothstep', 'linear']).optional().default('spline'),
+  overlapSec: z.number().finite().min(0).max(0.25).optional().default(0.06),
+  breathing: z.number().finite().min(0).max(1).optional().default(0.35),
+  autoFootPins: z.boolean().optional().default(true),
+  loop: z.boolean().optional().default(true),
+  loopBlendSec: z.number().finite().min(0).max(10).optional(),
+  autoBlink: z.boolean().optional().default(true),
+  floorLock: z.boolean().optional().default(true),
+  autoBalance: z.boolean().optional().default(false),
+  chainStiffness: z.number().finite().min(0).max(1).optional(),
+  play: z.boolean().optional().default(true),
+  exitAfter: z.boolean().optional().default(false),
+  analyze: z.boolean().optional().default(true),
+  keyframes: z.array(PoseSculptSequenceKeyframeSchema).min(1).max(48),
+});
 
 export const PoseSculptExitInputSchema = z
   .object({
@@ -1024,9 +1255,16 @@ export const COMMAND_SCHEMAS = {
   'pose.sculptStart': PoseSculptStartInputSchema,
   'pose.sculptGet': PoseSculptGetInputSchema,
   'pose.sculptSet': PoseSculptSetInputSchema,
+  'pose.sculptIkSolve': PoseSculptIkSolveInputSchema,
+  'pose.sculptConfig': PoseSculptConfigInputSchema,
+  'pose.sculptUndo': PoseSculptUndoInputSchema,
+  'pose.sculptRedo': PoseSculptRedoInputSchema,
+  'pose.sculptCreateClip': PoseSculptCreateClipInputSchema,
+  'pose.sculptDeleteKeyframe': PoseSculptDeleteKeyframeInputSchema,
   'pose.sculptMirror': PoseSculptMirrorInputSchema,
   'pose.sculptReset': PoseSculptResetInputSchema,
   'pose.sculptStamp': PoseSculptStampInputSchema,
+  'pose.sculptSequence': PoseSculptSequenceInputSchema,
   'pose.sculptExit': PoseSculptExitInputSchema,
   'viewport.screenshot': ScreenshotInputSchema,
 } as const;

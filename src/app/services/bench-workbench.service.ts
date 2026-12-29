@@ -13,7 +13,16 @@ import {
   type DprPreset,
   type InspectSettings,
   type LookParameterSection,
+  type PbikEffectorId,
+  type PbikEffectorTarget,
+  type PbikHandleId,
+  type PbikPinMap,
+  type PbikPoleId,
   type PoseKeyframeMask,
+  type PoseSculptAids,
+  type PoseSculptGizmoMode,
+  type PoseSculptGizmoSpace,
+  type PoseSculptMode,
   type PoseSculptPresetId,
   type PoseTelemetry,
   type ReferenceMediaMode,
@@ -64,6 +73,7 @@ export class BenchWorkbenchService {
   readonly poseError = signal<string | null>(null);
   readonly poseIncludeAllBones = signal<boolean>(false);
   readonly sculptError = signal<string | null>(null);
+  readonly sculptDetailOpen = signal<boolean>(false);
 
   readonly hasDesktopTimeline = computed(() => {
     const model = this.state.model();
@@ -122,20 +132,43 @@ export class BenchWorkbenchService {
       this.handleViewportResize();
     });
 
-    // Optical camera centering within the unobstructed full-bleed stage (desktop islands + mobile sheet)
+    // Optical camera centering within the unobstructed full-bleed stage (desktop islands + mobile sheet + Sculpt Studio)
     effect((onCleanup) => {
       const sheetOpen = this.state.sheetOpen();
       const desktopPanelOpen = this.state.desktopPanelOpen();
       const desktopPanelWidth = this.state.desktopPanelWidth();
       const hasTimeline = this.hasDesktopTimeline();
+      const sculptActive = this.state.poseSculpt().active;
+      const sculptDetail = this.sculptDetailOpen();
       const ready = this.engineReady();
       if (!ready || !this.engine) return;
       const updateInset = () => {
         if (!this.engine) return;
         const w = window.innerWidth;
         const h = window.innerHeight;
+        const store = useBenchStore.getState();
+        if (store.poseSculpt.active) {
+          const detailOpen = this.sculptDetailOpen();
+          const isShortLandscape = h <= 460;
+          if (w < 768) {
+            this.engine.setViewportInset({
+              top: 56,
+              left: 56,
+              right: 8,
+              bottom: detailOpen ? Math.round(h * 0.48) : isShortLandscape ? 66 : 126,
+            });
+          } else {
+            this.engine.setViewportInset({
+              top: 72,
+              left: 68,
+              right: detailOpen ? 324 : 16,
+              bottom: 100,
+            });
+          }
+          return;
+        }
         if (w < 768) {
-          const isOpen = useBenchStore.getState().sheetOpen;
+          const isOpen = store.sheetOpen;
           this.engine.setViewportInset({
             top: 60,
             left: 0,
@@ -143,7 +176,6 @@ export class BenchWorkbenchService {
             bottom: isOpen ? Math.round(h * 0.42) : 72,
           });
         } else {
-          const store = useBenchStore.getState();
           const panelOpen = store.desktopPanelOpen;
           const panelW = Math.min(store.desktopPanelWidth, Math.floor(w * 0.46), 560);
           this.engine.setViewportInset({
@@ -158,6 +190,8 @@ export class BenchWorkbenchService {
       void desktopPanelOpen;
       void desktopPanelWidth;
       void hasTimeline;
+      void sculptActive;
+      void sculptDetail;
       updateInset();
       window.addEventListener('resize', updateInset);
       onCleanup(() => window.removeEventListener('resize', updateInset));
@@ -1047,17 +1081,87 @@ export class BenchWorkbenchService {
     }
   }
 
-  openSculpt(opts?: { timeSec?: number; clipId?: string; mask?: PoseKeyframeMask }): void {
+  openSculpt(opts?: {
+    timeSec?: number;
+    clipId?: string;
+    mask?: PoseKeyframeMask;
+    createIfMissing?: boolean;
+  }): void {
     this.sculptError.set(null);
-    useBenchStore.getState().setRetargetClipId(null);
-    void this.executor?.execute('pose.sculptStart', opts ?? {}, { source: 'human' }).then((res) => {
-      if (!res) return;
-      if (res.ok) {
-        useBenchStore.getState().setSculptModalOpen(true);
-      } else {
-        this.sculptError.set(res.error.message);
-      }
+    const store = useBenchStore.getState();
+    store.setRetargetClipId(null);
+    store.setRepairPanelOpen(false);
+    store.setWardrobePickMode(false);
+    store.setSheetOpen(false);
+    this.sculptDetailOpen.set(false);
+    void this.executor
+      ?.execute('pose.sculptStart', { createIfMissing: true, ...(opts ?? {}) }, { source: 'human' })
+      .then((res) => {
+        if (res && !res.ok) {
+          this.sculptError.set(res.error.message);
+        }
+      });
+  }
+
+  sculptConfig(opts: {
+    mode?: PoseSculptMode;
+    gizmoMode?: PoseSculptGizmoMode;
+    gizmoSpace?: PoseSculptGizmoSpace;
+    selectedHandle?: PbikHandleId | null;
+    selectedBone?: VrmHumanBoneName | null;
+    mask?: PoseKeyframeMask;
+    pins?: Partial<PbikPinMap>;
+    aids?: Partial<PoseSculptAids>;
+    timeSec?: number;
+  }): void {
+    void this.executor?.execute('pose.sculptConfig', opts, { source: 'human' }).then((res) => {
+      if (res && !res.ok) this.sculptError.set(res.error.message);
+      else this.sculptError.set(null);
     });
+  }
+
+  sculptIkSolve(opts: {
+    effectors?: Partial<Record<PbikEffectorId, PbikEffectorTarget>>;
+    activeEffector?: PbikEffectorId | null;
+    poleTargets?: Partial<Record<PbikPoleId, [number, number, number]>>;
+    pins?: Partial<PbikPinMap>;
+    aids?: Partial<PoseSculptAids>;
+    pushUndo?: boolean;
+  }): void {
+    void this.executor?.execute('pose.sculptIkSolve', opts, { source: 'human' }).then((res) => {
+      if (res && !res.ok) this.sculptError.set(res.error.message);
+      else this.sculptError.set(null);
+    });
+  }
+
+  sculptUndo(): void {
+    void this.executor?.execute('pose.sculptUndo', {}, { source: 'human' }).then((res) => {
+      if (res && !res.ok) this.sculptError.set(res.error.message);
+      else this.sculptError.set(null);
+    });
+  }
+
+  sculptRedo(): void {
+    void this.executor?.execute('pose.sculptRedo', {}, { source: 'human' }).then((res) => {
+      if (res && !res.ok) this.sculptError.set(res.error.message);
+      else this.sculptError.set(null);
+    });
+  }
+
+  sculptCreateClip(opts?: { name?: string; durationSec?: number; fps?: number }): void {
+    void this.executor?.execute('pose.sculptCreateClip', opts ?? {}, { source: 'human' }).then((res) => {
+      if (res && !res.ok) this.sculptError.set(res.error.message);
+      else this.sculptError.set(null);
+    });
+  }
+
+  sculptDeleteKeyframe(keyframeId: string): void {
+    void this.executor
+      ?.execute('pose.sculptDeleteKeyframe', { keyframeId }, { source: 'human' })
+      .then((res) => {
+        if (res && !res.ok) this.sculptError.set(res.error.message);
+        else this.sculptError.set(null);
+      });
   }
 
   sculptSetBones(opts: {
@@ -1089,6 +1193,7 @@ export class BenchWorkbenchService {
   }
 
   sculptStamp(opts: {
+    id?: string;
     startSec: number;
     endSec: number;
     fadeInSec: number;
@@ -1113,6 +1218,7 @@ export class BenchWorkbenchService {
 
   closeSculpt(): void {
     useBenchStore.getState().setSculptModalOpen(false);
+    this.sculptDetailOpen.set(false);
     this.sculptError.set(null);
     void this.executor?.execute('pose.sculptExit', { restoreFrame: true }, { source: 'human' });
   }
@@ -1608,6 +1714,9 @@ export class BenchWorkbenchService {
     if (inEditable || e.metaKey || e.ctrlKey || e.altKey) return;
 
     const store = useBenchStore.getState();
+    if (store.poseSculpt.active) {
+      return;
+    }
     if (
       store.paletteOpen ||
       store.shortcutsOpen ||

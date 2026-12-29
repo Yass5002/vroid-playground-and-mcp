@@ -11,3 +11,5 @@ export * from './diagnostics';
 export * from './retargetEngine';
 export * from './mergedVrmaBaker';
 export * from './autoCleanup';
+export * from './pbikSolver';
+

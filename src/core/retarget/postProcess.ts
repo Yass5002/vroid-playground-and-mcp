@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import {
+  DEFAULT_POSE_SEQUENCE_OPTIONS,
   getBonesForPoseMask,
   type PoseKeyframe,
+  type PoseSequenceOptions,
   type PoseTweak,
   type PoseTweakEase,
   type VrmHumanBoneName,
@@ -355,26 +357,622 @@ export function applyPoseTweaksToBones(
   return appliedCount;
 }
 
+function evalTransitionEase(uRaw: number, ease: PoseKeyframe['ease']): number {
+  const u = Math.max(0, Math.min(1, uRaw));
+  if (ease === 'linear') return u;
+  if (ease === 'easeInOut') {
+    return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+  }
+  return u * u * (3 - 2 * u);
+}
+
+/** Exact SO(3) quaternion logarithm: returns axis * (angle / 2) in R^3. */
+function quatLog(q: THREE.Quaternion, out = new THREE.Vector3()): THREE.Vector3 {
+  let x = q.x;
+  let y = q.y;
+  let z = q.z;
+  let w = q.w;
+  if (w < 0) {
+    x = -x;
+    y = -y;
+    z = -z;
+    w = -w;
+  }
+  const sinHalf = Math.hypot(x, y, z);
+  if (sinHalf < 1e-7) {
+    return out.set(x, y, z);
+  }
+  const halfAngle = Math.atan2(sinHalf, Math.min(1, w));
+  const scale = halfAngle / sinHalf;
+  return out.set(x * scale, y * scale, z * scale);
+}
+
+/** Exact SO(3) quaternion exponential: maps axis * (angle / 2) -> unit Quaternion. */
+function quatExp(v: THREE.Vector3, out = new THREE.Quaternion()): THREE.Quaternion {
+  const halfAngle = v.length();
+  if (halfAngle < 1e-7) {
+    return out.set(v.x, v.y, v.z, 1).normalize();
+  }
+  const s = Math.sin(halfAngle) / halfAngle;
+  return out.set(v.x * s, v.y * s, v.z * s, Math.cos(halfAngle)).normalize();
+}
+
 /**
- * Applies absolute stamped pose keyframes onto dense per-bone quaternion arrays via
- * smooth shortest-arc SLERP blending. Missing bone tracks (e.g. sculpted finger poses on
- * clips without finger tracks) are created automatically and returned in `createdBones`.
+ * Hierarchical kinematic follow-through lag factor in [0, 1].
+ * Lower body (hips/legs/feet) stays at 0 so stance contacts remain rock-solid;
+ * spine -> chest -> shoulders -> upperArm -> lowerArm -> hand -> fingers and neck -> head
+ * cascade smoothly so elbows lead wrists and torso leads head (zero mechanical twinning).
+ */
+function getBoneOverlapFactor(bone: VrmHumanBoneName): number {
+  switch (bone) {
+    case 'hips':
+    case 'leftUpperLeg':
+    case 'rightUpperLeg':
+    case 'leftLowerLeg':
+    case 'rightLowerLeg':
+    case 'leftFoot':
+    case 'rightFoot':
+    case 'leftToes':
+    case 'rightToes':
+      return 0;
+    case 'spine':
+      return 0.18;
+    case 'chest':
+    case 'upperChest':
+      return 0.34;
+    case 'leftShoulder':
+    case 'rightShoulder':
+      return 0.44;
+    case 'neck':
+      return 0.50;
+    case 'leftUpperArm':
+    case 'rightUpperArm':
+      return 0.54;
+    case 'head':
+      return 0.72;
+    case 'leftLowerArm':
+    case 'rightLowerArm':
+      return 0.74;
+    case 'leftHand':
+    case 'rightHand':
+      return 0.94;
+    default:
+      // Fingers trail just behind wrists
+      return 1.0;
+  }
+}
+
+/**
+ * Computes monotone-clamped Catmull-Rom tangent vector in R^3 for smooth C1 flow
+ * without overshoot on direction reversals or uneven keyframe spacing.
+ */
+function computeClampedTangentVec3(
+  vIn: THREE.Vector3,
+  vOut: THREE.Vector3,
+  dtIn: number,
+  dtOut: number,
+  out = new THREE.Vector3(),
+): THREE.Vector3 {
+  const lenIn = vIn.length();
+  const lenOut = vOut.length();
+  if (lenIn < 1e-6 || lenOut < 1e-6) {
+    return out.set(0, 0, 0);
+  }
+  const cosAngle = vIn.dot(vOut) / (lenIn * lenOut);
+  // Dampen cleanly when reversing direction so limbs never overshoot past a pose
+  if (cosAngle <= -0.15) {
+    return out.set(0, 0, 0);
+  }
+  const denom = Math.max(1e-5, dtIn + dtOut);
+  out.set(
+    (dtOut * vIn.x + dtIn * vOut.x) / denom,
+    (dtOut * vIn.y + dtIn * vOut.y) / denom,
+    (dtOut * vIn.z + dtIn * vOut.z) / denom,
+  );
+  // Soft direction-alignment attenuation when turning sharply (>75 deg)
+  if (cosAngle < 0.25) {
+    const alignScale = Math.max(0, (cosAngle + 0.15) / 0.4);
+    out.multiplyScalar(alignScale);
+  }
+  // Cap magnitude to prevent overshoot across disparate segment speeds
+  const maxSpeed = 1.25 * Math.min(lenIn, lenOut);
+  const mag = out.length();
+  if (mag > maxSpeed && mag > 1e-6) {
+    out.multiplyScalar(maxSpeed / mag);
+  }
+  return out;
+}
+
+/**
+ * Applies absolute stamped pose keyframes onto dense per-bone quaternion arrays.
+ * Missing bone tracks (e.g. sculpted finger poses on clips without finger tracks)
+ * are created automatically and returned in `createdBones`.
+ *
+ * - `mode === 'overlay'` (default): each keyframe blends over the underlying base animation
+ *   only inside its `[startSec, endSec]` window (ideal for patching FBX/VRMA mocap clips).
+ * - `mode === 'sequence'`: interpolates continuously pose-to-pose across the entire timeline
+ *   with zero T-pose dips. Uses Kim-Kim-Shin C1 cumulative cubic Bezier quaternion splines,
+ *   monotone-clamped cubic Hermite hips splines, optional hierarchical follow-through
+ *   (`overlapSec`), and deterministic loop-seamless living breath (`breathing`).
  */
 export function applyPoseKeyframesToBones(
   times: Float32Array,
   boneRotations: Map<VrmHumanBoneName, Float32Array>,
   keyframes: readonly PoseKeyframe[],
+  hipsPositions?: Float32Array,
+  mode: 'overlay' | 'sequence' = 'overlay',
+  sequenceOptions?: Partial<PoseSequenceOptions>,
 ): { activeCount: number; createdBones: VrmHumanBoneName[] } {
   const frameCount = times.length;
   if (frameCount === 0 || keyframes.length === 0) {
     return { activeCount: 0, createdBones: [] };
   }
 
+  const seqOpts: PoseSequenceOptions = {
+    interpolation:
+      sequenceOptions?.interpolation ?? DEFAULT_POSE_SEQUENCE_OPTIONS.interpolation,
+    overlapSec:
+      sequenceOptions?.overlapSec !== undefined
+        ? Math.max(0, Math.min(0.25, sequenceOptions.overlapSec))
+        : DEFAULT_POSE_SEQUENCE_OPTIONS.overlapSec,
+    breathing:
+      sequenceOptions?.breathing !== undefined
+        ? Math.max(0, Math.min(1, sequenceOptions.breathing))
+        : DEFAULT_POSE_SEQUENCE_OPTIONS.breathing,
+    loopWrap: Boolean(sequenceOptions?.loopWrap),
+  };
+
   const createdBones: VrmHumanBoneName[] = [];
   const modifiedBones = new Set<VrmHumanBoneName>();
   const qTarget = new THREE.Quaternion();
+  const qTargetB = new THREE.Quaternion();
   const qCur = new THREE.Quaternion();
   const euler = new THREE.Euler(0, 0, 0, 'XYZ');
+
+  // Snapshot base hips positions so overlapping keyframes interpolate cleanly instead of double-adding deltas
+  const hipsBase =
+    hipsPositions && hipsPositions.length === frameCount * 3
+      ? new Float32Array(hipsPositions)
+      : null;
+
+  if (mode === 'sequence') {
+    interface SeqKeyframe {
+      kf: PoseKeyframe;
+      midSec: number;
+      holdStart: number;
+      holdEnd: number;
+      hasExplicitHold: boolean;
+      quats: Map<VrmHumanBoneName, THREE.Quaternion>;
+      hipsDelta: [number, number, number] | null;
+      touchesHips: boolean;
+    }
+
+    const seqKeys: SeqKeyframe[] = [];
+    const allBones = new Set<VrmHumanBoneName>();
+
+    for (const kf of keyframes) {
+      if (!kf.enabled || kf.strength <= 1e-4) continue;
+      const allowedMaskBones =
+        kf.mask && kf.mask !== 'custom' ? new Set(getBonesForPoseMask(kf.mask)) : null;
+      const quats = new Map<VrmHumanBoneName, THREE.Quaternion>();
+      for (const [bone, rotDeg] of Object.entries(kf.bones) as Array<
+        [VrmHumanBoneName, [number, number, number] | undefined]
+      >) {
+        if (!rotDeg) continue;
+        if (allowedMaskBones && !allowedMaskBones.has(bone)) continue;
+        euler.set(rotDeg[0] * DEG2RAD, rotDeg[1] * DEG2RAD, rotDeg[2] * DEG2RAD, 'XYZ');
+        const q = new THREE.Quaternion().setFromEuler(euler).normalize();
+        if (q.w < 0) q.set(-q.x, -q.y, -q.z, -q.w);
+        quats.set(bone, q);
+        allBones.add(bone);
+      }
+
+      const touchesHips =
+        kf.mask === 'fullBody' ||
+        kf.mask === 'legs' ||
+        kf.mask === 'custom' ||
+        kf.hipsPositionDelta !== undefined;
+      const hipsDelta: [number, number, number] | null = touchesHips
+        ? kf.hipsPositionDelta
+          ? [kf.hipsPositionDelta[0], kf.hipsPositionDelta[1], kf.hipsPositionDelta[2]]
+          : [0, 0, 0]
+        : null;
+
+      if (quats.size === 0 && !hipsDelta) continue;
+
+      const holdStart = kf.startSec;
+      const holdEnd = Math.max(kf.startSec, kf.endSec);
+      const midSec = (holdStart + holdEnd) * 0.5;
+      const hasExplicitHold = holdEnd - holdStart > 0.015;
+      seqKeys.push({
+        kf,
+        midSec,
+        holdStart,
+        holdEnd,
+        hasExplicitHold,
+        quats,
+        hipsDelta,
+        touchesHips,
+      });
+    }
+
+    if (seqKeys.length === 0) {
+      return { activeCount: 0, createdBones: [] };
+    }
+
+    seqKeys.sort((a, b) => a.midSec - b.midSec);
+
+    const clipStart = times[0];
+    const clipEnd = times[frameCount - 1];
+    const clipDuration = Math.max(1e-4, clipEnd - clipStart);
+    const useSpline = seqOpts.interpolation === 'spline';
+
+    const sampleTimeForBone = (t: number, lagSec: number): number => {
+      if (lagSec <= 1e-5) return t;
+      if (seqOpts.loopWrap && clipDuration > 0.1) {
+        const rel = t - clipStart - lagSec;
+        const wrapped = ((rel % clipDuration) + clipDuration) % clipDuration;
+        return clipStart + wrapped;
+      }
+      // Smoothly taper lag to 0 at clip boundaries so frame 0 and final frame hit exact sculpted poses
+      const phase = Math.max(0, Math.min(1, (t - clipStart) / clipDuration));
+      const envelope = Math.sin(Math.PI * phase);
+      return Math.max(clipStart, Math.min(clipEnd, t - lagSec * envelope));
+    };
+
+    // Scratch math objects for Kim-Kim-Shin SO(3) cubic spline evaluation
+    const qInv = new THREE.Quaternion();
+    const qRel = new THREE.Quaternion();
+    const qExp1 = new THREE.Quaternion();
+    const qExp2 = new THREE.Quaternion();
+    const qExp3 = new THREE.Quaternion();
+    const qNegW1 = new THREE.Quaternion();
+    const qNegW3 = new THREE.Quaternion();
+    const vIn = new THREE.Vector3();
+    const vOut = new THREE.Vector3();
+    const w1 = new THREE.Vector3();
+    const w2 = new THREE.Vector3();
+    const w3 = new THREE.Vector3();
+    const vTmp = new THREE.Vector3();
+
+    // Per-bone pose-to-pose interpolation (supports mixed fullBody + partial armsAndHands keys)
+    for (const bone of allBones) {
+      const boneKeys = seqKeys.filter((sk) => sk.quats.has(bone));
+      if (boneKeys.length === 0) continue;
+
+      let quats = boneRotations.get(bone);
+      if (!quats) {
+        quats = new Float32Array(frameCount * 4);
+        for (let f = 0; f < frameCount; f++) {
+          quats[f * 4 + 3] = 1;
+        }
+        boneRotations.set(bone, quats);
+        createdBones.push(bone);
+      }
+      if (quats.length !== frameCount * 4) continue;
+
+      // Hemisphere-aligned keyframe quaternions for this bone
+      const keyQuats: THREE.Quaternion[] = boneKeys.map((sk) => sk.quats.get(bone)!.clone());
+      for (let i = 1; i < keyQuats.length; i++) {
+        if (keyQuats[i - 1].dot(keyQuats[i]) < 0) {
+          keyQuats[i].set(-keyQuats[i].x, -keyQuats[i].y, -keyQuats[i].z, -keyQuats[i].w);
+        }
+      }
+
+      // Precompute monotone-clamped C1 angular velocity tangents in SO(3) tangent space
+      const tangents: THREE.Vector3[] = keyQuats.map(() => new THREE.Vector3());
+      if (useSpline && keyQuats.length >= 3) {
+        for (let i = 1; i < keyQuats.length - 1; i++) {
+          const cur = boneKeys[i];
+          // Explicit holds or explicit easeInOut beats pause smoothly at zero tangent velocity
+          if (cur.hasExplicitHold || cur.kf.ease === 'easeInOut') continue;
+          const prev = boneKeys[i - 1];
+          const next = boneKeys[i + 1];
+          const dtIn = Math.max(1e-4, cur.holdStart - prev.holdEnd);
+          const dtOut = Math.max(1e-4, next.holdStart - cur.holdEnd);
+
+          qInv.copy(keyQuats[i - 1]).invert();
+          qRel.copy(qInv).multiply(keyQuats[i]).normalize();
+          quatLog(qRel, vIn).divideScalar(dtIn);
+
+          qInv.copy(keyQuats[i]).invert();
+          qRel.copy(qInv).multiply(keyQuats[i + 1]).normalize();
+          quatLog(qRel, vOut).divideScalar(dtOut);
+
+          computeClampedTangentVec3(vIn, vOut, dtIn, dtOut, tangents[i]);
+        }
+      }
+
+      const boneLagSec = seqOpts.overlapSec * getBoneOverlapFactor(bone);
+
+      for (let f = 0; f < frameCount; f++) {
+        const t = sampleTimeForBone(times[f], boneLagSec);
+        let strength = 1;
+
+        if (boneKeys.length === 1 || t <= boneKeys[0].holdEnd) {
+          qTarget.copy(keyQuats[0]);
+          strength = boneKeys[0].kf.strength;
+        } else if (t >= boneKeys[boneKeys.length - 1].holdStart) {
+          const lastIdx = boneKeys.length - 1;
+          qTarget.copy(keyQuats[lastIdx]);
+          strength = boneKeys[lastIdx].kf.strength;
+        } else {
+          // Find segment [A, B] bracketing t
+          let segIdx = 0;
+          for (let i = 0; i < boneKeys.length - 1; i++) {
+            if (t >= boneKeys[i].holdStart && t <= boneKeys[i + 1].holdEnd) {
+              segIdx = i;
+              break;
+            }
+            if (t > boneKeys[i].holdEnd) {
+              segIdx = i;
+            }
+          }
+          const nextIdx = Math.min(boneKeys.length - 1, segIdx + 1);
+          const a = boneKeys[segIdx];
+          const b = boneKeys[nextIdx];
+          if (t <= a.holdEnd || segIdx === nextIdx) {
+            qTarget.copy(keyQuats[segIdx]);
+            strength = a.kf.strength;
+          } else if (t >= b.holdStart) {
+            qTarget.copy(keyQuats[nextIdx]);
+            strength = b.kf.strength;
+          } else {
+            const span = Math.max(1e-5, b.holdStart - a.holdEnd);
+            const u = Math.max(0, Math.min(1, (t - a.holdEnd) / span));
+            const segEase =
+              seqOpts.interpolation === 'linear'
+                ? 'linear'
+                : seqOpts.interpolation === 'smoothstep'
+                  ? b.kf.ease
+                  : b.kf.ease === 'linear'
+                    ? 'linear'
+                    : null;
+
+            if (useSpline && segEase === null) {
+              // Kim-Kim-Shin C1 cumulative cubic Bezier quaternion curve:
+              // q(u) = q0 * exp(B1(u)*w1) * exp(B2(u)*w2) * exp(B3(u)*w3)
+              const q0 = keyQuats[segIdx];
+              const q1 = keyQuats[nextIdx];
+              w1.copy(tangents[segIdx]).multiplyScalar(span / 3);
+              w3.copy(tangents[nextIdx]).multiplyScalar(span / 3);
+
+              qInv.copy(q0).invert();
+              qRel.copy(qInv).multiply(q1).normalize();
+              quatExp(vTmp.copy(w1).negate(), qNegW1);
+              quatExp(vTmp.copy(w3).negate(), qNegW3);
+              qTargetB.copy(qNegW1).multiply(qRel).multiply(qNegW3).normalize();
+              quatLog(qTargetB, w2);
+
+              const om = 1 - u;
+              const b1 = 1 - om * om * om;
+              const b2 = u * u * (3 - 2 * u);
+              const b3 = u * u * u;
+
+              quatExp(vTmp.copy(w1).multiplyScalar(b1), qExp1);
+              quatExp(vTmp.copy(w2).multiplyScalar(b2), qExp2);
+              quatExp(vTmp.copy(w3).multiplyScalar(b3), qExp3);
+              qTarget.copy(q0).multiply(qExp1).multiply(qExp2).multiply(qExp3).normalize();
+              strength = a.kf.strength + (b.kf.strength - a.kf.strength) * b2;
+            } else {
+              const alpha = evalTransitionEase(u, segEase ?? b.kf.ease);
+              qTarget.copy(keyQuats[segIdx]);
+              qTargetB.copy(keyQuats[nextIdx]);
+              if (qTarget.dot(qTargetB) < 0) {
+                qTargetB.set(-qTargetB.x, -qTargetB.y, -qTargetB.z, -qTargetB.w);
+              }
+              qTarget.slerp(qTargetB, alpha).normalize();
+              strength = a.kf.strength + (b.kf.strength - a.kf.strength) * alpha;
+            }
+          }
+        }
+
+        const o = f * 4;
+        if (strength >= 0.9999) {
+          quats[o] = qTarget.x;
+          quats[o + 1] = qTarget.y;
+          quats[o + 2] = qTarget.z;
+          quats[o + 3] = qTarget.w;
+        } else if (strength > 1e-5) {
+          qCur.set(quats[o], quats[o + 1], quats[o + 2], quats[o + 3]).normalize();
+          if (qCur.dot(qTarget) < 0) {
+            qCur.set(-qCur.x, -qCur.y, -qCur.z, -qCur.w);
+          }
+          qCur.slerp(qTarget, strength).normalize();
+          quats[o] = qCur.x;
+          quats[o + 1] = qCur.y;
+          quats[o + 2] = qCur.z;
+          quats[o + 3] = qCur.w;
+        }
+      }
+
+      modifiedBones.add(bone);
+    }
+
+    // Subtle deterministic loop-seamless breathing & micro-life on torso/shoulders
+    if (seqOpts.breathing > 1e-3 && clipDuration > 0.25) {
+      const amp = seqOpts.breathing;
+      const targetPeriod = 3.8;
+      const cycles = seqOpts.loopWrap
+        ? Math.max(1, Math.round(clipDuration / targetPeriod))
+        : clipDuration / targetPeriod;
+      const omega = (2 * Math.PI * cycles) / clipDuration;
+      const breathTargets: Array<{
+        bone: VrmHumanBoneName;
+        rxDeg: number;
+        ryDeg: number;
+        rzDeg: number;
+        phase: number;
+      }> = [
+        { bone: 'spine', rxDeg: -0.65 * amp, ryDeg: 0, rzDeg: 0.35 * amp, phase: 0 },
+        { bone: 'chest', rxDeg: -1.45 * amp, ryDeg: 0, rzDeg: -0.25 * amp, phase: 0.25 },
+        { bone: 'leftShoulder', rxDeg: 0, ryDeg: 0, rzDeg: 0.85 * amp, phase: 0.45 },
+        { bone: 'rightShoulder', rxDeg: 0, ryDeg: 0, rzDeg: -0.85 * amp, phase: 0.45 },
+        { bone: 'head', rxDeg: 0.55 * amp, ryDeg: 0, rzDeg: 0.35 * amp, phase: 0.7 },
+      ];
+      const qBreath = new THREE.Quaternion();
+      for (const bt of breathTargets) {
+        const quats = boneRotations.get(bt.bone);
+        if (!quats || quats.length !== frameCount * 4) continue;
+        for (let f = 0; f < frameCount; f++) {
+          const tRel = times[f] - clipStart;
+          const env = seqOpts.loopWrap
+            ? 1
+            : Math.sin(Math.PI * Math.max(0, Math.min(1, tRel / clipDuration)));
+          const s = Math.sin(omega * tRel - bt.phase) * env;
+          euler.set(
+            bt.rxDeg * s * DEG2RAD,
+            bt.ryDeg * s * DEG2RAD,
+            bt.rzDeg * s * DEG2RAD,
+            'XYZ',
+          );
+          qBreath.setFromEuler(euler);
+          const o = f * 4;
+          qCur.set(quats[o], quats[o + 1], quats[o + 2], quats[o + 3]).normalize();
+          qCur.multiply(qBreath).normalize();
+          quats[o] = qCur.x;
+          quats[o + 1] = qCur.y;
+          quats[o + 2] = qCur.z;
+          quats[o + 3] = qCur.w;
+        }
+        modifiedBones.add(bt.bone);
+      }
+    }
+
+    // Smooth C1 cubic Hermite hips translation interpolation
+    if (hipsPositions && hipsBase) {
+      const hipsKeys = seqKeys.filter((sk) => sk.hipsDelta !== null);
+      const anyNonZeroHips = hipsKeys.some(
+        (sk) =>
+          sk.hipsDelta &&
+          (Math.abs(sk.hipsDelta[0]) > 1e-5 ||
+            Math.abs(sk.hipsDelta[1]) > 1e-5 ||
+            Math.abs(sk.hipsDelta[2]) > 1e-5),
+      );
+      if (anyNonZeroHips && hipsKeys.length > 0) {
+        const hipsTangents: THREE.Vector3[] = hipsKeys.map(() => new THREE.Vector3());
+        if (useSpline && hipsKeys.length >= 3) {
+          for (let i = 1; i < hipsKeys.length - 1; i++) {
+            const cur = hipsKeys[i];
+            if (cur.hasExplicitHold || cur.kf.ease === 'easeInOut') continue;
+            const prev = hipsKeys[i - 1];
+            const next = hipsKeys[i + 1];
+            const dtIn = Math.max(1e-4, cur.holdStart - prev.holdEnd);
+            const dtOut = Math.max(1e-4, next.holdStart - cur.holdEnd);
+            const dPrev = prev.hipsDelta!;
+            const dCur = cur.hipsDelta!;
+            const dNext = next.hipsDelta!;
+            vIn.set(
+              (dCur[0] - dPrev[0]) / dtIn,
+              (dCur[1] - dPrev[1]) / dtIn,
+              (dCur[2] - dPrev[2]) / dtIn,
+            );
+            vOut.set(
+              (dNext[0] - dCur[0]) / dtOut,
+              (dNext[1] - dCur[1]) / dtOut,
+              (dNext[2] - dCur[2]) / dtOut,
+            );
+            computeClampedTangentVec3(vIn, vOut, dtIn, dtOut, hipsTangents[i]);
+          }
+        }
+
+        for (let f = 0; f < frameCount; f++) {
+          const t = times[f];
+          let dx = 0;
+          let dy = 0;
+          let dz = 0;
+          let strength = 1;
+
+          if (hipsKeys.length === 1 || t <= hipsKeys[0].holdEnd) {
+            const d = hipsKeys[0].hipsDelta!;
+            dx = d[0];
+            dy = d[1];
+            dz = d[2];
+            strength = hipsKeys[0].kf.strength;
+          } else if (t >= hipsKeys[hipsKeys.length - 1].holdStart) {
+            const last = hipsKeys[hipsKeys.length - 1];
+            const d = last.hipsDelta!;
+            dx = d[0];
+            dy = d[1];
+            dz = d[2];
+            strength = last.kf.strength;
+          } else {
+            let segIdx = 0;
+            for (let i = 0; i < hipsKeys.length - 1; i++) {
+              if (t >= hipsKeys[i].holdStart && t <= hipsKeys[i + 1].holdEnd) {
+                segIdx = i;
+                break;
+              }
+              if (t > hipsKeys[i].holdEnd) {
+                segIdx = i;
+              }
+            }
+            const nextIdx = Math.min(hipsKeys.length - 1, segIdx + 1);
+            const a = hipsKeys[segIdx];
+            const b = hipsKeys[nextIdx];
+            const dA = a.hipsDelta!;
+            const dB = b.hipsDelta!;
+            if (t <= a.holdEnd || segIdx === nextIdx) {
+              dx = dA[0];
+              dy = dA[1];
+              dz = dA[2];
+              strength = a.kf.strength;
+            } else if (t >= b.holdStart) {
+              dx = dB[0];
+              dy = dB[1];
+              dz = dB[2];
+              strength = b.kf.strength;
+            } else {
+              const span = Math.max(1e-5, b.holdStart - a.holdEnd);
+              const u = Math.max(0, Math.min(1, (t - a.holdEnd) / span));
+              const segEase =
+                seqOpts.interpolation === 'linear'
+                  ? 'linear'
+                  : seqOpts.interpolation === 'smoothstep'
+                    ? b.kf.ease
+                    : b.kf.ease === 'linear'
+                      ? 'linear'
+                      : null;
+
+              if (useSpline && segEase === null) {
+                const u2 = u * u;
+                const u3 = u2 * u;
+                const h00 = 2 * u3 - 3 * u2 + 1;
+                const h10 = u3 - 2 * u2 + u;
+                const h01 = -2 * u3 + 3 * u2;
+                const h11 = u3 - u2;
+                const mA = hipsTangents[segIdx];
+                const mB = hipsTangents[nextIdx];
+                dx = h00 * dA[0] + h10 * span * mA.x + h01 * dB[0] + h11 * span * mB.x;
+                dy = h00 * dA[1] + h10 * span * mA.y + h01 * dB[1] + h11 * span * mB.y;
+                dz = h00 * dA[2] + h10 * span * mA.z + h01 * dB[2] + h11 * span * mB.z;
+                strength = a.kf.strength + (b.kf.strength - a.kf.strength) * h01;
+              } else {
+                const alpha = evalTransitionEase(u, segEase ?? b.kf.ease);
+                dx = dA[0] + (dB[0] - dA[0]) * alpha;
+                dy = dA[1] + (dB[1] - dA[1]) * alpha;
+                dz = dA[2] + (dB[2] - dA[2]) * alpha;
+                strength = a.kf.strength + (b.kf.strength - a.kf.strength) * alpha;
+              }
+            }
+          }
+
+          const o = f * 3;
+          hipsPositions[o] = hipsBase[o] + dx * strength;
+          hipsPositions[o + 1] = hipsBase[o + 1] + dy * strength;
+          hipsPositions[o + 2] = hipsBase[o + 2] + dz * strength;
+        }
+      }
+    }
+
+    for (const bone of modifiedBones) {
+      const quats = boneRotations.get(bone);
+      if (quats) enforceQuaternionContinuity(quats, frameCount);
+    }
+
+    return { activeCount: seqKeys.length, createdBones };
+  }
+
   let activeCount = 0;
 
   for (const kf of keyframes) {
@@ -382,7 +980,16 @@ export function applyPoseKeyframesToBones(
     const entries = Object.entries(kf.bones) as Array<
       [VrmHumanBoneName, [number, number, number] | undefined]
     >;
-    if (entries.length === 0) continue;
+    const hipsDelta = kf.hipsPositionDelta;
+    const hasHipsDelta =
+      Boolean(hipsPositions && hipsBase && hipsPositions.length === frameCount * 3) &&
+      Boolean(
+        hipsDelta &&
+          (Math.abs(hipsDelta[0]) > 1e-5 ||
+            Math.abs(hipsDelta[1]) > 1e-5 ||
+            Math.abs(hipsDelta[2]) > 1e-5),
+      );
+    if (entries.length === 0 && !hasHipsDelta) continue;
 
     // Pre-compute per-frame weights once per keyframe
     let anyActiveFrame = false;
@@ -454,6 +1061,19 @@ export function applyPoseKeyframesToBones(
 
       touched = true;
       modifiedBones.add(bone);
+    }
+
+    if (hasHipsDelta && hipsPositions && hipsBase && hipsDelta) {
+      for (let f = 0; f < frameCount; f++) {
+        const w = weights[f];
+        if (w <= 1e-5) continue;
+        const o = f * 3;
+        const inv = 1 - w;
+        hipsPositions[o] = hipsPositions[o] * inv + (hipsBase[o] + hipsDelta[0]) * w;
+        hipsPositions[o + 1] = hipsPositions[o + 1] * inv + (hipsBase[o + 1] + hipsDelta[1]) * w;
+        hipsPositions[o + 2] = hipsPositions[o + 2] * inv + (hipsBase[o + 2] + hipsDelta[2]) * w;
+      }
+      touched = true;
     }
 
     if (touched) activeCount++;
