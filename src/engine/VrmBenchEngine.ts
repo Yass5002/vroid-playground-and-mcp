@@ -130,6 +130,25 @@ import {
   type RestSoleBaseline,
 } from './poseTelemetry';
 import { LiveWireframeController, renderSceneForPass } from './renderPasses';
+import {
+  clampPointAboveBlockingSurfaces,
+  eulerDegToQuaternion,
+  resolveSupportingSurfaceY,
+  type SceneObjectAnchor,
+  type SceneObjectAnimationTrack,
+  type SceneObjectMaterialMode,
+  type SceneObjectParentBinding,
+  type SceneObjectRole,
+  type SceneObjectsState,
+  type SceneObjectSummary,
+  type SceneProjectDocument,
+  type Vec3Tuple,
+} from '../core/sceneObjects';
+import {
+  SceneObjectManager,
+  type AddSceneObjectOptions,
+  type SceneObjectAvatarBridge,
+} from './sceneObjects';
 import { STUDIO_MARBLE_CONFIG, StudioRoom } from './studioRoom';
 import {
   createSkinnedSoleGrounder,
@@ -165,6 +184,7 @@ export interface EngineCallbacks {
   onWardrobePick?: (hit: { target: WardrobePickedTarget; shiftKey: boolean }) => void;
   onWardrobeHoverTarget?: (target: WardrobePickedTarget | null) => void;
   onPoseSculptChange?: (state: PoseSculptState) => void;
+  onSceneObjectsChange?: (state: SceneObjectsState) => void;
   onCameraMetaChange?: (preset: CameraPreset | 'custom', projection: CameraProjection) => void;
   onPerfUpdate?: (stats: PerformanceStats) => void;
   onContextLost?: () => void;
@@ -363,6 +383,7 @@ export class VrmBenchEngine implements EngineLifecycle {
   private readonly lookAtTargetObj: THREE.Object3D;
   private readonly lookController: LookParameterController;
   private readonly wardrobeController = new WardrobeController();
+  private readonly sceneObjects = new SceneObjectManager();
   private wardrobePickMode = false;
   private wardrobePickLevel: WardrobePickLevel = 'mesh';
   private lastWardrobeHoverMs = 0;
@@ -622,6 +643,7 @@ export class VrmBenchEngine implements EngineLifecycle {
       },
     );
     this.scene.add(this.studioRoom.group);
+    this.scene.add(this.sceneObjects.root);
 
     // Precision 10cm/1m floor ruler grid, compact RGB origin gizmo, vertical height ruler & studio shadow catcher
     this.grid = createPrecisionRulerGrid(this.inspectSettings.gridSizeM);
@@ -726,6 +748,13 @@ export class VrmBenchEngine implements EngineLifecycle {
     });
 
     this.transformControls.addEventListener('objectChange', () => {
+      const selectedObjId = this.sceneObjects.getSelectedObjectId();
+      if (selectedObjId && this.transformControls.object === this.sceneObjects.getSelectedContainer()) {
+        this.sceneObjects.syncFromContainerTransform(selectedObjId, this.getSceneObjectAvatarBridge());
+        this.emitSceneObjectsState();
+        this.renderLiveFrame();
+        return;
+      }
       if (this.transformMode === 'scale') {
         // Keep avatar scale uniform so proportions stay intact
         const s = Math.max(
@@ -778,8 +807,25 @@ export class VrmBenchEngine implements EngineLifecycle {
             });
           } else {
             const effId = handle as PbikEffectorId;
+            let snappedPos = worldPos;
+            const snap = this.sceneObjects.findNearestSnapAnchor(worldPos, 0.14);
+            if (snap) {
+              snappedPos = snap.anchor.worldPosition;
+              if (
+                snap.anchor.suggestedHandPreset &&
+                (effId === 'leftHand' || effId === 'rightHand')
+              ) {
+                this.setPoseSculptBones({
+                  handPreset: {
+                    hand: effId === 'leftHand' ? 'left' : 'right',
+                    preset: snap.anchor.suggestedHandPreset,
+                    strength: 1,
+                  },
+                });
+              }
+            }
             const target: PbikEffectorTarget = {
-              position: worldPos,
+              position: snappedPos,
               ...(worldQuat ? { rotation: worldQuat } : {}),
             };
             this.solvePoseSculptIkInternal({
@@ -926,6 +972,20 @@ export class VrmBenchEngine implements EngineLifecycle {
           this.lastTapTime = now;
           this.lastTapX = e.clientX;
           this.lastTapY = e.clientY;
+          // Single click/tap picks unlocked Scene Objects when not sculpting or picking wardrobe
+          if (!this.sculptActive && !this.wardrobePickMode && this.sceneObjects.getObjectIds().length > 0) {
+            const rect = canvas.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+              const ndc = new THREE.Vector2(
+                ((e.clientX - rect.left) / rect.width) * 2 - 1,
+                -((e.clientY - rect.top) / rect.height) * 2 + 1,
+              );
+              const hitId = this.sceneObjects.pickObject(ndc, this.activeCamera);
+              if (hitId !== this.sceneObjects.getSelectedObjectId()) {
+                this.selectSceneObject(hitId);
+              }
+            }
+          }
         }
       }
     };
@@ -1016,6 +1076,7 @@ export class VrmBenchEngine implements EngineLifecycle {
 
   public setTheme(theme: ThemeMode): void {
     this.currentTheme = theme;
+    this.sceneObjects.setTheme(theme);
     // In Inspect mode, the 3D canvas is completely decoupled from UI Light/Dark toggle
     if (this.inspectSettings.canvasMode === 'studio') {
       this.applyCanvasAppearance();
@@ -1089,7 +1150,8 @@ export class VrmBenchEngine implements EngineLifecycle {
         this.inspectSettings.studioGloss,
       );
       this.studioRoom.applyPalette(studio);
-      this.studioRoom.setVisible(true);
+      const hideByEnv = this.sceneObjects.isStudioFloorHiddenByEnvironment();
+      this.studioRoom.setVisible(!hideByEnv);
       (this.scene.background as THREE.Color).setHex(studio.background);
       this.scene.fog = null;
       this.scene.environment = this.studioRoom.envTexture;
@@ -1116,7 +1178,7 @@ export class VrmBenchEngine implements EngineLifecycle {
 
     this.originGizmo.setExtent(this.inspectSettings.gridSizeM * 0.5);
     // Photo Studio mode has no grid — grid is exclusively for Inspect mode
-    this.grid.setVisible(isInspect && this.inspectSettings.showGrid);
+    this.grid.setVisible(isInspect && this.inspectSettings.showGrid && !this.sceneObjects.isStudioFloorHiddenByEnvironment());
     // Floor/vertical 3D axis lines are replaced by Blender-style top-right gizmo + Inspect-only floor X/Z grid center lines
     this.originGizmo.setVisible(false);
     this.heightRuler.setVisible(
@@ -4098,7 +4160,24 @@ export class VrmBenchEngine implements EngineLifecycle {
       >) {
         if (!tgt) continue;
         let pos: [number, number, number] | undefined;
-        if (tgt.position) {
+        let rot: [number, number, number, number] | undefined;
+
+        if (tgt.anchor) {
+          const resolved = this.sceneObjects.resolveWorldAnchor(tgt.anchor);
+          if (resolved) {
+            const off = tgt.offset ?? [0, 0, 0];
+            const worldTarget: [number, number, number] = [
+              resolved.anchor.worldPosition[0] + off[0],
+              resolved.anchor.worldPosition[1] + off[1],
+              resolved.anchor.worldPosition[2] + off[2],
+            ];
+            pos = this.worldToCanonicalPoint(worldTarget);
+            if (tgt.matchRotation) {
+              const aq = eulerDegToQuaternion(resolved.anchor.worldRotationDeg);
+              rot = this.worldToCanonicalQuat([aq.x, aq.y, aq.z, aq.w]);
+            }
+          }
+        } else if (tgt.position) {
           pos = options.targetsAlreadyCanonical
             ? ([tgt.position[0], tgt.position[1], tgt.position[2]] as [number, number, number])
             : this.worldToCanonicalPoint(tgt.position);
@@ -4114,7 +4193,6 @@ export class VrmBenchEngine implements EngineLifecycle {
           pos = [bx + tgt.offset[0], by + tgt.offset[1], bz + tgt.offset[2]];
         }
 
-        let rot: [number, number, number, number] | undefined;
         if (tgt.rotation) {
           rot = options.targetsAlreadyCanonical
             ? ([tgt.rotation[0], tgt.rotation[1], tgt.rotation[2], tgt.rotation[3]] as [
@@ -4155,6 +4233,28 @@ export class VrmBenchEngine implements EngineLifecycle {
       canonicalPoles[pId] = options.targetsAlreadyCanonical ? pt : this.worldToCanonicalPoint(pt);
     }
 
+    // Layer 3 Generalized Surface Lock: collect walkable/blocking contact planes from scene objects
+    const worldSurfaces = this.sceneObjects.getWorldContactSurfaces();
+    const includeStudioFloor = !this.sceneObjects.isStudioFloorHiddenByEnvironment();
+    const surfaceHeightAt =
+      worldSurfaces.length > 0
+        ? (cx: number, cz: number, refY: number): number => {
+            const wPt = this.canonicalToWorldPoint([cx, refY, cz]);
+            const resolved = resolveSupportingSurfaceY(wPt[0], wPt[2], wPt[1], worldSurfaces, {
+              includeStudioFloor,
+            });
+            return this.worldToCanonicalPoint([wPt[0], resolved.surfaceY, wPt[2]])[1];
+          }
+        : undefined;
+    const clampHandTarget =
+      worldSurfaces.length > 0
+        ? (cPt: [number, number, number]): [number, number, number] => {
+            const wPt = this.canonicalToWorldPoint(cPt);
+            const clampedW = clampPointAboveBlockingSurfaces(wPt, worldSurfaces, 0.015);
+            return this.worldToCanonicalPoint(clampedW);
+          }
+        : undefined;
+
     const result = solvePbikFullBody(
       this.sculptSkeletonSpec,
       {
@@ -4167,6 +4267,8 @@ export class VrmBenchEngine implements EngineLifecycle {
         activeEffector: options.activeEffector ?? null,
         poleTargets: canonicalPoles,
         floorLock: this.sculptAids.floorLock,
+        surfaceHeightAt,
+        clampHandTarget,
         chainStiffness: this.sculptAids.chainStiffness,
         autoBalance: this.sculptAids.autoBalance,
         symmetry: this.sculptAids.symmetry,
@@ -4197,6 +4299,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.avatarRoot.updateMatrixWorld(true);
     this.currentVrm.update(0);
     this.avatarRoot.updateMatrixWorld(true);
+    this.sceneObjects.evaluateBoneAttached(this.getCurrentClipTime(), this.getSceneObjectAvatarBridge());
     this.sculptCom = this.toWorldComReport(result.com);
     this.sculptOverlay.syncFromVrm(this.sculptCom);
     this.renderLiveFrame();
@@ -5013,6 +5116,9 @@ export class VrmBenchEngine implements EngineLifecycle {
         this.setPoseSculptBones({ sculptPreset: 'stand' });
       }
 
+      // Evaluate scene object world transforms at keyframe time `t` so object anchors resolve accurately
+      this.sceneObjects.evaluateIndependent(t);
+
       // Apply PBIK effectors / pole targets (translating rig-proportional space when requested)
       if (
         (item.effectors && Object.keys(item.effectors).length > 0) ||
@@ -5607,6 +5713,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     }
 
     this.reevaluateActiveAnimations();
+    this.evaluateSceneObjectsAtTime(clamped);
     this.renderLiveFrame();
     this.emitAnimationState();
     return this.getAnimationState();
@@ -5651,6 +5758,7 @@ export class VrmBenchEngine implements EngineLifecycle {
         this.simTimeSec += stepDt;
       }
       this.savedAnimTimeSec = this.getCurrentClipTime();
+      this.evaluateSceneObjectsAtTime(this.savedAnimTimeSec);
       this.controls.update();
       this.renderLiveFrame();
       this.emitAnimationState();
@@ -5868,6 +5976,13 @@ export class VrmBenchEngine implements EngineLifecycle {
   }
 
   private syncGizmoAttachment(): void {
+    const selectedObjContainer = !this.sculptActive ? this.sceneObjects.getSelectedContainer() : null;
+    if (selectedObjContainer) {
+      this.transformControls.setMode(this.sceneObjects.getTransformMode());
+      this.transformControls.attach(selectedObjContainer);
+      this.transformHelper.visible = true;
+      return;
+    }
     if (!this.currentVrm || this.transformMode === 'view') {
       this.transformControls.detach();
       this.transformHelper.visible = false;
@@ -6592,6 +6707,7 @@ export class VrmBenchEngine implements EngineLifecycle {
       this.simTimeSec += stepDt;
     }
 
+    this.evaluateSceneObjectsAtTime(this.getCurrentClipTime());
     this.controls.update();
     this.renderLiveFrame();
     if (this.clips.size > 0) {
@@ -7347,6 +7463,7 @@ export class VrmBenchEngine implements EngineLifecycle {
           this.lookController.syncLookAtTargetPosition();
           this.currentVrm.update(dt);
         }
+        this.evaluateSceneObjectsAtTime(this.getCurrentClipTime());
         this.frameCount += 1;
         this.simTimeSec += dt;
       }
@@ -7441,6 +7558,7 @@ export class VrmBenchEngine implements EngineLifecycle {
     this.liveWireframe.detach(this.scene);
     this.clearAllAnimations(false);
     this.unloadModel(false);
+    this.sceneObjects.dispose();
     this.wardrobeController.dispose();
     this.sculptOverlay.dispose();
     this.transformControls.dispose();
@@ -7460,5 +7578,341 @@ export class VrmBenchEngine implements EngineLifecycle {
     if (this.overlayCanvas.parentElement === this.container) {
       this.container.removeChild(this.overlayCanvas);
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phase 8: Scene Objects & Interactive Props
+  // ---------------------------------------------------------------------------
+
+  private getSceneObjectAvatarBridge(): SceneObjectAvatarBridge {
+    return {
+      getBoneWorldMatrix: (bone: VrmHumanBoneName) => {
+        if (!this.currentVrm) return null;
+        this.avatarRoot.updateMatrixWorld(true);
+        const node = this.currentVrm.humanoid.getNormalizedBoneNode(bone);
+        if (!node) return null;
+        node.updateMatrixWorld(true);
+        return node.matrixWorld;
+      },
+      getAvatarWorldPosition: () => {
+        if (!this.currentVrm) return null;
+        return this.avatarRoot.getWorldPosition(new THREE.Vector3());
+      },
+    };
+  }
+
+  private emitSceneObjectsState(): void {
+    this.callbacks.onSceneObjectsChange?.(this.sceneObjects.getStateSnapshot());
+  }
+
+  /**
+   * 3-Layer Deterministic Evaluation per frame / scrub:
+   * 1. World & object-parented props + embedded animations + video frame sync
+   * 2. Layer 2 Reverse-IK: if active Reverse-IK bindings pin avatar hands/feet/hips to animated props,
+   *    run PBIK directly onto those anchors before finalizing avatar skeleton
+   * 3. Layer 1 Bone-attached props updated from finalized avatar bone world matrices (+ follow-through lag)
+   */
+  public evaluateSceneObjectsAtTime(timeSec: number): void {
+    if (this.sceneObjects.getObjectIds().length === 0) return;
+    this.sceneObjects.evaluateIndependent(timeSec);
+
+    // Layer 2: Reverse-IK bindings (object drives avatar) when not interactively sculpting
+    if (this.currentVrm && !this.sculptActive) {
+      const reverseTargets = this.sceneObjects.getActiveReverseIkTargets(timeSec);
+      if (reverseTargets.length > 0 && this.sculptSkeletonSpec) {
+        const effMap: Partial<Record<PbikEffectorId, PbikEffectorTarget>> = {};
+        for (const rt of reverseTargets) {
+          const cPos = this.worldToCanonicalPoint(rt.worldPosition);
+          let cRot: [number, number, number, number] | undefined;
+          if (rt.evaluated.binding.matchRotation) {
+            const q = eulerDegToQuaternion(rt.worldRotationDeg);
+            cRot = this.worldToCanonicalQuat([q.x, q.y, q.z, q.w]);
+          }
+          effMap[rt.evaluated.binding.effector] = {
+            position: cPos,
+            ...(cRot ? { rotation: cRot } : {}),
+            weight: rt.evaluated.effectiveWeight,
+          };
+        }
+        const localQuats = this.captureLiveVrmCanonicalQuats();
+        const hipsPos = this.captureLiveVrmCanonicalHipsPos();
+        const worldSurfaces = this.sceneObjects.getWorldContactSurfaces();
+        const res = solvePbikFullBody(
+          this.sculptSkeletonSpec,
+          { hipsPos, localQuats },
+          effMap,
+          { hips: false, chest: false, head: false, leftHand: false, rightHand: false, leftFoot: true, rightFoot: true },
+          {
+            floorLock: true,
+            surfaceHeightAt:
+              worldSurfaces.length > 0
+                ? (cx, cz, refY) => {
+                    const wp = this.canonicalToWorldPoint([cx, refY, cz]);
+                    const r = resolveSupportingSurfaceY(wp[0], wp[2], wp[1], worldSurfaces, {
+                      includeStudioFloor: !this.sceneObjects.isStudioFloorHiddenByEnvironment(),
+                    });
+                    return this.worldToCanonicalPoint([wp[0], r.surfaceY, wp[2]])[1];
+                  }
+                : undefined,
+            iterations: 8,
+          },
+        );
+        this.writeCanonicalHipsPos(res.hipsPos);
+        const euler = new THREE.Euler(0, 0, 0, 'XYZ');
+        for (const [bone, q] of Object.entries(res.localQuats) as Array<[VrmHumanBoneName, THREE.Quaternion | undefined]>) {
+          if (!q) continue;
+          euler.setFromQuaternion(q, 'XYZ');
+          this.writeCanonicalBoneEulerDeg(bone, [
+            THREE.MathUtils.radToDeg(euler.x),
+            THREE.MathUtils.radToDeg(euler.y),
+            THREE.MathUtils.radToDeg(euler.z),
+          ]);
+        }
+        this.currentVrm.update(0);
+      }
+    }
+
+    this.sceneObjects.evaluateBoneAttached(timeSec, this.getSceneObjectAvatarBridge());
+  }
+
+  private captureLiveVrmCanonicalQuats(): Partial<Record<VrmHumanBoneName, THREE.Quaternion>> {
+    const out: Partial<Record<VrmHumanBoneName, THREE.Quaternion>> = {};
+    if (!this.currentVrm) return out;
+    const isV0 = this.currentModelInfo?.vrmVersion === '0.x';
+    for (const bone of VRM_HUMAN_BONE_NAMES) {
+      const node = this.currentVrm.humanoid.getNormalizedBoneNode(bone);
+      if (!node) continue;
+      const q = node.quaternion.clone();
+      if (isV0) {
+        q.set(-q.x, q.y, -q.z, q.w);
+      }
+      out[bone] = q.normalize();
+    }
+    return out;
+  }
+
+  private captureLiveVrmCanonicalHipsPos(): [number, number, number] {
+    if (!this.currentVrm) return [0, 0.9, 0];
+    const hips = this.currentVrm.humanoid.getNormalizedBoneNode('hips');
+    if (!hips) return [0, 0.9, 0];
+    const isV0 = this.currentModelInfo?.vrmVersion === '0.x';
+    return isV0
+      ? [-hips.position.x, hips.position.y, -hips.position.z]
+      : [hips.position.x, hips.position.y, hips.position.z];
+  }
+
+  public getSceneObjectsState(): SceneObjectsState {
+    return this.sceneObjects.getStateSnapshot();
+  }
+
+  public getSceneObject(id: string): SceneObjectSummary | null {
+    return this.sceneObjects.getSummary(id);
+  }
+
+  public async addSceneObjectFromBuffer(
+    buffer: ArrayBuffer,
+    fileName: string,
+    options?: AddSceneObjectOptions & { mtlText?: string; mimeType?: string },
+  ): Promise<SceneObjectSummary> {
+    const summary = await this.sceneObjects.addFromBuffer(
+      buffer,
+      fileName,
+      options,
+      this.getSceneObjectAvatarBridge(),
+    );
+    this.applyCanvasAppearance();
+    this.syncGizmoAttachment();
+    this.renderLiveFrame();
+    this.emitSceneObjectsState();
+    return summary;
+  }
+
+  public async addSceneMediaFromUrl(
+    url: string,
+    format: 'image' | 'video',
+    name: string,
+    options?: AddSceneObjectOptions,
+  ): Promise<SceneObjectSummary> {
+    const summary = await this.sceneObjects.addMediaFromUrl(
+      url,
+      format,
+      name,
+      options,
+      this.getSceneObjectAvatarBridge(),
+    );
+    this.applyCanvasAppearance();
+    this.syncGizmoAttachment();
+    this.renderLiveFrame();
+    this.emitSceneObjectsState();
+    return summary;
+  }
+
+  public async replaceSceneObjectMesh(
+    objectId: string,
+    buffer: ArrayBuffer,
+    fileName: string,
+    options?: { mtlText?: string; mimeType?: string; assetHash?: string },
+  ): Promise<SceneObjectSummary> {
+    const summary = await this.sceneObjects.replaceMeshFromBuffer(objectId, buffer, fileName, options);
+    this.syncGizmoAttachment();
+    this.renderLiveFrame();
+    this.emitSceneObjectsState();
+    return summary;
+  }
+
+  public selectSceneObject(
+    objectId: string | null,
+    transformMode?: 'translate' | 'rotate' | 'scale',
+  ): SceneObjectsState {
+    if (transformMode) {
+      this.sceneObjects.setTransformMode(transformMode);
+    }
+    this.sceneObjects.selectObject(objectId);
+    this.syncGizmoAttachment();
+    this.renderLiveFrame();
+    this.emitSceneObjectsState();
+    return this.sceneObjects.getStateSnapshot();
+  }
+
+  public updateSceneObject(
+    objectId: string,
+    patch: Parameters<SceneObjectManager['updateObject']>[1],
+  ): SceneObjectSummary {
+    const summary = this.sceneObjects.updateObject(objectId, patch, this.getSceneObjectAvatarBridge());
+    this.applyCanvasAppearance();
+    this.syncGizmoAttachment();
+    this.renderLiveFrame();
+    this.emitSceneObjectsState();
+    return summary;
+  }
+
+  public groundSceneObject(objectId: string, targetY = 0): SceneObjectSummary {
+    const summary = this.sceneObjects.groundObject(objectId, targetY, this.getSceneObjectAvatarBridge());
+    this.renderLiveFrame();
+    this.emitSceneObjectsState();
+    return summary;
+  }
+
+  public placeSceneObjectOn(
+    objectId: string,
+    targetObjectId: string,
+    options?: { surfaceId?: string; offset?: Vec3Tuple; parentToTarget?: boolean },
+  ): SceneObjectSummary {
+    const summary = this.sceneObjects.placeOnSurface(
+      objectId,
+      targetObjectId,
+      options,
+      this.getSceneObjectAvatarBridge(),
+    );
+    this.renderLiveFrame();
+    this.emitSceneObjectsState();
+    return summary;
+  }
+
+  public attachSceneObject(
+    objectId: string,
+    parent: SceneObjectParentBinding,
+    options: Parameters<SceneObjectManager['setParentBinding']>[2],
+  ): SceneObjectSummary {
+    const summary = this.sceneObjects.setParentBinding(
+      objectId,
+      parent,
+      options,
+      this.getSceneObjectAvatarBridge(),
+    );
+    this.syncGizmoAttachment();
+    this.renderLiveFrame();
+    this.emitSceneObjectsState();
+    return summary;
+  }
+
+  public setSceneObjectAnchor(objectId: string, anchor: SceneObjectAnchor): SceneObjectSummary {
+    const summary = this.sceneObjects.setAnchor(objectId, anchor);
+    this.renderLiveFrame();
+    this.emitSceneObjectsState();
+    return summary;
+  }
+
+  public animateSceneObject(
+    objectId: string,
+    patch: Parameters<SceneObjectManager['setAnimationTrack']>[1],
+  ): SceneObjectSummary {
+    const summary = this.sceneObjects.setAnimationTrack(
+      objectId,
+      patch,
+      this.getSceneObjectAvatarBridge(),
+    );
+    this.renderLiveFrame();
+    this.emitSceneObjectsState();
+    return summary;
+  }
+
+  public removeSceneObject(objectId?: string, all = false): SceneObjectsState {
+    if (all) {
+      this.sceneObjects.clearAll();
+    } else if (objectId) {
+      this.sceneObjects.removeObject(objectId);
+    }
+    this.applyCanvasAppearance();
+    this.syncGizmoAttachment();
+    this.renderLiveFrame();
+    this.emitSceneObjectsState();
+    return this.sceneObjects.getStateSnapshot();
+  }
+
+  public focusSceneObject(objectId: string, instant = false): void {
+    const container = this.sceneObjects.getObjectContainer(objectId);
+    if (!container) return;
+    container.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(container);
+    if (box.isEmpty()) return;
+    const center = new THREE.Vector3();
+    const size = new THREE.Vector3();
+    box.getCenter(center);
+    box.getSize(size);
+    const radius = Math.max(0.25, size.length() * 0.55);
+    const dir = new THREE.Vector3()
+      .subVectors(this.activeCamera.position, this.controls.target)
+      .normalize();
+    if (dir.lengthSq() < 1e-4) dir.set(0.4, 0.35, 0.85).normalize();
+    const dist = Math.max(0.8, radius * 2.4);
+    _goalTarget.copy(center);
+    _goalPos.copy(center).addScaledVector(dir, dist);
+    this.goalOrthoHalfHeight = Math.max(0.3, radius * 1.35);
+    this.startCameraTransition(instant);
+  }
+
+  public raycastSceneDropPoint(clientX: number, clientY: number): {
+    point: Vec3Tuple;
+    hitObjectId: string | null;
+    hitSurfaceId: string | null;
+    nearAvatarHand: boolean;
+  } {
+    const canvas = this.renderer.domElement;
+    const rect = canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      rect.width > 0 ? ((clientX - rect.left) / rect.width) * 2 - 1 : 0,
+      rect.height > 0 ? -((clientY - rect.top) / rect.height) * 2 + 1 : 0,
+    );
+    const res = this.sceneObjects.raycastPlacementPoint(ndc, this.activeCamera);
+    let nearAvatarHand = false;
+    if (this.currentVrm) {
+      const rHand = this.currentVrm.humanoid.getNormalizedBoneNode('rightHand');
+      if (rHand) {
+        const hp = rHand.getWorldPosition(new THREE.Vector3());
+        hp.project(this.activeCamera);
+        const screenDist = Math.hypot(hp.x - ndc.x, hp.y - ndc.y);
+        nearAvatarHand = screenDist < 0.28;
+      }
+    }
+    return { ...res, nearAvatarHand };
+  }
+
+  public findNearestSceneSnapAnchor(worldPoint: Vec3Tuple, maxDistM = 0.18) {
+    return this.sceneObjects.findNearestSnapAnchor(worldPoint, maxDistM);
+  }
+
+  public exportSceneProject(name?: string): SceneProjectDocument {
+    return this.sceneObjects.exportSceneProject(name);
   }
 }

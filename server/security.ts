@@ -347,6 +347,138 @@ export async function readLocalAnimationFile(rawPath: string): Promise<LocalVrmR
   };
 }
 
+const MAX_LOCAL_SCENE_OBJECT_BYTES = 150 * 1024 * 1024; // 150 MB
+const ALLOWED_SCENE_OBJECT_EXTS = [
+  '.glb',
+  '.gltf',
+  '.obj',
+  '.fbx',
+  '.stl',
+  '.ply',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.mp4',
+  '.webm',
+] as const;
+
+export type LocalSceneObjectReadResult =
+  | {
+      ok: true;
+      data: {
+        fileName: string;
+        resolvedPath: string;
+        base64: string;
+        byteLength: number;
+        mtlText?: string;
+      };
+    }
+  | {
+      ok: false;
+      message: string;
+      hint?: string;
+    };
+
+export async function readLocalSceneObjectFile(rawPath: string): Promise<LocalSceneObjectReadResult> {
+  const trimmed = rawPath.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      message: 'Scene object file path is required.',
+      hint: 'Provide a local path to a .glb, .gltf, .obj, .fbx, .stl, .ply, image, or video file.',
+    };
+  }
+
+  const resolvedPath = path.resolve(trimmed);
+  const confinedRoot = process.env.VRM_BENCH_MODELS_DIR?.trim();
+  if (confinedRoot) {
+    const normalizedRoot = path.resolve(confinedRoot);
+    const boundary = normalizedRoot.endsWith(path.sep)
+      ? normalizedRoot
+      : normalizedRoot + path.sep;
+    if (!resolvedPath.startsWith(boundary)) {
+      return {
+        ok: false,
+        message: 'Scene object path is outside the allowed VRM_BENCH_MODELS_DIR directory.',
+        hint: `Place scene object files under ${normalizedRoot} or update VRM_BENCH_MODELS_DIR.`,
+      };
+    }
+  }
+
+  const lower = resolvedPath.toLowerCase();
+  if (!ALLOWED_SCENE_OBJECT_EXTS.some((ext) => lower.endsWith(ext))) {
+    return {
+      ok: false,
+      message: `Unsupported scene object extension for "${path.basename(resolvedPath)}".`,
+      hint: 'Supported extensions: .glb, .gltf, .obj, .fbx, .stl, .ply, .png, .jpg, .webp, .mp4, .webm.',
+    };
+  }
+
+  let stat;
+  try {
+    stat = await fs.stat(resolvedPath);
+  } catch {
+    return {
+      ok: false,
+      message: `Scene object file not found: ${resolvedPath}`,
+      hint: 'Check that the file exists on the machine running VRM Playground.',
+    };
+  }
+
+  if (!stat.isFile()) {
+    return {
+      ok: false,
+      message: `Path is not a regular file: ${resolvedPath}`,
+    };
+  }
+
+  if (stat.size < 2) {
+    return {
+      ok: false,
+      message: 'Scene object file is empty.',
+    };
+  }
+
+  if (stat.size > MAX_LOCAL_SCENE_OBJECT_BYTES) {
+    return {
+      ok: false,
+      message: `Scene object file exceeds the 150 MB size limit (${Math.round(stat.size / (1024 * 1024))} MB).`,
+    };
+  }
+
+  let buffer: Buffer;
+  try {
+    buffer = await fs.readFile(resolvedPath);
+  } catch (err) {
+    return {
+      ok: false,
+      message: `Unable to read scene object file "${resolvedPath}": ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  let mtlText: string | undefined;
+  if (lower.endsWith('.obj')) {
+    const siblingMtl = resolvedPath.slice(0, -4) + '.mtl';
+    try {
+      mtlText = await fs.readFile(siblingMtl, 'utf8');
+    } catch {
+      // Optional sibling .mtl
+    }
+  }
+
+  return {
+    ok: true,
+    data: {
+      fileName: path.basename(resolvedPath),
+      resolvedPath,
+      base64: buffer.toString('base64'),
+      byteLength: buffer.byteLength,
+      ...(mtlText ? { mtlText } : {}),
+    },
+  };
+}
+
 export async function writeLocalVrmaFile(
   rawPath: string,
   bytes: Buffer,

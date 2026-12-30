@@ -1104,6 +1104,27 @@ const FK_BONE_GROUPS: Record<FkGroupId, ReadonlyArray<{ bone: VrmHumanBoneName; 
               </div>
             </section>
 
+            <!-- Scene Object Magnetic Pose Helpers -->
+            @if (sceneSnapActions().length > 0) {
+              <section class="sc-section">
+                <div class="sc-section__head">
+                  <span class="sc-section__label">Snap to Scene</span>
+                </div>
+                <div class="sc-chip-grid sc-chip-grid--2">
+                  @for (act of sceneSnapActions(); track act.id) {
+                    <button
+                      type="button"
+                      class="sc-chip"
+                      [title]="act.label"
+                      (click)="runSceneSnap(act)"
+                    >
+                      {{ act.label }}
+                    </button>
+                  }
+                </div>
+              </section>
+            }
+
             <!-- PBIK Rig & Pin Matrix -->
             <section class="sc-section">
               <div class="sc-section__head">
@@ -1411,6 +1432,34 @@ export class SculptStudioComponent {
     const list = FK_BONE_GROUPS[this.activeFkGroup()];
     return list.filter((item) => present.size === 0 || present.has(item.bone));
   });
+
+  readonly sceneSnapActions = computed(() => {
+    const actions: Array<{
+      id: string;
+      objectId: string;
+      mode: 'sit' | 'stand' | 'reach';
+      label: string;
+    }> = [];
+    for (const obj of this.state.sceneObjects().objects) {
+      if (!obj.visible || obj.anchors.length === 0) continue;
+      if (obj.anchors.some((a) => a.kind === 'seat')) {
+        actions.push({ id: `${obj.id}:sit`, objectId: obj.id, mode: 'sit', label: `Sit · ${obj.name}` });
+      }
+      if (obj.anchors.some((a) => a.kind === 'step' || a.kind === 'surface')) {
+        actions.push({ id: `${obj.id}:stand`, objectId: obj.id, mode: 'stand', label: `Stand · ${obj.name}` });
+      }
+      if (obj.anchors.some((a) => a.kind === 'grip')) {
+        actions.push({ id: `${obj.id}:reach`, objectId: obj.id, mode: 'reach', label: `Reach · ${obj.name}` });
+      }
+      if (actions.length >= 8) break;
+    }
+    return actions;
+  });
+
+  runSceneSnap(act: { objectId: string; mode: 'sit' | 'stand' | 'reach'; label: string }): void {
+    void this.workbench.sculptSnapToObject(act.objectId, act.mode, 'rightHand');
+    this.flashNotice(`Snapped: ${act.label}`);
+  }
 
   constructor() {
     effect(() => {

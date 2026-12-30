@@ -30,9 +30,10 @@ import { BenchStateService } from '../../services/bench-state.service';
 import { BenchWorkbenchService } from '../../services/bench-workbench.service';
 import { LookTabComponent } from '../look-tab/look-tab.component';
 import { PoseTelemetryCardComponent } from '../pose-telemetry-card/pose-telemetry-card.component';
+import { SceneTabComponent } from '../scene-tab/scene-tab.component';
 import { StudioColorPickerComponent } from '../studio-color-picker/studio-color-picker.component';
 
-const TAB_ORDER: readonly SheetTab[] = ['model', 'look', 'animation', 'settings'];
+const TAB_ORDER: readonly SheetTab[] = ['model', 'scene', 'look', 'animation', 'settings'];
 const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
 
 @Component({
@@ -46,6 +47,7 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
     MatProgressBarModule,
     LookTabComponent,
     PoseTelemetryCardComponent,
+    SceneTabComponent,
     StudioColorPickerComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -379,6 +381,17 @@ const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2] as const;
             <p class="empty-hint">Drop one or more .vrm files anywhere on the viewport or load the sample.</p>
           }
         </div>
+      </mat-tab>
+
+      <!-- SCENE TAB -->
+      <mat-tab>
+        <ng-template mat-tab-label>
+          <span>Scene</span>
+          @if (state.sceneObjects().objects.length > 0) {
+            <span class="tab-dot"></span>
+          }
+        </ng-template>
+        <app-scene-tab />
       </mat-tab>
 
       <!-- LOOK TAB -->

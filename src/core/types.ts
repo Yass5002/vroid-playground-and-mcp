@@ -104,7 +104,7 @@ export type TransformMode = 'view' | 'translate' | 'rotate' | 'scale';
 
 export type DprPreset = 'auto' | 1 | 1.5 | 2;
 
-export type SheetTab = 'model' | 'look' | 'animation' | 'settings';
+export type SheetTab = 'model' | 'scene' | 'look' | 'animation' | 'settings';
 
 export type LookParameterSection =
   | 'wardrobe'
@@ -738,6 +738,7 @@ export interface SceneState {
   presets: ParameterPresetRecord[];
   reference: ReferenceMediaSummary | null;
   poseSculpt: PoseSculptState;
+  sceneObjects: import('./sceneObjects/types').SceneObjectsState;
   viewport: ViewportSize;
   theme: ThemeMode;
   inspect: InspectSettings;

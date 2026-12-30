@@ -11,6 +11,7 @@ import {
 import {
   PairingRateLimiter,
   readLocalAnimationFile,
+  readLocalSceneObjectFile,
   readLocalVrmFile,
   resolvePairingToken,
   timingSafeTokenEquals,
@@ -83,6 +84,14 @@ export interface BridgeDispatchClient {
   loadLocalReferenceMediaFile(
     filePath: string,
     options?: LoadLocalReferenceOptions,
+  ): Promise<CommandResult>;
+  loadLocalSceneObjectFile(
+    filePath: string,
+    options?: {
+      clientId?: string;
+      replaceObjectId?: string;
+      extraInput?: Record<string, unknown>;
+    },
   ): Promise<CommandResult>;
   listClients(): Promise<ConnectedClientInfo[]>;
 }
@@ -381,6 +390,49 @@ export class VrmBridgeHub implements BridgeDispatchClient {
         fileName: readRes.data.fileName,
         base64: readRes.data.base64,
         autoPlay: options?.autoPlay ?? true,
+      },
+      { clientId: options?.clientId, timeoutMs: 60_000 },
+    );
+  }
+
+  public async loadLocalSceneObjectFile(
+    filePath: string,
+    options?: {
+      clientId?: string;
+      replaceObjectId?: string;
+      extraInput?: Record<string, unknown>;
+    },
+  ): Promise<CommandResult> {
+    this.markAiActivity();
+    const command: CommandName = options?.replaceObjectId
+      ? 'sceneObject.replaceMesh'
+      : 'sceneObject.add';
+    const readRes = await readLocalSceneObjectFile(filePath);
+    if (!readRes.ok) {
+      return errorResult(command, 'FILE_ERROR', readRes.message, {
+        hint: readRes.hint,
+      });
+    }
+    if (options?.replaceObjectId) {
+      return await this.dispatch(
+        'sceneObject.replaceMesh',
+        {
+          objectId: options.replaceObjectId,
+          fileName: readRes.data.fileName,
+          base64: readRes.data.base64,
+          ...(readRes.data.mtlText ? { mtlText: readRes.data.mtlText } : {}),
+        },
+        { clientId: options?.clientId, timeoutMs: 60_000 },
+      );
+    }
+    return await this.dispatch(
+      'sceneObject.add',
+      {
+        ...(options?.extraInput ?? {}),
+        source: 'buffer',
+        fileName: readRes.data.fileName,
+        base64: readRes.data.base64,
+        ...(readRes.data.mtlText ? { mtlText: readRes.data.mtlText } : {}),
       },
       { clientId: options?.clientId, timeoutMs: 60_000 },
     );

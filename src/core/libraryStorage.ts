@@ -10,12 +10,14 @@ import type {
 } from './types';
 
 const LIBRARY_DB_NAME = 'vrm-playground-library';
-const LIBRARY_DB_VERSION = 2;
+const LIBRARY_DB_VERSION = 3;
 const MODELS_STORE = 'models';
 const ANIMATIONS_STORE = 'animations';
 const PRESETS_STORE = 'presets';
+const SCENE_ASSETS_STORE = 'scene_assets';
 
 const SESSION_STORAGE_KEY = 'vrm-playground.session.v1';
+const SESSION_SCENE_PROJECT_KEY = 'vrm-playground.scene-project.v1';
 
 export interface StoredModelMeta {
   id: string;
@@ -161,6 +163,9 @@ function openLibraryDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(PRESETS_STORE)) {
         db.createObjectStore(PRESETS_STORE, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(SCENE_ASSETS_STORE)) {
+        db.createObjectStore(SCENE_ASSETS_STORE, { keyPath: 'hash' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -710,4 +715,76 @@ export function computeLibraryStats(
     animationBytes,
     totalBytes: modelBytes + animationBytes,
   };
+}
+
+export interface StoredSceneAssetRecord {
+  hash: string;
+  fileName: string;
+  mimeType?: string;
+  mtlText?: string;
+  sizeBytes: number;
+  addedAt: number;
+  buffer: ArrayBuffer;
+}
+
+export async function putStoredSceneAsset(record: StoredSceneAssetRecord): Promise<void> {
+  try {
+    const db = await openLibraryDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(SCENE_ASSETS_STORE, 'readwrite');
+      tx.objectStore(SCENE_ASSETS_STORE).put(record);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error);
+      };
+    });
+  } catch {
+    // Ignore IndexedDB quota/unavailability gracefully
+  }
+}
+
+export async function getStoredSceneAsset(hash: string): Promise<StoredSceneAssetRecord | null> {
+  try {
+    const db = await openLibraryDb();
+    return await new Promise<StoredSceneAssetRecord | null>((resolve, reject) => {
+      const tx = db.transaction(SCENE_ASSETS_STORE, 'readonly');
+      const req = tx.objectStore(SCENE_ASSETS_STORE).get(hash);
+      req.onsuccess = () => {
+        db.close();
+        resolve((req.result as StoredSceneAssetRecord | undefined) ?? null);
+      };
+      req.onerror = () => {
+        db.close();
+        reject(req.error);
+      };
+    });
+  } catch {
+    return null;
+  }
+}
+
+export function saveSessionSceneProject(doc: unknown | null): void {
+  try {
+    if (!doc) {
+      window.localStorage.removeItem(SESSION_SCENE_PROJECT_KEY);
+    } else {
+      window.localStorage.setItem(SESSION_SCENE_PROJECT_KEY, JSON.stringify(doc));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadSessionSceneProject(): unknown | null {
+  try {
+    const raw = window.localStorage.getItem(SESSION_SCENE_PROJECT_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
 }

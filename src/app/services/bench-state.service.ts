@@ -45,6 +45,7 @@ export class BenchStateService {
   readonly retargetClipId = computed(() => this.stateSig().retargetClipId);
   readonly sculptModalOpen = computed(() => this.stateSig().sculptModalOpen);
   readonly poseSculpt = computed(() => this.stateSig().poseSculpt);
+  readonly sceneObjects = computed(() => this.stateSig().sceneObjects);
   readonly activeTab = computed(() => this.stateSig().activeTab);
   readonly transformMode = computed(() => this.stateSig().transformMode);
   readonly avatarTransform = computed(() => this.stateSig().avatarTransform);

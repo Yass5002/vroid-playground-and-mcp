@@ -8,6 +8,11 @@ import {
   type VrmHumanBoneName,
 } from './retarget/types';
 import { PBIK_EFFECTOR_IDS, PBIK_POLE_IDS } from './retarget/pbikSolver';
+import {
+  SCENE_OBJECT_ANCHOR_KINDS,
+  SCENE_OBJECT_MATERIAL_MODES,
+  SCENE_OBJECT_ROLES,
+} from './sceneObjects/types';
 import { POSE_SCULPT_PRESET_IDS } from './types';
 
 export const COMMAND_CONTRACT_VERSION = '1.0.0' as const;
@@ -946,6 +951,8 @@ export const PbikEffectorTargetSchema = z.object({
       z.number().finite().min(-180).max(180),
     ])
     .optional(),
+  anchor: z.string().trim().min(3).max(160).optional(),
+  matchRotation: z.boolean().optional(),
   weight: z.number().finite().min(0).max(1).optional(),
 });
 
@@ -1187,6 +1194,213 @@ export const ScreenshotInputSchema = z
     includeHud: true,
   });
 
+// Phase 8: Scene Objects & Interactive Props
+export const SceneObjectRoleSchema = z.enum(SCENE_OBJECT_ROLES);
+export const SceneObjectMaterialModeSchema = z.enum(SCENE_OBJECT_MATERIAL_MODES);
+export const SceneObjectAnchorKindSchema = z.enum(SCENE_OBJECT_ANCHOR_KINDS);
+
+export const SceneObjectVec3TupleSchema = z.tuple([
+  z.number().finite().min(-1000).max(1000),
+  z.number().finite().min(-1000).max(1000),
+  z.number().finite().min(-1000).max(1000),
+]);
+
+export const SceneObjectParentBindingSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('world') }),
+  z.object({ type: z.literal('bone'), bone: VrmHumanBoneNameSchema }),
+  z.object({
+    type: z.literal('object'),
+    objectId: z.string().trim().min(1).max(120),
+    surfaceId: z.string().trim().min(1).max(80).optional(),
+  }),
+]);
+
+export const SceneObjectAnchorInputSchema = z.object({
+  id: z.string().trim().min(1).max(64),
+  label: z.string().trim().min(1).max(80),
+  kind: SceneObjectAnchorKindSchema.optional().default('target'),
+  position: SceneObjectVec3TupleSchema,
+  rotationDeg: SceneObjectVec3TupleSchema.optional().default([0, 0, 0]),
+  suggestedHandPreset: ActiveHandPresetSchema.optional(),
+});
+
+export const SceneObjectTransformKeyframeSchema = z.object({
+  id: z.string().trim().min(1).max(80).optional(),
+  timeSec: z.number().finite().min(0).max(3600),
+  position: SceneObjectVec3TupleSchema,
+  rotationDeg: SceneObjectVec3TupleSchema.optional().default([0, 0, 0]),
+  scale: SceneObjectVec3TupleSchema.optional().default([1, 1, 1]),
+  ease: z.enum(['smoothstep', 'linear', 'easeInOut']).optional().default('smoothstep'),
+  label: z.string().trim().max(60).optional(),
+});
+
+export const SceneObjectOwnershipKeyframeSchema = z.object({
+  id: z.string().trim().min(1).max(80).optional(),
+  timeSec: z.number().finite().min(0).max(3600),
+  parent: SceneObjectParentBindingSchema,
+  localPosition: SceneObjectVec3TupleSchema.optional().default([0, 0, 0]),
+  localRotationDeg: SceneObjectVec3TupleSchema.optional().default([0, 0, 0]),
+  localScale: SceneObjectVec3TupleSchema.optional().default([1, 1, 1]),
+  inertiaLagSec: z.number().finite().min(0).max(0.4).optional(),
+  label: z.string().trim().max(60).optional(),
+});
+
+export const SceneObjectReverseIkBindingSchema = z.object({
+  id: z.string().trim().min(1).max(80).optional(),
+  startSec: z.number().finite().min(0).max(3600),
+  endSec: z.number().finite().min(0).max(3600),
+  fadeInSec: z.number().finite().min(0).max(30).optional().default(0.15),
+  fadeOutSec: z.number().finite().min(0).max(30).optional().default(0.15),
+  effector: PbikEffectorIdSchema,
+  anchorId: z.string().trim().min(1).max(64),
+  weight: z.number().finite().min(0).max(1).optional().default(1),
+  matchRotation: z.boolean().optional().default(true),
+  offset: SceneObjectVec3TupleSchema.optional(),
+  enabled: z.boolean().optional().default(true),
+  label: z.string().trim().max(60).optional(),
+});
+
+const SceneObjectCommonAddFields = {
+  id: z.string().trim().min(1).max(80).optional(),
+  name: z.string().trim().min(1).max(160).optional(),
+  role: SceneObjectRoleSchema.optional(),
+  position: SceneObjectVec3TupleSchema.optional(),
+  rotationDeg: SceneObjectVec3TupleSchema.optional(),
+  scale: z.union([z.number().finite().min(0.0005).max(1000), SceneObjectVec3TupleSchema]).optional(),
+  parent: SceneObjectParentBindingSchema.optional(),
+  locked: z.boolean().optional(),
+  visible: z.boolean().optional(),
+  materialMode: SceneObjectMaterialModeSchema.optional(),
+  hideStudioFloor: z.boolean().optional(),
+  colorTint: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  select: z.boolean().optional().default(true),
+};
+
+export const SceneObjectAddInputSchema = z.discriminatedUnion('source', [
+  z.object({
+    source: z.literal('buffer'),
+    fileName: z.string().min(1).max(255),
+    base64: z.string().min(8),
+    mtlText: z.string().optional(),
+    mimeType: z.string().max(120).optional(),
+    ...SceneObjectCommonAddFields,
+  }),
+  z.object({
+    source: z.literal('url'),
+    url: z
+      .string()
+      .url()
+      .refine((v) => v.startsWith('http://') || v.startsWith('https://'), {
+        message: 'URL must start with http:// or https://',
+      }),
+    fileName: z.string().min(1).max(255).optional(),
+    ...SceneObjectCommonAddFields,
+  }),
+  z.object({
+    source: z.literal('media'),
+    mediaKind: z.enum(['image', 'video']),
+    url: z.string().min(1).max(4096),
+    ...SceneObjectCommonAddFields,
+  }),
+]);
+
+export const SceneObjectListInputSchema = z.object({}).optional().default({});
+
+export const SceneObjectGetInputSchema = z.object({
+  objectId: z.string().trim().min(1).max(120),
+});
+
+export const SceneObjectSelectInputSchema = z.object({
+  objectId: z.string().trim().min(1).max(120).nullable(),
+  transformMode: z.enum(['translate', 'rotate', 'scale']).optional(),
+});
+
+export const SceneObjectUpdateInputSchema = z.object({
+  objectId: z.string().trim().min(1).max(120),
+  name: z.string().trim().min(1).max(160).optional(),
+  role: SceneObjectRoleSchema.optional(),
+  visible: z.boolean().optional(),
+  locked: z.boolean().optional(),
+  materialMode: SceneObjectMaterialModeSchema.optional(),
+  castShadow: z.boolean().optional(),
+  receiveShadow: z.boolean().optional(),
+  hideStudioFloor: z.boolean().optional(),
+  position: SceneObjectVec3TupleSchema.optional(),
+  rotationDeg: SceneObjectVec3TupleSchema.optional(),
+  scale: z.union([z.number().finite().min(0.0005).max(1000), SceneObjectVec3TupleSchema]).optional(),
+  activeEmbeddedClip: z.string().nullable().optional(),
+  embeddedClipSpeed: z.number().finite().min(0.1).max(4).optional(),
+  embeddedClipLoop: z.boolean().optional(),
+});
+
+export const SceneObjectGroundInputSchema = z.object({
+  objectId: z.string().trim().min(1).max(120),
+  targetY: z.number().finite().min(-50).max(50).optional().default(0),
+});
+
+export const SceneObjectPlaceOnInputSchema = z.object({
+  objectId: z.string().trim().min(1).max(120),
+  targetObjectId: z.string().trim().min(1).max(120),
+  surfaceId: z.string().trim().min(1).max(80).optional(),
+  offset: SceneObjectVec3TupleSchema.optional(),
+  parentToTarget: z.boolean().optional().default(false),
+});
+
+export const SceneObjectAttachInputSchema = z.object({
+  objectId: z.string().trim().min(1).max(120),
+  parent: SceneObjectParentBindingSchema,
+  preserveWorldPose: z.boolean().optional().default(true),
+  snapGripToBone: z.boolean().optional().default(false),
+  localPosition: SceneObjectVec3TupleSchema.optional(),
+  localRotationDeg: SceneObjectVec3TupleSchema.optional(),
+  localScale: SceneObjectVec3TupleSchema.optional(),
+  recordAtTimeSec: z.number().finite().min(0).max(3600).optional(),
+  inertiaLagSec: z.number().finite().min(0).max(0.4).optional(),
+  label: z.string().trim().max(60).optional(),
+});
+
+export const SceneObjectSetAnchorInputSchema = z.object({
+  objectId: z.string().trim().min(1).max(120),
+  anchor: SceneObjectAnchorInputSchema,
+});
+
+export const SceneObjectAnimateInputSchema = z.object({
+  objectId: z.string().trim().min(1).max(120),
+  transformKeyframes: z.array(SceneObjectTransformKeyframeSchema).max(64).optional(),
+  ownershipKeyframes: z.array(SceneObjectOwnershipKeyframeSchema).max(64).optional(),
+  reverseIkBindings: z.array(SceneObjectReverseIkBindingSchema).max(32).optional(),
+  stampTransformAtTimeSec: z.number().finite().min(0).max(3600).optional(),
+  clearTrack: z.boolean().optional().default(false),
+});
+
+export const SceneObjectReplaceMeshInputSchema = z.object({
+  objectId: z.string().trim().min(1).max(120),
+  fileName: z.string().min(1).max(255),
+  base64: z.string().min(8),
+  mtlText: z.string().optional(),
+  mimeType: z.string().max(120).optional(),
+});
+
+export const SceneObjectRemoveInputSchema = z
+  .object({
+    objectId: z.string().trim().min(1).max(120).optional(),
+    all: z.boolean().optional().default(false),
+  })
+  .optional()
+  .default({ all: false });
+
+export const SceneObjectExportProjectInputSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional().default('VRM Playground Scene'),
+  })
+  .optional()
+  .default({ name: 'VRM Playground Scene' });
+
+export const SceneObjectImportProjectInputSchema = z.object({
+  project: z.record(z.string(), z.unknown()),
+  clearExisting: z.boolean().optional().default(true),
+});
+
 export const COMMAND_SCHEMAS = {
   'scene.getState': SceneGetStateInputSchema,
   'scene.getPose': SceneGetPoseInputSchema,
@@ -1266,6 +1480,20 @@ export const COMMAND_SCHEMAS = {
   'pose.sculptStamp': PoseSculptStampInputSchema,
   'pose.sculptSequence': PoseSculptSequenceInputSchema,
   'pose.sculptExit': PoseSculptExitInputSchema,
+  'sceneObject.add': SceneObjectAddInputSchema,
+  'sceneObject.list': SceneObjectListInputSchema,
+  'sceneObject.get': SceneObjectGetInputSchema,
+  'sceneObject.select': SceneObjectSelectInputSchema,
+  'sceneObject.update': SceneObjectUpdateInputSchema,
+  'sceneObject.ground': SceneObjectGroundInputSchema,
+  'sceneObject.placeOn': SceneObjectPlaceOnInputSchema,
+  'sceneObject.attach': SceneObjectAttachInputSchema,
+  'sceneObject.setAnchor': SceneObjectSetAnchorInputSchema,
+  'sceneObject.animate': SceneObjectAnimateInputSchema,
+  'sceneObject.replaceMesh': SceneObjectReplaceMeshInputSchema,
+  'sceneObject.remove': SceneObjectRemoveInputSchema,
+  'sceneObject.exportProject': SceneObjectExportProjectInputSchema,
+  'sceneObject.importProject': SceneObjectImportProjectInputSchema,
   'viewport.screenshot': ScreenshotInputSchema,
 } as const;
 

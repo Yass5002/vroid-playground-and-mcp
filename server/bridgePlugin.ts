@@ -269,6 +269,9 @@ export function createVrmBridgePlugin(): VrmBridgePluginHandle {
             input?: unknown;
             localFilePath?: unknown;
             localAnimationPath?: unknown;
+            localSceneObjectPath?: unknown;
+            replaceObjectId?: unknown;
+            extraInput?: unknown;
             localReferencePath?: unknown;
             referenceOptions?: Record<string, unknown>;
             autoPlay?: unknown;
@@ -292,6 +295,20 @@ export function createVrmBridgePlugin(): VrmBridgePluginHandle {
             const result = await hub.loadLocalAnimationFile(body.localAnimationPath, {
               clientId,
               autoPlay: typeof body.autoPlay === 'boolean' ? body.autoPlay : true,
+            });
+            sendJson(res, 200, result);
+            return;
+          }
+
+          if (typeof body.localSceneObjectPath === 'string') {
+            const result = await hub.loadLocalSceneObjectFile(body.localSceneObjectPath, {
+              clientId,
+              replaceObjectId:
+                typeof body.replaceObjectId === 'string' ? body.replaceObjectId : undefined,
+              extraInput:
+                body.extraInput && typeof body.extraInput === 'object'
+                  ? (body.extraInput as Record<string, unknown>)
+                  : undefined,
             });
             sendJson(res, 200, result);
             return;

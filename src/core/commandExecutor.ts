@@ -23,21 +23,30 @@ import {
   findStoredModelByHash,
   getLastSessionSelection,
   getStoredModelRecord,
+  getStoredSceneAsset,
   listStoredAnimations,
   listStoredModelsMeta,
   listStoredPresets,
+  loadSessionSceneProject,
   putStoredAnimation,
   putStoredModel,
   putStoredPreset,
+  putStoredSceneAsset,
   renameStoredAnimation,
   renameStoredModel,
   renameStoredPreset,
+  saveSessionSceneProject,
   setLastSessionAnimationId,
   setLastSessionModelId,
   toModelLibraryItems,
   updateStoredAnimationRetargetConfig,
   updateStoredModelDetails,
 } from './libraryStorage';
+import {
+  parseSceneProjectDocument,
+  type SceneObjectSummary,
+  type Vec3Tuple,
+} from './sceneObjects';
 import { RetargetPipelineError } from './retarget/types';
 import {
   extractFileNameFromUrl,
@@ -290,11 +299,85 @@ export class BenchCommandExecutor {
       presets: store.presets,
       reference: toReferenceSummary(store.referenceMedia),
       poseSculpt: engine.getPoseSculptState(),
+      sceneObjects: engine.getSceneObjectsState(),
       viewport: engine.getViewportSize(),
       theme: store.theme,
       inspect: engine.getInspectSettings(),
       loadStatus: store.loadStatus,
     };
+  }
+
+  private persistSessionScene(engine: VrmBenchEngine): void {
+    const state = engine.getSceneObjectsState();
+    useBenchStore.getState().setSceneObjects(state);
+    if (state.objects.length === 0) {
+      saveSessionSceneProject(null);
+    } else {
+      saveSessionSceneProject(engine.exportSceneProject('Session Scene'));
+    }
+  }
+
+  private async importSceneProjectIntoEngine(
+    engine: VrmBenchEngine,
+    rawProject: unknown,
+    clearExisting: boolean,
+  ): Promise<{ imported: number; skipped: string[] }> {
+    const doc = parseSceneProjectDocument(rawProject);
+    if (clearExisting) {
+      engine.removeSceneObject(undefined, true);
+    }
+    let imported = 0;
+    const skipped: string[] = [];
+
+    for (const entry of doc.objects) {
+      try {
+        const common = {
+          id: entry.id,
+          name: entry.name,
+          role: entry.role,
+          position: entry.position,
+          rotationDeg: entry.rotationDeg,
+          scale: entry.scale,
+          parent: entry.parent,
+          locked: entry.locked,
+          visible: entry.visible,
+          materialMode: entry.materialMode,
+          hideStudioFloor: entry.hideStudioFloor,
+          colorTint: entry.colorTint,
+          assetHash: entry.assetHash,
+          fileName: entry.fileName,
+          sourceUrl: entry.sourceUrl,
+          anchors: entry.anchors,
+          surfaces: entry.surfaces,
+          track: entry.track,
+          select: false,
+        };
+        if (entry.assetHash) {
+          const cached = await getStoredSceneAsset(entry.assetHash);
+          if (cached) {
+            await engine.addSceneObjectFromBuffer(cached.buffer.slice(0), cached.fileName, {
+              ...common,
+              mtlText: cached.mtlText,
+              mimeType: cached.mimeType,
+            });
+            imported++;
+          } else {
+            skipped.push(`${entry.name} (cached binary missing)`);
+          }
+        } else if (entry.sourceType === 'media' && entry.sourceUrl && (entry.format === 'image' || entry.format === 'video')) {
+          await engine.addSceneMediaFromUrl(entry.sourceUrl, entry.format, entry.name, common);
+          imported++;
+        } else {
+          skipped.push(`${entry.name} (source unavailable offline)`);
+        }
+      } catch {
+        skipped.push(entry.name);
+      }
+    }
+
+    engine.selectSceneObject(null);
+    useBenchStore.getState().setSceneObjects(engine.getSceneObjectsState());
+    return { imported, skipped };
   }
 
   private async refreshModelLibraryFromDb(engine: VrmBenchEngine): Promise<void> {
@@ -375,6 +458,15 @@ export class BenchCommandExecutor {
           await this.activateStoredModel(engine, lastSession.lastActiveModelId, true, 'model.select');
         } else {
           setLastSessionModelId(null);
+        }
+      }
+
+      const savedScene = loadSessionSceneProject();
+      if (savedScene) {
+        try {
+          await this.importSceneProjectIntoEngine(engine, savedScene, true);
+        } catch {
+          // Ignore malformed saved scene
         }
       }
     } catch {
@@ -2264,6 +2356,282 @@ export class BenchCommandExecutor {
           return okResult('pose.sculptExit', {
             poseSculpt,
             state: this.buildSceneState(engine),
+          });
+        }
+
+        case 'sceneObject.add': {
+          const input = parsed.data as CommandInputMap['sceneObject.add'];
+          const scaleTuple: Vec3Tuple | undefined =
+            typeof input.scale === 'number'
+              ? [input.scale, input.scale, input.scale]
+              : input.scale;
+          const baseOpts = {
+            id: input.id,
+            name: input.name,
+            role: input.role,
+            position: input.position,
+            rotationDeg: input.rotationDeg,
+            scale: scaleTuple,
+            parent: input.parent,
+            locked: input.locked,
+            visible: input.visible,
+            materialMode: input.materialMode,
+            hideStudioFloor: input.hideStudioFloor,
+            colorTint: input.colorTint,
+            select: input.select,
+          };
+
+          let created: SceneObjectSummary;
+          if (input.source === 'buffer') {
+            const buffer = base64ToArrayBuffer(input.base64);
+            const hash = await computeBytesHash(buffer);
+            await putStoredSceneAsset({
+              hash,
+              fileName: input.fileName,
+              mimeType: input.mimeType,
+              mtlText: input.mtlText,
+              sizeBytes: buffer.byteLength,
+              addedAt: Date.now(),
+              buffer: buffer.slice(0),
+            });
+            created = await engine.addSceneObjectFromBuffer(buffer, input.fileName, {
+              ...baseOpts,
+              assetHash: hash,
+              mtlText: input.mtlText,
+              mimeType: input.mimeType,
+            });
+          } else if (input.source === 'url') {
+            const res = await fetch(input.url);
+            if (!res.ok) {
+              return errorResult('sceneObject.add', 'LOAD_FAILED', `Could not fetch object URL (HTTP ${res.status}).`);
+            }
+            const buffer = await res.arrayBuffer();
+            const fileName = input.fileName ?? extractFileNameFromUrl(input.url);
+            const hash = await computeBytesHash(buffer);
+            await putStoredSceneAsset({
+              hash,
+              fileName,
+              sizeBytes: buffer.byteLength,
+              addedAt: Date.now(),
+              buffer: buffer.slice(0),
+            });
+            created = await engine.addSceneObjectFromBuffer(buffer, fileName, {
+              ...baseOpts,
+              assetHash: hash,
+              sourceUrl: input.url,
+            });
+          } else {
+            created = await engine.addSceneMediaFromUrl(
+              input.url,
+              input.mediaKind,
+              input.name ?? (input.mediaKind === 'video' ? 'Stage Video' : 'Stage Image'),
+              baseOpts,
+            );
+          }
+          this.persistSessionScene(engine);
+          return okResult('sceneObject.add', {
+            object: created,
+            sceneObjects: engine.getSceneObjectsState(),
+          });
+        }
+
+        case 'sceneObject.list': {
+          return okResult('sceneObject.list', engine.getSceneObjectsState());
+        }
+
+        case 'sceneObject.get': {
+          const input = parsed.data as CommandInputMap['sceneObject.get'];
+          const obj = engine.getSceneObject(input.objectId);
+          if (!obj) {
+            return errorResult('sceneObject.get', 'FILE_ERROR', `Scene object "${input.objectId}" not found.`);
+          }
+          return okResult('sceneObject.get', { object: obj });
+        }
+
+        case 'sceneObject.select': {
+          const input = parsed.data as CommandInputMap['sceneObject.select'];
+          const sceneObjects = engine.selectSceneObject(input.objectId, input.transformMode);
+          useBenchStore.getState().setSceneObjects(sceneObjects);
+          return okResult('sceneObject.select', { sceneObjects });
+        }
+
+        case 'sceneObject.update': {
+          const input = parsed.data as CommandInputMap['sceneObject.update'];
+          const scaleTuple: Vec3Tuple | undefined =
+            typeof input.scale === 'number'
+              ? [input.scale, input.scale, input.scale]
+              : input.scale;
+          const updated = engine.updateSceneObject(input.objectId, {
+            name: input.name,
+            role: input.role,
+            visible: input.visible,
+            locked: input.locked,
+            materialMode: input.materialMode,
+            castShadow: input.castShadow,
+            receiveShadow: input.receiveShadow,
+            hideStudioFloor: input.hideStudioFloor,
+            position: input.position,
+            rotationDeg: input.rotationDeg,
+            scale: scaleTuple,
+            activeEmbeddedClip: input.activeEmbeddedClip,
+            embeddedClipSpeed: input.embeddedClipSpeed,
+            embeddedClipLoop: input.embeddedClipLoop,
+          });
+          this.persistSessionScene(engine);
+          return okResult('sceneObject.update', {
+            object: updated,
+            sceneObjects: engine.getSceneObjectsState(),
+          });
+        }
+
+        case 'sceneObject.ground': {
+          const input = parsed.data as CommandInputMap['sceneObject.ground'];
+          const updated = engine.groundSceneObject(input.objectId, input.targetY);
+          this.persistSessionScene(engine);
+          return okResult('sceneObject.ground', {
+            object: updated,
+            sceneObjects: engine.getSceneObjectsState(),
+          });
+        }
+
+        case 'sceneObject.placeOn': {
+          const input = parsed.data as CommandInputMap['sceneObject.placeOn'];
+          const updated = engine.placeSceneObjectOn(input.objectId, input.targetObjectId, {
+            surfaceId: input.surfaceId,
+            offset: input.offset,
+            parentToTarget: input.parentToTarget,
+          });
+          this.persistSessionScene(engine);
+          return okResult('sceneObject.placeOn', {
+            object: updated,
+            sceneObjects: engine.getSceneObjectsState(),
+          });
+        }
+
+        case 'sceneObject.attach': {
+          const input = parsed.data as CommandInputMap['sceneObject.attach'];
+          const updated = engine.attachSceneObject(input.objectId, input.parent, {
+            preserveWorldPose: input.preserveWorldPose,
+            snapGripToBone: input.snapGripToBone,
+            localPosition: input.localPosition,
+            localRotationDeg: input.localRotationDeg,
+            localScale: input.localScale,
+            recordAtTimeSec: input.recordAtTimeSec,
+            inertiaLagSec: input.inertiaLagSec,
+            label: input.label,
+          });
+          this.persistSessionScene(engine);
+          return okResult('sceneObject.attach', {
+            object: updated,
+            sceneObjects: engine.getSceneObjectsState(),
+          });
+        }
+
+        case 'sceneObject.setAnchor': {
+          const input = parsed.data as CommandInputMap['sceneObject.setAnchor'];
+          const updated = engine.setSceneObjectAnchor(input.objectId, input.anchor);
+          this.persistSessionScene(engine);
+          return okResult('sceneObject.setAnchor', {
+            object: updated,
+            sceneObjects: engine.getSceneObjectsState(),
+          });
+        }
+
+        case 'sceneObject.animate': {
+          const input = parsed.data as CommandInputMap['sceneObject.animate'];
+          const updated = engine.animateSceneObject(input.objectId, {
+            transformKeyframes: input.transformKeyframes?.map((k, idx) => ({
+              id: k.id ?? `tkf-${idx + 1}`,
+              timeSec: k.timeSec,
+              position: k.position,
+              rotationDeg: k.rotationDeg ?? [0, 0, 0],
+              scale: k.scale ?? [1, 1, 1],
+              ease: k.ease ?? 'smoothstep',
+              ...(k.label ? { label: k.label } : {}),
+            })),
+            ownershipKeyframes: input.ownershipKeyframes?.map((k, idx) => ({
+              id: k.id ?? `own-${idx + 1}`,
+              timeSec: k.timeSec,
+              parent: k.parent,
+              localPosition: k.localPosition ?? [0, 0, 0],
+              localRotationDeg: k.localRotationDeg ?? [0, 0, 0],
+              localScale: k.localScale ?? [1, 1, 1],
+              ...(k.inertiaLagSec !== undefined ? { inertiaLagSec: k.inertiaLagSec } : {}),
+              ...(k.label ? { label: k.label } : {}),
+            })),
+            reverseIkBindings: input.reverseIkBindings?.map((b, idx) => ({
+              id: b.id ?? `rik-${idx + 1}`,
+              startSec: b.startSec,
+              endSec: b.endSec,
+              fadeInSec: b.fadeInSec ?? 0.15,
+              fadeOutSec: b.fadeOutSec ?? 0.15,
+              effector: b.effector,
+              anchorId: b.anchorId,
+              weight: b.weight ?? 1,
+              matchRotation: b.matchRotation ?? true,
+              ...(b.offset ? { offset: b.offset } : {}),
+              enabled: b.enabled ?? true,
+              ...(b.label ? { label: b.label } : {}),
+            })),
+            stampTransformAtTimeSec: input.stampTransformAtTimeSec,
+            clearTrack: input.clearTrack,
+          });
+          this.persistSessionScene(engine);
+          return okResult('sceneObject.animate', {
+            object: updated,
+            sceneObjects: engine.getSceneObjectsState(),
+          });
+        }
+
+        case 'sceneObject.replaceMesh': {
+          const input = parsed.data as CommandInputMap['sceneObject.replaceMesh'];
+          const buffer = base64ToArrayBuffer(input.base64);
+          const hash = await computeBytesHash(buffer);
+          await putStoredSceneAsset({
+            hash,
+            fileName: input.fileName,
+            mimeType: input.mimeType,
+            mtlText: input.mtlText,
+            sizeBytes: buffer.byteLength,
+            addedAt: Date.now(),
+            buffer: buffer.slice(0),
+          });
+          const updated = await engine.replaceSceneObjectMesh(input.objectId, buffer, input.fileName, {
+            mtlText: input.mtlText,
+            mimeType: input.mimeType,
+            assetHash: hash,
+          });
+          this.persistSessionScene(engine);
+          return okResult('sceneObject.replaceMesh', {
+            object: updated,
+            sceneObjects: engine.getSceneObjectsState(),
+          });
+        }
+
+        case 'sceneObject.remove': {
+          const input = parsed.data as CommandInputMap['sceneObject.remove'];
+          const sceneObjects = engine.removeSceneObject(input.objectId, input.all);
+          this.persistSessionScene(engine);
+          return okResult('sceneObject.remove', { sceneObjects });
+        }
+
+        case 'sceneObject.exportProject': {
+          const input = parsed.data as CommandInputMap['sceneObject.exportProject'];
+          const project = engine.exportSceneProject(input.name);
+          return okResult('sceneObject.exportProject', { project });
+        }
+
+        case 'sceneObject.importProject': {
+          const input = parsed.data as CommandInputMap['sceneObject.importProject'];
+          const res = await this.importSceneProjectIntoEngine(
+            engine,
+            input.project,
+            input.clearExisting,
+          );
+          this.persistSessionScene(engine);
+          return okResult('sceneObject.importProject', {
+            ...res,
+            sceneObjects: engine.getSceneObjectsState(),
           });
         }
 

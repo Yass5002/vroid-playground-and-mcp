@@ -181,15 +181,19 @@ export {
   formatByteSize,
   getLastSessionSelection,
   getStoredModelRecord,
+  getStoredSceneAsset,
   listStoredAnimations,
   listStoredModelsMeta,
   listStoredPresets,
+  loadSessionSceneProject,
   putStoredAnimation,
   putStoredModel,
   putStoredPreset,
+  putStoredSceneAsset,
   renameStoredAnimation,
   renameStoredModel,
   renameStoredPreset,
+  saveSessionSceneProject,
   serializePresetForExport,
   setLastSessionAnimationId,
   setLastSessionModelId,
@@ -203,7 +207,9 @@ export type {
   StoredAnimationRecord,
   StoredModelMeta,
   StoredModelRecord,
+  StoredSceneAssetRecord,
 } from './libraryStorage';
+export * from './sceneObjects';
 export * from './retarget';
 export { BenchCommandExecutor } from './commandExecutor';
 export { BenchBridgeClient } from './bridgeClient';

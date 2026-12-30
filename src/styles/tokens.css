@@ -274,6 +274,7 @@
 
   /* Surfaces & Canvas (aligned to glass tiers — zero opaque slabs) */
   --v4-bg-stage: var(--glass-recessed-bg);
+  --v4-bg-surface: #ffffff;
   --v4-bg-sidebar: var(--glass-shell-bg);
   --v4-bg-elevated: var(--glass-interactive-bg);
   --v4-bg-control: var(--glass-interactive-bg);
@@ -520,6 +521,7 @@
 
   /* Surfaces & Canvas (aligned to glass tiers — zero opaque slabs) */
   --v4-bg-stage: var(--glass-recessed-bg);
+  --v4-bg-surface: #1e2026;
   --v4-bg-sidebar: var(--glass-shell-bg);
   --v4-bg-elevated: var(--glass-interactive-bg);
   --v4-bg-control: var(--glass-interactive-bg);

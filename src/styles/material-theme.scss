@@ -661,7 +661,7 @@ button, input, select, textarea {
   --mat-tab-divider-height: 1px;
   --mat-tab-container-height: 40px;
   --mat-tab-label-text-font: var(--font-family-ui);
-  --mat-tab-label-text-size: 12px;
+  --mat-tab-label-text-size: 11.5px;
   --mat-tab-label-text-weight: 500;
   --mat-tab-label-text-tracking: var(--v4-letter-spacing-sm);
   height: 100%;
@@ -680,7 +680,8 @@ button, input, select, textarea {
 
 .mat-mdc-tab-group.ais-tabs .mat-mdc-tab {
   min-width: 0;
-  padding: 0 10px;
+  flex: 1 1 auto;
+  padding: 0 5px;
   height: 40px;
 }
 

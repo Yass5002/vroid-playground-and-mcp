@@ -263,4 +263,18 @@ export class BridgeDO extends DurableObject<Env> implements BridgeDispatchClient
       hint: REMOTE_FILE_HINT,
     });
   }
+
+  async loadLocalSceneObjectFile(
+    _filePath: string,
+    options?: {
+      clientId?: string;
+      replaceObjectId?: string;
+      extraInput?: Record<string, unknown>;
+    },
+  ): Promise<CommandResult> {
+    const cmd = options?.replaceObjectId ? 'sceneObject.replaceMesh' : 'sceneObject.add';
+    return errorResult(cmd, 'FILE_ERROR', 'Local file paths are unavailable on the hosted bridge.', {
+      hint: REMOTE_FILE_HINT,
+    });
+  }
 }

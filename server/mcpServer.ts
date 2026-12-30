@@ -21,6 +21,14 @@ import {
   PoseSculptAidsPatchSchema,
   PoseSculptPresetSchema,
   RetargetConfigPatchSchema,
+  SceneObjectAnchorInputSchema,
+  SceneObjectMaterialModeSchema,
+  SceneObjectOwnershipKeyframeSchema,
+  SceneObjectParentBindingSchema,
+  SceneObjectReverseIkBindingSchema,
+  SceneObjectRoleSchema,
+  SceneObjectTransformKeyframeSchema,
+  SceneObjectVec3TupleSchema,
   ScreenshotPassSchema,
   Vec3InputSchema,
   Vec3Schema,
@@ -113,7 +121,7 @@ const McpSequenceKeyframeSchema = z.object({
     'Optional starter pose ("stand", "sit", "crouch", "kneel", "heartHands", "prayerHands", "talkingOpen", "waveRight", "tPose").',
   ),
   effectors: PbikEffectorsMapSchema.optional().describe(
-    'PBIK effector targets keyed by "hips"|"chest"|"head"|"leftHand"|"rightHand"|"leftFoot"|"rightFoot". Each supports relative `offset: [dx,dy,dz]` (meters, +X avatar left, +Y up, +Z forward; optional `offsetFrom: "current"|"rest"`), absolute `position: [x,y,z]`, optional `rotationEulerDeg: [rx,ry,rz]` or quaternion `rotation`, and `weight`.',
+    'PBIK effector targets keyed by "hips"|"chest"|"head"|"leftHand"|"rightHand"|"leftFoot"|"rightFoot". Each supports relative `offset: [dx,dy,dz]` (meters, +X avatar left, +Y up, +Z forward; optional `offsetFrom: "current"|"rest"`), absolute `position: [x,y,z]`, semantic object anchor `anchor: "<objectId>:<anchorId>"` (e.g. "chair-1:seat" or "mug-1:grip", optional `matchRotation: true`), optional `rotationEulerDeg: [rx,ry,rz]` or quaternion `rotation`, and `weight`.',
   ),
   activeEffector: PbikEffectorIdSchema.nullable().optional(),
   poleTargets: MCP_POLE_TARGETS_MAP_SCHEMA.optional().describe(
@@ -2014,7 +2022,7 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
           .max(48)
           .optional()
           .describe(
-            'Ordered keyframe specs for action="sequence" (each with timeSec, optional holdSec [default 0 for smooth C1 flow], sculptPreset, effectors with offset/position, pins, handPreset, bones, expressions, ease).',
+            'Ordered keyframe specs for action="sequence" (each with timeSec, optional holdSec [default 0 for smooth C1 flow], sculptPreset, effectors with offset/position/anchor "<objectId>:<anchorId>", pins, handPreset, bones, expressions, ease).',
           ),
         space: z
           .enum(['world', 'rig'])
@@ -2558,6 +2566,428 @@ export function createBenchMcpServer(bridge: BridgeDispatchClient): McpServer {
         case 'exit':
           return formatJsonToolResult(
             await bridge.dispatch('pose.sculptExit', { restoreFrame }, { clientId }),
+          );
+      }
+    },
+  );
+
+  // ---------------------------------------------------------------------------
+  // SCENE OBJECTS & INTERACTIVE PROPS tool
+  // ---------------------------------------------------------------------------
+
+  server.registerTool(
+    'scene_object',
+    {
+      title: 'Manage Scene Objects & Interactive Props',
+      description:
+        'Add, inspect, transform, place, attach, animate, replace, and remove 3D scene objects (studio proxies: chair/table/platform/stairs/mug/mic/sword/crate/screen; imported .glb/.gltf/.obj/.fbx/.stl/.ply; 2D stage image/video screens) and export/import .vrmscene.json projects. Supports semantic roles ("prop"|"surface"|"environment"|"media"), matrix-preserving dynamic ownership handoffs (world <-> avatar bone <-> object surface), Reverse-IK hand/limb bindings, and named anchors referenced in pose_sculpt via effectors.<part>.anchor = "<objectId>:<anchorId>".',
+      inputSchema: {
+        action: z
+          .enum([
+            'add',
+            'list',
+            'get',
+            'select',
+            'update',
+            'ground',
+            'placeOn',
+            'attach',
+            'detach',
+            'setAnchor',
+            'animate',
+            'replaceMesh',
+            'remove',
+            'exportProject',
+            'importProject',
+          ])
+          .describe(
+            'Action to perform: "add" (import local filePath, URL, base64, or 2D media), "list", "get", "select", "update" (transform/role/visibility/lock/materialMode/hideStudioFloor/embeddedClip), "ground", "placeOn", "attach" (to avatar bone/object with optional recordAtTimeSec handoff), "detach" (to world), "setAnchor", "animate" (transformKeyframes, ownershipKeyframes, reverseIkBindings, or stampTransformAtTimeSec), "replaceMesh", "remove", "exportProject", or "importProject".',
+          ),
+        objectId: z.string().min(1).optional().describe('Target scene object ID.'),
+        source: z
+          .enum(['file', 'url', 'buffer', 'media'])
+          .optional()
+          .describe('Source kind on action="add" (auto-inferred from filePath, url, base64, or mediaKind).'),
+        filePath: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Local filesystem path on action="add" (source="file") or action="replaceMesh".'),
+        url: z.string().min(1).optional().describe('HTTP(S) URL for 3D asset or 2D media.'),
+        mediaKind: z.enum(['image', 'video']).optional().describe('2D stage media kind when source="media".'),
+        fileName: z.string().min(1).optional().describe('File name when source="buffer" or action="replaceMesh".'),
+        base64: z.string().min(8).optional().describe('Base64 file bytes when source="buffer" or action="replaceMesh".'),
+        mtlText: z.string().optional().describe('Optional .mtl material text for .obj files.'),
+        id: z.string().min(1).optional().describe('Optional custom ID when adding an object.'),
+        name: z.string().min(1).optional().describe('Display name for object or exported project.'),
+        role: SceneObjectRoleSchema.optional().describe('Semantic role: "prop"|"surface"|"environment"|"media".'),
+        position: SceneObjectVec3TupleSchema.optional().describe('[x, y, z] position in meters.'),
+        rotationDeg: SceneObjectVec3TupleSchema.optional().describe('[rx, ry, rz] Euler rotation in degrees.'),
+        scale: z
+          .union([z.number().finite().min(0.0005).max(1000), SceneObjectVec3TupleSchema])
+          .optional()
+          .describe('Uniform scale number or [sx, sy, sz] scale tuple.'),
+        visible: z.boolean().optional(),
+        locked: z.boolean().optional(),
+        materialMode: SceneObjectMaterialModeSchema.optional().describe('"original" (PBR) or "studioToon".'),
+        castShadow: z.boolean().optional(),
+        receiveShadow: z.boolean().optional(),
+        hideStudioFloor: z.boolean().optional().describe('For role="environment", hide the default studio floor.'),
+        colorTint: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+        select: z.boolean().optional().describe('Select object after adding (default true).'),
+        transformMode: z.enum(['translate', 'rotate', 'scale']).optional().describe('Gizmo mode on action="select".'),
+        targetY: z.number().finite().optional().describe('Floor target Y on action="ground" (default 0).'),
+        targetObjectId: z.string().min(1).optional().describe('Target surface object ID on action="placeOn".'),
+        surfaceId: z.string().min(1).optional().describe('Optional named surface ID on action="placeOn".'),
+        offset: SceneObjectVec3TupleSchema.optional().describe('Optional [dx, dy, dz] offset on action="placeOn".'),
+        parentToTarget: z.boolean().optional().describe('Parent object to target surface on action="placeOn".'),
+        parent: SceneObjectParentBindingSchema.optional().describe(
+          'Parent binding on action="attach": { kind: "world" } | { kind: "bone", bone: "rightHand" | ... } | { kind: "object", objectId: "..." }.',
+        ),
+        bone: VrmHumanBoneNameSchema.optional().describe(
+          'Shorthand avatar bone name on action="attach" (e.g. "rightHand", "leftHand", "head").',
+        ),
+        preserveWorldPose: z.boolean().optional().default(true),
+        snapGripToBone: z.boolean().optional().default(false),
+        localPosition: SceneObjectVec3TupleSchema.optional(),
+        localRotationDeg: SceneObjectVec3TupleSchema.optional(),
+        localScale: SceneObjectVec3TupleSchema.optional(),
+        recordAtTimeSec: z.number().finite().min(0).max(3600).optional().describe(
+          'Timestamp to record a matrix-preserving ownership handoff keyframe on action="attach" or "detach".',
+        ),
+        inertiaLagSec: z.number().finite().min(0).max(0.4).optional(),
+        label: z.string().max(60).optional(),
+        anchor: SceneObjectAnchorInputSchema.optional().describe('Anchor definition on action="setAnchor".'),
+        transformKeyframes: z.array(SceneObjectTransformKeyframeSchema).max(64).optional(),
+        ownershipKeyframes: z.array(SceneObjectOwnershipKeyframeSchema).max(64).optional(),
+        reverseIkBindings: z.array(SceneObjectReverseIkBindingSchema).max(32).optional(),
+        stampTransformAtTimeSec: z.number().finite().min(0).max(3600).optional(),
+        clearTrack: z.boolean().optional(),
+        activeEmbeddedClip: z.string().nullable().optional(),
+        embeddedClipSpeed: z.number().finite().min(0.1).max(4).optional(),
+        embeddedClipLoop: z.boolean().optional(),
+        all: z.boolean().optional().describe('Remove all scene objects on action="remove".'),
+        project: z.record(z.string(), z.unknown()).optional().describe('SceneProjectDocument JSON on action="importProject".'),
+        clearExisting: z.boolean().optional().default(true),
+        clientId: z.string().min(1).optional().describe('Optional target browser clientId.'),
+      },
+    },
+    async (args) => {
+      const { action, clientId } = args;
+      switch (action) {
+        case 'list':
+          return formatJsonToolResult(await bridge.dispatch('sceneObject.list', {}, { clientId }));
+        case 'get':
+          if (!args.objectId) {
+            return formatJsonToolResult(
+              errorResult('sceneObject.get', 'VALIDATION_ERROR', '"objectId" is required for action="get".'),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch('sceneObject.get', { objectId: args.objectId }, { clientId }),
+          );
+        case 'select':
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'sceneObject.select',
+              {
+                objectId: args.objectId ?? null,
+                ...(args.transformMode ? { transformMode: args.transformMode } : {}),
+              },
+              { clientId },
+            ),
+          );
+        case 'add': {
+          const common: Record<string, unknown> = {
+            ...(args.id ? { id: args.id } : {}),
+            ...(args.name ? { name: args.name } : {}),
+            ...(args.role ? { role: args.role } : {}),
+            ...(args.position ? { position: args.position } : {}),
+            ...(args.rotationDeg ? { rotationDeg: args.rotationDeg } : {}),
+            ...(args.scale !== undefined ? { scale: args.scale } : {}),
+            ...(args.parent ? { parent: args.parent } : {}),
+            ...(args.locked !== undefined ? { locked: args.locked } : {}),
+            ...(args.visible !== undefined ? { visible: args.visible } : {}),
+            ...(args.materialMode ? { materialMode: args.materialMode } : {}),
+            ...(args.hideStudioFloor !== undefined ? { hideStudioFloor: args.hideStudioFloor } : {}),
+            ...(args.colorTint ? { colorTint: args.colorTint } : {}),
+            ...(args.select !== undefined ? { select: args.select } : {}),
+          };
+          const inferredSource =
+            args.source ??
+            (args.filePath
+              ? 'file'
+              : args.base64
+                ? 'buffer'
+                : args.mediaKind
+                  ? 'media'
+                  : args.url
+                    ? 'url'
+                    : undefined);
+
+          if (inferredSource === 'file') {
+            if (!args.filePath) {
+              return formatJsonToolResult(
+                errorResult('sceneObject.add', 'VALIDATION_ERROR', '"filePath" is required when source="file".'),
+              );
+            }
+            return formatJsonToolResult(
+              await bridge.loadLocalSceneObjectFile(args.filePath, {
+                clientId,
+                extraInput: common,
+              }),
+            );
+          }
+          if (inferredSource === 'buffer') {
+            if (!args.fileName || !args.base64) {
+              return formatJsonToolResult(
+                errorResult('sceneObject.add', 'VALIDATION_ERROR', '"fileName" and "base64" are required when source="buffer".'),
+              );
+            }
+            return formatJsonToolResult(
+              await bridge.dispatch(
+                'sceneObject.add',
+                {
+                  source: 'buffer',
+                  fileName: args.fileName,
+                  base64: args.base64,
+                  ...(args.mtlText ? { mtlText: args.mtlText } : {}),
+                  ...common,
+                },
+                { clientId, timeoutMs: 60_000 },
+              ),
+            );
+          }
+          if (inferredSource === 'media') {
+            if (!args.mediaKind || !args.url) {
+              return formatJsonToolResult(
+                errorResult('sceneObject.add', 'VALIDATION_ERROR', '"mediaKind" and "url" are required when source="media".'),
+              );
+            }
+            return formatJsonToolResult(
+              await bridge.dispatch(
+                'sceneObject.add',
+                { source: 'media', mediaKind: args.mediaKind, url: args.url, ...common },
+                { clientId, timeoutMs: 60_000 },
+              ),
+            );
+          }
+          if (inferredSource === 'url' && args.url) {
+            return formatJsonToolResult(
+              await bridge.dispatch(
+                'sceneObject.add',
+                {
+                  source: 'url',
+                  url: args.url,
+                  ...(args.fileName ? { fileName: args.fileName } : {}),
+                  ...common,
+                },
+                { clientId, timeoutMs: 60_000 },
+              ),
+            );
+          }
+          return formatJsonToolResult(
+            errorResult(
+              'sceneObject.add',
+              'VALIDATION_ERROR',
+              'Provide filePath, url, mediaKind+url, or fileName+base64 for action="add".',
+            ),
+          );
+        }
+        case 'update':
+          if (!args.objectId) {
+            return formatJsonToolResult(
+              errorResult('sceneObject.update', 'VALIDATION_ERROR', '"objectId" is required for action="update".'),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'sceneObject.update',
+              {
+                objectId: args.objectId,
+                ...(args.name !== undefined ? { name: args.name } : {}),
+                ...(args.role !== undefined ? { role: args.role } : {}),
+                ...(args.visible !== undefined ? { visible: args.visible } : {}),
+                ...(args.locked !== undefined ? { locked: args.locked } : {}),
+                ...(args.materialMode !== undefined ? { materialMode: args.materialMode } : {}),
+                ...(args.castShadow !== undefined ? { castShadow: args.castShadow } : {}),
+                ...(args.receiveShadow !== undefined ? { receiveShadow: args.receiveShadow } : {}),
+                ...(args.hideStudioFloor !== undefined ? { hideStudioFloor: args.hideStudioFloor } : {}),
+                ...(args.position !== undefined ? { position: args.position } : {}),
+                ...(args.rotationDeg !== undefined ? { rotationDeg: args.rotationDeg } : {}),
+                ...(args.scale !== undefined ? { scale: args.scale } : {}),
+                ...(args.activeEmbeddedClip !== undefined ? { activeEmbeddedClip: args.activeEmbeddedClip } : {}),
+                ...(args.embeddedClipSpeed !== undefined ? { embeddedClipSpeed: args.embeddedClipSpeed } : {}),
+                ...(args.embeddedClipLoop !== undefined ? { embeddedClipLoop: args.embeddedClipLoop } : {}),
+              },
+              { clientId },
+            ),
+          );
+        case 'ground':
+          if (!args.objectId) {
+            return formatJsonToolResult(
+              errorResult('sceneObject.ground', 'VALIDATION_ERROR', '"objectId" is required for action="ground".'),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'sceneObject.ground',
+              { objectId: args.objectId, targetY: args.targetY ?? 0 },
+              { clientId },
+            ),
+          );
+        case 'placeOn':
+          if (!args.objectId || !args.targetObjectId) {
+            return formatJsonToolResult(
+              errorResult('sceneObject.placeOn', 'VALIDATION_ERROR', '"objectId" and "targetObjectId" are required for action="placeOn".'),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'sceneObject.placeOn',
+              {
+                objectId: args.objectId,
+                targetObjectId: args.targetObjectId,
+                ...(args.surfaceId ? { surfaceId: args.surfaceId } : {}),
+                ...(args.offset ? { offset: args.offset } : {}),
+                parentToTarget: args.parentToTarget ?? false,
+              },
+              { clientId },
+            ),
+          );
+        case 'attach':
+        case 'detach': {
+          if (!args.objectId) {
+            return formatJsonToolResult(
+              errorResult('sceneObject.attach', 'VALIDATION_ERROR', `"objectId" is required for action="${action}".`),
+            );
+          }
+          const parent =
+            action === 'detach'
+              ? { type: 'world' as const }
+              : args.parent ?? (args.bone ? { type: 'bone' as const, bone: args.bone } : undefined);
+          if (!parent) {
+            return formatJsonToolResult(
+              errorResult('sceneObject.attach', 'VALIDATION_ERROR', 'Provide "parent" or shorthand "bone" for action="attach".'),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'sceneObject.attach',
+              {
+                objectId: args.objectId,
+                parent,
+                preserveWorldPose: args.preserveWorldPose ?? true,
+                snapGripToBone: args.snapGripToBone ?? false,
+                ...(args.localPosition ? { localPosition: args.localPosition } : {}),
+                ...(args.localRotationDeg ? { localRotationDeg: args.localRotationDeg } : {}),
+                ...(args.localScale ? { localScale: args.localScale } : {}),
+                ...(args.recordAtTimeSec !== undefined ? { recordAtTimeSec: args.recordAtTimeSec } : {}),
+                ...(args.inertiaLagSec !== undefined ? { inertiaLagSec: args.inertiaLagSec } : {}),
+                ...(args.label ? { label: args.label } : {}),
+              },
+              { clientId },
+            ),
+          );
+        }
+        case 'setAnchor':
+          if (!args.objectId || !args.anchor) {
+            return formatJsonToolResult(
+              errorResult('sceneObject.setAnchor', 'VALIDATION_ERROR', '"objectId" and "anchor" are required for action="setAnchor".'),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'sceneObject.setAnchor',
+              { objectId: args.objectId, anchor: args.anchor },
+              { clientId },
+            ),
+          );
+        case 'animate':
+          if (!args.objectId) {
+            return formatJsonToolResult(
+              errorResult('sceneObject.animate', 'VALIDATION_ERROR', '"objectId" is required for action="animate".'),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'sceneObject.animate',
+              {
+                objectId: args.objectId,
+                ...(args.transformKeyframes ? { transformKeyframes: args.transformKeyframes } : {}),
+                ...(args.ownershipKeyframes ? { ownershipKeyframes: args.ownershipKeyframes } : {}),
+                ...(args.reverseIkBindings ? { reverseIkBindings: args.reverseIkBindings } : {}),
+                ...(args.stampTransformAtTimeSec !== undefined
+                  ? { stampTransformAtTimeSec: args.stampTransformAtTimeSec }
+                  : {}),
+                ...(args.clearTrack !== undefined ? { clearTrack: args.clearTrack } : {}),
+              },
+              { clientId },
+            ),
+          );
+        case 'replaceMesh':
+          if (!args.objectId) {
+            return formatJsonToolResult(
+              errorResult('sceneObject.replaceMesh', 'VALIDATION_ERROR', '"objectId" is required for action="replaceMesh".'),
+            );
+          }
+          if (args.filePath) {
+            return formatJsonToolResult(
+              await bridge.loadLocalSceneObjectFile(args.filePath, {
+                clientId,
+                replaceObjectId: args.objectId,
+              }),
+            );
+          }
+          if (!args.fileName || !args.base64) {
+            return formatJsonToolResult(
+              errorResult(
+                'sceneObject.replaceMesh',
+                'VALIDATION_ERROR',
+                'Provide "filePath" or "fileName"+"base64" for action="replaceMesh".',
+              ),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'sceneObject.replaceMesh',
+              {
+                objectId: args.objectId,
+                fileName: args.fileName,
+                base64: args.base64,
+                ...(args.mtlText ? { mtlText: args.mtlText } : {}),
+              },
+              { clientId, timeoutMs: 60_000 },
+            ),
+          );
+        case 'remove':
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'sceneObject.remove',
+              { ...(args.objectId ? { objectId: args.objectId } : {}), all: args.all ?? false },
+              { clientId },
+            ),
+          );
+        case 'exportProject':
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'sceneObject.exportProject',
+              { ...(args.name ? { name: args.name } : {}) },
+              { clientId },
+            ),
+          );
+        case 'importProject':
+          if (!args.project) {
+            return formatJsonToolResult(
+              errorResult('sceneObject.importProject', 'VALIDATION_ERROR', '"project" JSON object is required for action="importProject".'),
+            );
+          }
+          return formatJsonToolResult(
+            await bridge.dispatch(
+              'sceneObject.importProject',
+              { project: args.project, clearExisting: args.clearExisting ?? true },
+              { clientId, timeoutMs: 60_000 },
+            ),
           );
       }
     },

@@ -34,6 +34,10 @@ import {
   type WardrobePickLevel,
   type WardrobeState,
 } from './types';
+import {
+  EMPTY_SCENE_OBJECTS_STATE,
+  type SceneObjectsState,
+} from './sceneObjects/types';
 
 const THEME_STORAGE_KEY = 'vrm-playground.theme';
 const SIDEBAR_WIDTH_STORAGE_KEY = 'vrm-playground.sidebarWidth';
@@ -159,6 +163,7 @@ export interface BenchState {
   poseModalOpen: boolean;
   sculptModalOpen: boolean;
   poseSculpt: PoseSculptState;
+  sceneObjects: SceneObjectsState;
   activeTab: SheetTab;
   transformMode: TransformMode;
   avatarTransform: AvatarTransform;
@@ -211,6 +216,7 @@ export interface BenchState {
   setPoseModalOpen: (open: boolean) => void;
   setSculptModalOpen: (open: boolean) => void;
   setPoseSculpt: (poseSculpt: PoseSculptState) => void;
+  setSceneObjects: (sceneObjects: SceneObjectsState) => void;
   setActiveTab: (tab: SheetTab) => void;
   setTransformMode: (mode: TransformMode) => void;
   setAvatarTransform: (transform: AvatarTransform) => void;
@@ -284,6 +290,7 @@ export const useBenchStore = createStore<BenchState>((set) => ({
     modifiedBones: [],
     presentBones: [],
   },
+  sceneObjects: { ...EMPTY_SCENE_OBJECTS_STATE, objects: [] },
   activeTab: 'model',
   transformMode: 'view',
   avatarTransform: {
@@ -446,6 +453,7 @@ export const useBenchStore = createStore<BenchState>((set) => ({
   setPoseModalOpen: (poseModalOpen) => set({ poseModalOpen }),
   setSculptModalOpen: (sculptModalOpen) => set({ sculptModalOpen }),
   setPoseSculpt: (poseSculpt) => set({ poseSculpt }),
+  setSceneObjects: (sceneObjects) => set({ sceneObjects }),
   setActiveTab: (activeTab) => set({ activeTab }),
   setTransformMode: (transformMode) => set({ transformMode }),
   setAvatarTransform: (avatarTransform) => set({ avatarTransform }),

@@ -64,6 +64,10 @@ export interface PbikEffectorTarget {
   rotation?: [number, number, number, number];
   /** Optional world-space Euler XYZ degrees `[rx, ry, rz]` convenience alternative to `rotation` quaternion. */
   rotationEulerDeg?: [number, number, number];
+  /** Optional semantic scene object anchor reference (`"<objectId>:<anchorId>"`, e.g. `"chair-1:seat"`). */
+  anchor?: string;
+  /** When true alongside `anchor`, also align the effector orientation with the anchor's world rotation. */
+  matchRotation?: boolean;
   /** Optional weight in [0, 1] (default 1). */
   weight?: number;
 }
@@ -73,8 +77,12 @@ export interface PbikRigOptions {
   activeEffector?: PbikEffectorId | null;
   /** Optional explicit world-space pole hint target for knee/elbow swivel dragging. */
   poleTargets?: Partial<Record<PbikPoleId, [number, number, number]>>;
-  /** Clamp feet/knees/pelvis/hands above floor plane y = 0. */
+  /** Clamp feet/knees/pelvis/hands above floor plane y = 0 (or active elevated surfaces). */
   floorLock?: boolean;
+  /** Optional Layer 3 Generalized Surface Lock callback returning supporting walkable surface Y at `(x, z, refY)`. */
+  surfaceHeightAt?: (x: number, z: number, refY: number) => number;
+  /** Optional Layer 3 hand anti-clipping callback preventing hands from penetrating tabletops/blocking surfaces. */
+  clampHandTarget?: (pt: [number, number, number]) => [number, number, number];
   /** Subtle Cascadeur-style CoM auto-balance pelvis compensation over planted feet. */
   autoBalance?: boolean;
   /** Spine/torso pull-chain stiffness in [0, 1]. Lower = stronger Cascadeur whole-body follow; higher = isolated limbs. */
@@ -1258,8 +1266,12 @@ export function solvePbikFullBody(
     const footCur = worldPos.get(leg.foot)!;
     const tx = ft?.position ? ft.position[0] : footCur.x;
     const tyRaw = ft?.position ? ft.position[1] : footCur.y;
-    const ty = floorLock ? Math.max(leg.soleOff, tyRaw) : tyRaw;
     const tz = ft?.position ? ft.position[2] : footCur.z;
+    const surfaceBaseY = floorLock && options?.surfaceHeightAt
+      ? options.surfaceHeightAt(tx, tz, tyRaw)
+      : 0;
+    const minFootY = surfaceBaseY + leg.soleOff;
+    const ty = floorLock ? Math.max(minFootY, tyRaw) : tyRaw;
     _vTarget.set(tx, ty, tz);
 
     const upperWP = worldPos.get(leg.upper)!;
@@ -1326,7 +1338,7 @@ export function solvePbikFullBody(
         _q3.multiplyQuaternions(_qInv, _q0).normalize();
         localQuats.get(leg.foot)!.slerp(_q3, w).normalize();
         clampBoneQuaternionToAaos(leg.foot, localQuats.get(leg.foot)!);
-      } else if (floorLock && ty <= leg.soleOff + 0.045) {
+      } else if (floorLock && ty <= minFootY + 0.045) {
         // Keep foot sole flat on floor while preserving natural foot yaw heading
         const footWorldCur = _q0.multiplyQuaternions(lowerWQ, localQuats.get(leg.foot)!).normalize();
         _v0.copy(WORLD_UP).applyQuaternion(footWorldCur).normalize();
@@ -1385,11 +1397,16 @@ export function solvePbikFullBody(
 
     const upperWP = worldPos.get(arm.upper)!;
     const handCur = worldPos.get(arm.hand)!;
-    _vTarget.set(
-      ht?.position ? ht.position[0] : handCur.x,
-      ht?.position ? (floorLock ? Math.max(0.03, ht.position[1]) : ht.position[1]) : handCur.y,
-      ht?.position ? ht.position[2] : handCur.z,
-    );
+    let htx = ht?.position ? ht.position[0] : handCur.x;
+    let hty = ht?.position ? (floorLock ? Math.max(0.03, ht.position[1]) : ht.position[1]) : handCur.y;
+    let htz = ht?.position ? ht.position[2] : handCur.z;
+    if (floorLock && ht?.position && options?.clampHandTarget) {
+      const clamped = options.clampHandTarget([htx, hty, htz]);
+      htx = clamped[0];
+      hty = clamped[1];
+      htz = clamped[2];
+    }
+    _vTarget.set(htx, hty, htz);
 
     const sideSign = arm.side === 'left' ? 1 : -1;
     if (explicitPole) {

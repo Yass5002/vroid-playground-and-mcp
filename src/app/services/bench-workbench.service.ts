@@ -28,6 +28,13 @@ import {
   type ReferenceMediaMode,
   type ReferenceMediaPatch,
   type RetargetConfig,
+  type SceneObjectAnchor,
+  type SceneObjectMaterialMode,
+  type SceneObjectOwnershipKeyframe,
+  type SceneObjectParentBinding,
+  type SceneObjectReverseIkBinding,
+  type SceneObjectRole,
+  type SceneObjectTransformKeyframe,
   type ScreenshotResult,
   type VrmHumanBoneName,
   type VrmRepairPatch,
@@ -35,6 +42,13 @@ import {
 } from '../../core';
 import { VrmBenchEngine } from '../../engine';
 import { BenchStateService } from './bench-state.service';
+
+export interface SceneDropPrompt {
+  objectId: string;
+  objectName: string;
+  nearAvatarHand: boolean;
+  hitObjectName: string | null;
+}
 
 export interface PaletteAction {
   id: string;
@@ -63,6 +77,10 @@ export class BenchWorkbenchService {
   private fileInputEl: HTMLInputElement | null = null;
   private animationInputEl: HTMLInputElement | null = null;
   private referenceInputEl: HTMLInputElement | null = null;
+  private sceneObjectInputEl: HTMLInputElement | null = null;
+  private replaceMeshInputEl: HTMLInputElement | null = null;
+  private sceneProjectInputEl: HTMLInputElement | null = null;
+  private pendingReplaceMeshObjectId: string | null = null;
 
   readonly engineReady = signal<boolean>(false);
   readonly retargetSummary = signal<AnimationRetargetSummary | null>(null);
@@ -74,6 +92,9 @@ export class BenchWorkbenchService {
   readonly poseIncludeAllBones = signal<boolean>(false);
   readonly sculptError = signal<string | null>(null);
   readonly sculptDetailOpen = signal<boolean>(false);
+  readonly sceneObjectError = signal<string | null>(null);
+  readonly sceneDropPrompt = signal<SceneDropPrompt | null>(null);
+  private sceneDropPromptTimer: number | null = null;
 
   readonly hasDesktopTimeline = computed(() => {
     const model = this.state.model();
@@ -318,10 +339,16 @@ export class BenchWorkbenchService {
     modelInput: HTMLInputElement | null,
     animationInput: HTMLInputElement | null,
     referenceInput: HTMLInputElement | null,
+    sceneObjectInput?: HTMLInputElement | null,
+    replaceMeshInput?: HTMLInputElement | null,
+    sceneProjectInput?: HTMLInputElement | null,
   ): void {
     this.fileInputEl = modelInput;
     this.animationInputEl = animationInput;
     this.referenceInputEl = referenceInput;
+    this.sceneObjectInputEl = sceneObjectInput ?? null;
+    this.replaceMeshInputEl = replaceMeshInput ?? null;
+    this.sceneProjectInputEl = sceneProjectInput ?? null;
   }
 
   openModelPicker(): void {
@@ -353,6 +380,8 @@ export class BenchWorkbenchService {
           onWardrobeHoverTarget: (target) =>
             useBenchStore.getState().setWardrobeHoveredTarget(target),
           onPoseSculptChange: (sculptState) => useBenchStore.getState().setPoseSculpt(sculptState),
+          onSceneObjectsChange: (sceneObjState) =>
+            useBenchStore.getState().setSceneObjects(sceneObjState),
           onCameraMetaChange: (preset, projection) =>
             useBenchStore.getState().setCameraMeta(preset, projection),
           onPerfUpdate: (stats) => useBenchStore.getState().setPerf(stats),
@@ -372,6 +401,7 @@ export class BenchWorkbenchService {
       engine.setDprPreset(initialState.dprPreset);
       useBenchStore.getState().setLook(engine.getLookState());
       useBenchStore.getState().setWardrobe(engine.getWardrobeState());
+      useBenchStore.getState().setSceneObjects(engine.getSceneObjectsState());
       this.engineReady.set(true);
       void executor.hydrateFromLibrary();
     } catch {
@@ -413,6 +443,459 @@ export class BenchWorkbenchService {
     if (!this.referenceInputEl) return;
     this.referenceInputEl.value = '';
     this.referenceInputEl.click();
+  }
+
+  openSceneObjectPicker(): void {
+    if (!this.sceneObjectInputEl) return;
+    this.sceneObjectInputEl.value = '';
+    this.sceneObjectInputEl.click();
+  }
+
+  openReplaceMeshPicker(objectId: string): void {
+    this.pendingReplaceMeshObjectId = objectId;
+    if (!this.replaceMeshInputEl) return;
+    this.replaceMeshInputEl.value = '';
+    this.replaceMeshInputEl.click();
+  }
+
+  openSceneProjectPicker(): void {
+    if (!this.sceneProjectInputEl) return;
+    this.sceneProjectInputEl.value = '';
+    this.sceneProjectInputEl.click();
+  }
+
+  private async readFileAsBase64(file: File): Promise<string> {
+    const buffer = await file.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  }
+
+  private showSceneDropPrompt(prompt: SceneDropPrompt): void {
+    this.sceneDropPrompt.set(prompt);
+    if (this.sceneDropPromptTimer !== null) {
+      window.clearTimeout(this.sceneDropPromptTimer);
+    }
+    this.sceneDropPromptTimer = window.setTimeout(() => {
+      this.sceneDropPrompt.set(null);
+      this.sceneDropPromptTimer = null;
+    }, 6500);
+  }
+
+  dismissSceneDropPrompt(): void {
+    if (this.sceneDropPromptTimer !== null) {
+      window.clearTimeout(this.sceneDropPromptTimer);
+      this.sceneDropPromptTimer = null;
+    }
+    this.sceneDropPrompt.set(null);
+  }
+
+  async loadSceneObjectFiles(
+    files: readonly File[],
+    dropClientPos?: { x: number; y: number },
+  ): Promise<{ imported: number; failed: string[] }> {
+    if (files.length === 0) return { imported: 0, failed: [] };
+    this.sceneObjectError.set(null);
+
+    // Pair .mtl files with .obj files by filename stem
+    const mtlByStem = new Map<string, string>();
+    const nonMtlFiles: File[] = [];
+    for (const f of files) {
+      const lower = f.name.toLowerCase();
+      if (lower.endsWith('.mtl')) {
+        const stem = lower.replace(/\.mtl$/, '');
+        mtlByStem.set(stem, await f.text());
+      } else {
+        nonMtlFiles.push(f);
+      }
+    }
+
+    const dropHint = dropClientPos
+      ? this.engine?.raycastSceneDropPoint(dropClientPos.x, dropClientPos.y) ?? null
+      : null;
+
+    let imported = 0;
+    const failed: string[] = [];
+    let lastCreated: { id: string; name: string } | null = null;
+
+    for (const file of nonMtlFiles) {
+      const lower = file.name.toLowerCase();
+      try {
+        if (lower.endsWith('.vrmscene.json')) {
+          await this.importSceneProjectFile(file);
+          imported++;
+          continue;
+        }
+        const base64 = await this.readFileAsBase64(file);
+        const stem = lower.replace(/\.obj$/, '');
+        const mtlText = lower.endsWith('.obj') ? mtlByStem.get(stem) : undefined;
+        const res = await this.executor?.execute(
+          'sceneObject.add',
+          {
+            source: 'buffer',
+            fileName: file.name,
+            base64,
+            ...(mtlText ? { mtlText } : {}),
+            ...(file.type ? { mimeType: file.type } : {}),
+            ...(dropHint?.point ? { position: dropHint.point } : {}),
+            select: true,
+          },
+          { source: 'human' },
+        );
+        if (res?.ok) {
+          imported++;
+          const obj = (res.data as { object?: { id: string; name: string } } | undefined)?.object;
+          if (obj) lastCreated = obj;
+        } else {
+          failed.push(file.name);
+          this.sceneObjectError.set(res?.error?.message ?? `Could not import ${file.name}.`);
+        }
+      } catch (err) {
+        failed.push(file.name);
+        this.sceneObjectError.set(err instanceof Error ? err.message : `Could not import ${file.name}.`);
+      }
+    }
+
+    if (lastCreated && dropHint && (dropHint.nearAvatarHand || dropHint.hitObjectId)) {
+      const hitObj = dropHint.hitObjectId
+        ? useBenchStore.getState().sceneObjects.objects.find((o) => o.id === dropHint.hitObjectId)
+        : null;
+      this.showSceneDropPrompt({
+        objectId: lastCreated.id,
+        objectName: lastCreated.name,
+        nearAvatarHand: dropHint.nearAvatarHand,
+        hitObjectName: hitObj?.name ?? null,
+      });
+    }
+
+    return { imported, failed };
+  }
+
+  async replaceSceneObjectMeshFiles(files: readonly File[]): Promise<void> {
+    const objectId = this.pendingReplaceMeshObjectId ?? this.state.sceneObjects().selectedObjectId;
+    this.pendingReplaceMeshObjectId = null;
+    if (!objectId || files.length === 0) return;
+
+    this.sceneObjectError.set(null);
+    let mtlText: string | undefined;
+    let mainFile: File | null = null;
+    for (const f of files) {
+      if (f.name.toLowerCase().endsWith('.mtl')) {
+        mtlText = await f.text();
+      } else if (!mainFile) {
+        mainFile = f;
+      }
+    }
+    if (!mainFile) return;
+
+    try {
+      const base64 = await this.readFileAsBase64(mainFile);
+      const res = await this.executor?.execute(
+        'sceneObject.replaceMesh',
+        {
+          objectId,
+          fileName: mainFile.name,
+          base64,
+          ...(mtlText ? { mtlText } : {}),
+          ...(mainFile.type ? { mimeType: mainFile.type } : {}),
+        },
+        { source: 'human' },
+      );
+      if (res && !res.ok) {
+        this.sceneObjectError.set(res.error?.message ?? 'Could not replace mesh.');
+      }
+    } catch (err) {
+      this.sceneObjectError.set(err instanceof Error ? err.message : 'Could not replace mesh.');
+    }
+  }
+
+  selectSceneObject(
+    objectId: string | null,
+    transformMode?: 'translate' | 'rotate' | 'scale',
+  ): void {
+    void this.executor?.execute(
+      'sceneObject.select',
+      { objectId, ...(transformMode ? { transformMode } : {}) },
+      { source: 'human' },
+    );
+  }
+
+  updateSceneObject(
+    objectId: string,
+    patch: {
+      name?: string;
+      role?: SceneObjectRole;
+      visible?: boolean;
+      locked?: boolean;
+      materialMode?: SceneObjectMaterialMode;
+      castShadow?: boolean;
+      receiveShadow?: boolean;
+      hideStudioFloor?: boolean;
+      position?: [number, number, number];
+      rotationDeg?: [number, number, number];
+      scale?: number | [number, number, number];
+      activeEmbeddedClip?: string | null;
+      embeddedClipSpeed?: number;
+      embeddedClipLoop?: boolean;
+    },
+  ): void {
+    this.sceneObjectError.set(null);
+    void this.executor?.execute(
+      'sceneObject.update',
+      { objectId, ...patch },
+      { source: 'human' },
+    );
+  }
+
+  groundSceneObject(objectId: string, targetY = 0): void {
+    void this.executor?.execute('sceneObject.ground', { objectId, targetY }, { source: 'human' });
+  }
+
+  placeSceneObjectOn(
+    objectId: string,
+    targetObjectId: string,
+    options?: { surfaceId?: string; parentToTarget?: boolean },
+  ): void {
+    void this.executor?.execute(
+      'sceneObject.placeOn',
+      {
+        objectId,
+        targetObjectId,
+        ...(options?.surfaceId ? { surfaceId: options.surfaceId } : {}),
+        parentToTarget: options?.parentToTarget ?? false,
+      },
+      { source: 'human' },
+    );
+  }
+
+  attachSceneObject(
+    objectId: string,
+    parent: SceneObjectParentBinding,
+    options?: {
+      preserveWorldPose?: boolean;
+      snapGripToBone?: boolean;
+      recordAtTimeSec?: number;
+      inertiaLagSec?: number;
+      label?: string;
+    },
+  ): void {
+    this.dismissSceneDropPrompt();
+    void this.executor?.execute(
+      'sceneObject.attach',
+      {
+        objectId,
+        parent,
+        preserveWorldPose: options?.preserveWorldPose ?? true,
+        snapGripToBone: options?.snapGripToBone ?? false,
+        ...(options?.recordAtTimeSec !== undefined ? { recordAtTimeSec: options.recordAtTimeSec } : {}),
+        ...(options?.inertiaLagSec !== undefined ? { inertiaLagSec: options.inertiaLagSec } : {}),
+        ...(options?.label ? { label: options.label } : {}),
+      },
+      { source: 'human' },
+    );
+  }
+
+  setSceneObjectAnchor(objectId: string, anchor: SceneObjectAnchor): void {
+    void this.executor?.execute('sceneObject.setAnchor', { objectId, anchor }, { source: 'human' });
+  }
+
+  stampObjectTransformKeyframe(objectId: string, timeSec?: number): void {
+    const t = timeSec ?? useBenchStore.getState().animation.timeSec;
+    void this.executor?.execute(
+      'sceneObject.animate',
+      { objectId, stampTransformAtTimeSec: Number(t.toFixed(3)) },
+      { source: 'human' },
+    );
+  }
+
+  recordObjectOwnershipHandoff(
+    objectId: string,
+    parent: SceneObjectParentBinding,
+    label?: string,
+    snapGripToBone = false,
+  ): void {
+    const t = useBenchStore.getState().animation.timeSec;
+    this.attachSceneObject(objectId, parent, {
+      preserveWorldPose: !snapGripToBone,
+      snapGripToBone,
+      recordAtTimeSec: Number(t.toFixed(3)),
+      label,
+    });
+  }
+
+  setSceneObjectAnimation(
+    objectId: string,
+    patch: {
+      transformKeyframes?: SceneObjectTransformKeyframe[];
+      ownershipKeyframes?: SceneObjectOwnershipKeyframe[];
+      reverseIkBindings?: SceneObjectReverseIkBinding[];
+      clearTrack?: boolean;
+    },
+  ): void {
+    void this.executor?.execute(
+      'sceneObject.animate',
+      { objectId, ...patch },
+      { source: 'human' },
+    );
+  }
+
+  addReverseIkBinding(
+    objectId: string,
+    effector: PbikEffectorId,
+    anchorId: string,
+    label?: string,
+  ): void {
+    const obj = useBenchStore.getState().sceneObjects.objects.find((o) => o.id === objectId);
+    if (!obj) return;
+    const dur = Math.max(2, useBenchStore.getState().animation.duration || 4);
+    const t = useBenchStore.getState().animation.timeSec;
+    const existing = obj.track.reverseIkBindings;
+    const next: SceneObjectReverseIkBinding[] = [
+      ...existing.filter((b) => b.effector !== effector),
+      {
+        id: `rik-${effector}-${Date.now().toString(36)}`,
+        startSec: Number(Math.max(0, t).toFixed(3)),
+        endSec: Number(Math.min(dur, Math.max(t + 1.2, dur)).toFixed(3)),
+        fadeInSec: 0.18,
+        fadeOutSec: 0.18,
+        effector,
+        anchorId,
+        weight: 1,
+        matchRotation: true,
+        enabled: true,
+        label: label ?? `${effector} → ${obj.name}`,
+      },
+    ];
+    this.setSceneObjectAnimation(objectId, { reverseIkBindings: next });
+  }
+
+  removeSceneObject(objectId?: string, all = false): void {
+    this.dismissSceneDropPrompt();
+    void this.executor?.execute(
+      'sceneObject.remove',
+      { ...(objectId ? { objectId } : {}), all },
+      { source: 'human' },
+    );
+  }
+
+  focusSceneObject(objectId: string): void {
+    this.engine?.focusSceneObject(objectId);
+  }
+
+  async exportSceneProjectFile(): Promise<void> {
+    const res = await this.executor?.execute(
+      'sceneObject.exportProject',
+      { name: 'VRM Playground Scene' },
+      { source: 'human' },
+    );
+    if (!res?.ok) return;
+    const project = (res.data as { project?: unknown } | undefined)?.project;
+    if (!project) return;
+    const blob = new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `vrm-playground-${new Date().toISOString().slice(0, 10)}.vrmscene.json`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async importSceneProjectFile(file: File): Promise<void> {
+    this.sceneObjectError.set(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      const res = await this.executor?.execute(
+        'sceneObject.importProject',
+        { project: parsed, clearExisting: true },
+        { source: 'human' },
+      );
+      if (res && !res.ok) {
+        this.sceneObjectError.set(res.error?.message ?? 'Could not import .vrmscene.json.');
+      }
+    } catch (err) {
+      this.sceneObjectError.set(err instanceof Error ? err.message : 'Invalid .vrmscene.json file.');
+    }
+  }
+
+  async sculptSnapToObject(
+    objectId: string,
+    mode: 'sit' | 'stand' | 'reach',
+    hand: 'leftHand' | 'rightHand' = 'rightHand',
+  ): Promise<void> {
+    const obj = useBenchStore.getState().sceneObjects.objects.find((o) => o.id === objectId);
+    if (!obj || !useBenchStore.getState().model) return;
+    if (!useBenchStore.getState().poseSculpt.active) {
+      await this.executor?.execute('pose.sculptStart', {}, { source: 'human' });
+    }
+    if (mode === 'sit') {
+      const seat = obj.anchors.find((a) => a.kind === 'seat') ?? obj.anchors[0];
+      if (!seat) return;
+      await this.executor?.execute('pose.sculptSet', { sculptPreset: 'sit' }, { source: 'human' });
+      await this.executor?.execute(
+        'pose.sculptIkSolve',
+        {
+          effectors: {
+            hips: { anchor: `${obj.id}:${seat.id}`, weight: 1 },
+          },
+          activeEffector: 'hips',
+          pins: { leftFoot: true, rightFoot: true },
+        },
+        { source: 'human' },
+      );
+      return;
+    }
+    if (mode === 'stand') {
+      const stand =
+        obj.anchors.find((a) => a.kind === 'surface' || a.kind === 'step') ??
+        obj.anchors[0];
+      if (!stand) return;
+      await this.executor?.execute(
+        'pose.sculptIkSolve',
+        {
+          effectors: {
+            leftFoot: { anchor: `${obj.id}:${stand.id}`, offset: [-0.11, 0, 0], weight: 1 },
+            rightFoot: { anchor: `${obj.id}:${stand.id}`, offset: [0.11, 0, 0], weight: 1 },
+          },
+          activeEffector: 'hips',
+          aids: { floorLock: true, autoBalance: true },
+        },
+        { source: 'human' },
+      );
+      return;
+    }
+    // reach
+    const grip =
+      obj.anchors.find((a) => a.kind === 'grip') ??
+      obj.anchors.find((a) => a.kind === 'target') ??
+      obj.anchors[0];
+    if (!grip) return;
+    await this.executor?.execute(
+      'pose.sculptIkSolve',
+      {
+        effectors: {
+          [hand]: { anchor: `${obj.id}:${grip.id}`, matchRotation: true, weight: 1 },
+        },
+        activeEffector: hand,
+      },
+      { source: 'human' },
+    );
+    if (grip.suggestedHandPreset) {
+      await this.executor?.execute(
+        'pose.sculptSet',
+        {
+          handPreset: {
+            hand: hand === 'leftHand' ? 'left' : 'right',
+            preset: grip.suggestedHandPreset,
+          },
+        },
+        { source: 'human' },
+      );
+    }
   }
 
   async loadFile(file: File): Promise<void> {
@@ -527,30 +1010,54 @@ export class BenchWorkbenchService {
     await this.dropFiles([file]);
   }
 
-  async dropFiles(files: readonly File[]): Promise<void> {
+  async dropFiles(
+    files: readonly File[],
+    dropClientPos?: { x: number; y: number },
+  ): Promise<void> {
     if (files.length === 0) return;
 
+    const onSceneTab = useBenchStore.getState().activeTab === 'scene';
+    const sceneObjectFiles: File[] = [];
     const referenceFiles: File[] = [];
     const animationFiles: File[] = [];
     const modelFiles: File[] = [];
 
     for (const file of files) {
       const lower = file.name.toLowerCase();
-      if (
+      if (lower.endsWith('.vrmscene.json') || /\.(obj|mtl|stl|ply)$/.test(lower)) {
+        sceneObjectFiles.push(file);
+      } else if (lower.endsWith('.vrm')) {
+        modelFiles.push(file);
+      } else if (
         file.type.startsWith('video/') ||
         file.type.startsWith('image/') ||
         /\.(mp4|webm|mov|ogv|png|jpg|jpeg|webp|gif)$/.test(lower)
       ) {
-        referenceFiles.push(file);
-      } else if (/\.(vrma|fbx|glb|gltf|json)$/.test(lower)) {
+        if (onSceneTab) {
+          sceneObjectFiles.push(file);
+        } else {
+          referenceFiles.push(file);
+        }
+      } else if (/\.(glb|gltf|fbx)$/.test(lower)) {
+        if (onSceneTab) {
+          sceneObjectFiles.push(file);
+        } else {
+          animationFiles.push(file);
+        }
+      } else if (/\.(vrma|json)$/.test(lower)) {
         animationFiles.push(file);
       } else {
         modelFiles.push(file);
       }
     }
 
-    // Load models first so any animations dropped alongside them bind cleanly to the loaded avatar
+    // Load models first so any animations or props dropped alongside them bind cleanly to the loaded avatar
     const modelOutcome = modelFiles.length > 0 ? await this.loadFiles(modelFiles) : null;
+
+    if (sceneObjectFiles.length > 0) {
+      useBenchStore.getState().setActiveTab('scene');
+      await this.loadSceneObjectFiles(sceneObjectFiles, dropClientPos);
+    }
 
     let animOutcome: { imported: number; failed: string[] } | null = null;
     if (animationFiles.length > 0) {
@@ -1733,6 +2240,23 @@ export class BenchWorkbenchService {
     }
 
     const key = e.key;
+    if (key === 'Escape' && store.sceneObjects.selectedObjectId) {
+      e.preventDefault();
+      this.selectSceneObject(null);
+      return;
+    }
+
+    if ((key === 'Delete' || key === 'Backspace') && store.sceneObjects.selectedObjectId) {
+      const selected = store.sceneObjects.objects.find(
+        (o) => o.id === store.sceneObjects.selectedObjectId,
+      );
+      if (selected && !selected.locked) {
+        e.preventDefault();
+        this.removeSceneObject(selected.id);
+        return;
+      }
+    }
+
     if (key === '?') {
       e.preventDefault();
       store.setShortcutsOpen(true);

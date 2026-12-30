@@ -275,6 +275,29 @@ import { BenchWorkbenchService } from './services/bench-workbench.service';
         class="app-hidden-input"
         (change)="onReferenceFileChange($event)"
       />
+      <input
+        #sceneObjectInput
+        type="file"
+        multiple
+        accept=".glb,.gltf,.obj,.mtl,.fbx,.stl,.ply,.png,.jpg,.jpeg,.webp,.mp4,.webm,.vrmscene.json"
+        class="app-hidden-input"
+        (change)="onSceneObjectFileChange($event)"
+      />
+      <input
+        #replaceMeshInput
+        type="file"
+        multiple
+        accept=".glb,.gltf,.obj,.mtl,.fbx,.stl,.ply"
+        class="app-hidden-input"
+        (change)="onReplaceMeshFileChange($event)"
+      />
+      <input
+        #sceneProjectInput
+        type="file"
+        accept=".json,.vrmscene.json"
+        class="app-hidden-input"
+        (change)="onSceneProjectFileChange($event)"
+      />
 
       <!-- Full-Bleed 3D Stage Canvas (extends edge-to-edge under every floating glass island) -->
       <main class="app-stage-full">
@@ -398,12 +421,18 @@ export class AppComponent implements AfterViewInit {
   @ViewChild('modelInput', { static: true }) modelInputRef!: ElementRef<HTMLInputElement>;
   @ViewChild('animationInput', { static: true }) animationInputRef!: ElementRef<HTMLInputElement>;
   @ViewChild('referenceInput', { static: true }) referenceInputRef!: ElementRef<HTMLInputElement>;
+  @ViewChild('sceneObjectInput', { static: true }) sceneObjectInputRef!: ElementRef<HTMLInputElement>;
+  @ViewChild('replaceMeshInput', { static: true }) replaceMeshInputRef!: ElementRef<HTMLInputElement>;
+  @ViewChild('sceneProjectInput', { static: true }) sceneProjectInputRef!: ElementRef<HTMLInputElement>;
 
   ngAfterViewInit(): void {
     this.workbench.registerFileInputs(
       this.modelInputRef.nativeElement,
       this.animationInputRef.nativeElement,
       this.referenceInputRef.nativeElement,
+      this.sceneObjectInputRef.nativeElement,
+      this.replaceMeshInputRef.nativeElement,
+      this.sceneProjectInputRef.nativeElement,
     );
   }
 
@@ -425,6 +454,27 @@ export class AppComponent implements AfterViewInit {
     const input = e.target as HTMLInputElement;
     const file = input.files?.[0];
     if (file) void this.workbench.loadReferenceFile(file);
+    input.value = '';
+  }
+
+  onSceneObjectFileChange(e: Event): void {
+    const input = e.target as HTMLInputElement;
+    const files = Array.from(input.files ?? []);
+    if (files.length > 0) void this.workbench.loadSceneObjectFiles(files);
+    input.value = '';
+  }
+
+  onReplaceMeshFileChange(e: Event): void {
+    const input = e.target as HTMLInputElement;
+    const files = Array.from(input.files ?? []);
+    if (files.length > 0) void this.workbench.replaceSceneObjectMeshFiles(files);
+    input.value = '';
+  }
+
+  onSceneProjectFileChange(e: Event): void {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (file) void this.workbench.importSceneProjectFile(file);
     input.value = '';
   }
 

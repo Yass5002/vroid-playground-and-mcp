@@ -143,6 +143,39 @@ class LocalHttpBridgeClient implements BridgeDispatchClient {
     }
   }
 
+  public async loadLocalSceneObjectFile(
+    filePath: string,
+    options?: {
+      clientId?: string;
+      replaceObjectId?: string;
+      extraInput?: Record<string, unknown>;
+    },
+  ): Promise<CommandResult> {
+    try {
+      const response = await fetch(`${this.baseUrl}/api/bridge/dispatch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          localSceneObjectPath: filePath,
+          replaceObjectId: options?.replaceObjectId,
+          extraInput: options?.extraInput,
+          clientId: options?.clientId,
+        }),
+      });
+      return (await response.json()) as CommandResult;
+    } catch (err) {
+      return errorResult(
+        options?.replaceObjectId ? 'scene.object.replaceMesh' : 'scene.object.add',
+        'BRIDGE_UNAVAILABLE',
+        `Could not reach the VRM Playground bridge at ${this.baseUrl}.`,
+        {
+          cause: err instanceof Error ? err.message : String(err),
+          hint: 'Start VRM Playground with "npm run dev" and open the page on your PC or phone.',
+        },
+      );
+    }
+  }
+
   public async listClients(): Promise<ConnectedClientInfo[]> {
     const response = await fetch(`${this.baseUrl}/api/bridge/clients`);
     if (!response.ok) {

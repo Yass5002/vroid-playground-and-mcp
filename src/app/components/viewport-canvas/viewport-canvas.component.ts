@@ -8,9 +8,10 @@ import {
   signal,
   ViewChild,
 } from '@angular/core';
+import { MatMenuModule } from '@angular/material/menu';
 import { MatProgressBarModule } from '@angular/material/progress-bar';
 import { MatTooltipModule } from '@angular/material/tooltip';
-import { useBenchStore, type CameraPreset, type WardrobePickLevel } from '../../../core';
+import { useBenchStore, type CameraPreset, type SceneObjectSummary, type WardrobePickLevel } from '../../../core';
 import { BenchStateService } from '../../services/bench-state.service';
 import { BenchWorkbenchService } from '../../services/bench-workbench.service';
 import { BlenderAxisGizmoComponent } from '../blender-axis-gizmo/blender-axis-gizmo.component';
@@ -31,6 +32,7 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
   selector: 'vrm-viewport-canvas',
   standalone: true,
   imports: [
+    MatMenuModule,
     MatProgressBarModule,
     MatTooltipModule,
     BlenderAxisGizmoComponent,
@@ -410,6 +412,93 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
         backdrop-filter: none;
         -webkit-backdrop-filter: none;
       }
+    }
+
+    /* Floating Object Context Bar (solid/high-contrast non-blur surface over WebGL) */
+    .vp-obj-bar-anchor {
+      pointer-events: none;
+      position: absolute;
+      left: var(--stage-left-inset, 8px);
+      right: var(--stage-right-inset, 8px);
+      bottom: calc(var(--stage-bottom-inset, 70px) + 8px);
+      z-index: 21;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+    }
+
+    @media (min-width: 768px) {
+      .vp-obj-bar-anchor {
+        left: 72px;
+        bottom: calc(var(--stage-bottom-inset, 12px) + 12px);
+      }
+    }
+
+    .vp-obj-bar {
+      pointer-events: auto;
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 4px;
+      max-width: calc(100vw - 16px);
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding: 5px 8px;
+      border-radius: var(--glass-radius-bar, 16px);
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--v4-bg-surface);
+      box-shadow: var(--glass-shadow-shell);
+      color: var(--v4-text-primary);
+      font-size: 12px;
+    }
+
+    .vp-obj-bar::-webkit-scrollbar {
+      display: none;
+    }
+
+    .vp-obj-bar > * {
+      flex-shrink: 0;
+    }
+
+    .vp-obj-bar__name {
+      max-width: 88px;
+      padding: 0 6px 0 4px;
+      font-weight: 600;
+      font-size: 12px;
+      color: var(--v4-text-primary);
+    }
+
+    @media (min-width: 768px) {
+      .vp-obj-bar {
+        max-width: 100%;
+      }
+      .vp-obj-bar__name {
+        max-width: 136px;
+      }
+    }
+
+    .vp-obj-bar__sep {
+      width: 1px;
+      height: 18px;
+      background: var(--v4-border-subtle);
+      margin: 0 2px;
+    }
+
+    .vp-drop-toast {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--glass-rim-outer);
+      background: var(--v4-bg-surface);
+      box-shadow: var(--glass-shadow-shell);
+      color: var(--v4-text-primary);
+      font-size: 12px;
+      max-width: min(440px, calc(100vw - 24px));
     }
   `,
   template: `
@@ -827,10 +916,168 @@ const CAMERA_ANGLE_LABELS: Record<CameraPreset | 'custom', string> = {
             </div>
           </div>
         }
+        <!-- Floating Object Context Bar & Context Drop Toast -->
+        @if (!state.webglUnavailable() && !state.poseSculpt().active && (selectedSceneObject() || workbench.sceneDropPrompt())) {
+          <div class="vp-obj-bar-anchor" [class.vp-hide-mobile]="state.sheetOpen()">
+            @if (workbench.sceneDropPrompt(); as dropPrompt) {
+              <div class="vp-drop-toast" role="status" aria-live="polite">
+                <span class="truncate">
+                  @if (dropPrompt.hitObjectName) {
+                    Placed {{ dropPrompt.objectName }} on {{ dropPrompt.hitObjectName }}
+                  } @else {
+                    Added {{ dropPrompt.objectName }}
+                  }
+                </span>
+                @if (dropPrompt.nearAvatarHand && state.model()) {
+                  <button
+                    type="button"
+                    class="ais-btn ais-btn--xs ais-btn--primary"
+                    (click)="workbench.attachSceneObject(dropPrompt.objectId, { type: 'bone', bone: 'rightHand' }, { snapGripToBone: true, preserveWorldPose: false })"
+                  >
+                    Attach to R Hand
+                  </button>
+                }
+                <button
+                  type="button"
+                  class="ais-icon-btn ais-icon-btn--sm"
+                  aria-label="Dismiss drop notice"
+                  (click)="workbench.dismissSceneDropPrompt()"
+                >
+                  <span class="material-symbols-outlined icon-sm">close</span>
+                </button>
+              </div>
+            }
+
+            @if (selectedSceneObject(); as selObj) {
+              <div class="vp-obj-bar" role="toolbar" aria-label="Selected scene object tools">
+                <span class="vp-obj-bar__name truncate" [title]="selObj.name">{{ selObj.name }}</span>
+                <span class="vp-obj-bar__sep" aria-hidden="true"></span>
+
+                <div class="ais-segmented" role="radiogroup" aria-label="Gizmo mode">
+                  <button
+                    type="button"
+                    role="radio"
+                    class="ais-segmented__btn"
+                    [class.ais-segmented__btn--active]="state.sceneObjects().transformMode === 'translate'"
+                    [attr.aria-checked]="state.sceneObjects().transformMode === 'translate'"
+                    title="Move object"
+                    (click)="workbench.selectSceneObject(selObj.id, 'translate')"
+                  >
+                    Move
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    class="ais-segmented__btn"
+                    [class.ais-segmented__btn--active]="state.sceneObjects().transformMode === 'rotate'"
+                    [attr.aria-checked]="state.sceneObjects().transformMode === 'rotate'"
+                    title="Rotate object"
+                    (click)="workbench.selectSceneObject(selObj.id, 'rotate')"
+                  >
+                    Rot
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    class="ais-segmented__btn"
+                    [class.ais-segmented__btn--active]="state.sceneObjects().transformMode === 'scale'"
+                    [attr.aria-checked]="state.sceneObjects().transformMode === 'scale'"
+                    title="Scale object"
+                    (click)="workbench.selectSceneObject(selObj.id, 'scale')"
+                  >
+                    Scale
+                  </button>
+                </div>
+
+                <span class="vp-obj-bar__sep" aria-hidden="true"></span>
+
+                <button
+                  type="button"
+                  class="ais-btn ais-btn--xs ais-btn--tonal"
+                  [disabled]="selObj.locked"
+                  title="Snap bottom to floor Y=0"
+                  (click)="workbench.groundSceneObject(selObj.id, 0)"
+                >
+                  Ground
+                </button>
+
+                @if (state.model()) {
+                  <button
+                    type="button"
+                    class="ais-btn ais-btn--xs ais-btn--tonal"
+                    [matMenuTriggerFor]="vpAttachMenu"
+                    title="Attach object to avatar bone or detach to world"
+                  >
+                    <span>{{ selObj.parent.type === 'bone' ? selObj.parent.bone : 'Attach' }}</span>
+                    <span class="material-symbols-outlined icon-sm">expand_more</span>
+                  </button>
+                  <mat-menu #vpAttachMenu="matMenu" yPosition="above" class="ais-menu-panel">
+                    <button mat-menu-item (click)="workbench.attachSceneObject(selObj.id, { type: 'world' }, { preserveWorldPose: true })">
+                      Detach to World
+                    </button>
+                    <button mat-menu-item (click)="workbench.attachSceneObject(selObj.id, { type: 'bone', bone: 'rightHand' }, { snapGripToBone: true, preserveWorldPose: false })">
+                      Right Hand
+                    </button>
+                    <button mat-menu-item (click)="workbench.attachSceneObject(selObj.id, { type: 'bone', bone: 'leftHand' }, { snapGripToBone: true, preserveWorldPose: false })">
+                      Left Hand
+                    </button>
+                    <button mat-menu-item (click)="workbench.attachSceneObject(selObj.id, { type: 'bone', bone: 'head' }, { preserveWorldPose: true })">
+                      Head
+                    </button>
+                    <button mat-menu-item (click)="workbench.attachSceneObject(selObj.id, { type: 'bone', bone: 'upperChest' }, { preserveWorldPose: true })">
+                      Chest
+                    </button>
+                  </mat-menu>
+                }
+
+                <button
+                  type="button"
+                  class="ais-icon-btn ais-icon-btn--sm"
+                  [attr.aria-label]="selObj.locked ? 'Unlock object' : 'Lock object'"
+                  [title]="selObj.locked ? 'Unlock' : 'Lock'"
+                  (click)="workbench.updateSceneObject(selObj.id, { locked: !selObj.locked })"
+                >
+                  <span class="material-symbols-outlined icon-sm">{{ selObj.locked ? 'lock' : 'lock_open' }}</span>
+                </button>
+
+                <button
+                  type="button"
+                  class="ais-icon-btn ais-icon-btn--sm"
+                  aria-label="Replace object mesh"
+                  title="Replace mesh"
+                  (click)="workbench.openReplaceMeshPicker(selObj.id)"
+                >
+                  <span class="material-symbols-outlined icon-sm">swap_horiz</span>
+                </button>
+
+                <button
+                  type="button"
+                  class="ais-icon-btn ais-icon-btn--sm ais-icon-btn--danger"
+                  [disabled]="selObj.locked"
+                  aria-label="Delete selected object"
+                  title="Delete (Del)"
+                  (click)="workbench.removeSceneObject(selObj.id)"
+                >
+                  <span class="material-symbols-outlined icon-sm">delete</span>
+                </button>
+
+                <button
+                  type="button"
+                  class="ais-icon-btn ais-icon-btn--sm"
+                  aria-label="Deselect object"
+                  title="Deselect (Esc)"
+                  (click)="workbench.selectSceneObject(null)"
+                >
+                  <span class="material-symbols-outlined icon-sm">close</span>
+                </button>
+              </div>
+            }
+          </div>
+        }
       </div>
 
       @if (isDraggingOver()) {
-        <div class="vp-drop-overlay ais-enter-popover">Drop models, animations, or reference media</div>
+        <div class="vp-drop-overlay ais-enter-popover">Drop models, props, animations, or reference media</div>
       }
     </div>
   `,
@@ -872,9 +1119,16 @@ export class ViewportCanvasComponent implements AfterViewInit {
     return typeof p === 'number' ? Math.max(8, Math.round(p * 100)) : null;
   });
 
+  readonly selectedSceneObject = computed<SceneObjectSummary | null>(() => {
+    const so = this.state.sceneObjects();
+    if (!so.selectedObjectId) return null;
+    return so.objects.find((o) => o.id === so.selectedObjectId) ?? null;
+  });
+
   readonly showEmpty = computed(
     () =>
       !this.state.model() &&
+      this.state.sceneObjects().objects.length === 0 &&
       !this.isLoading() &&
       this.state.loadStatus().phase !== 'error' &&
       !this.state.webglUnavailable(),
@@ -1014,7 +1268,7 @@ export class ViewportCanvasComponent implements AfterViewInit {
     this.isDraggingOver.set(false);
     const files = Array.from(e.dataTransfer?.files ?? []);
     if (files.length > 0) {
-      void this.workbench.dropFiles(files);
+      void this.workbench.dropFiles(files, { x: e.clientX, y: e.clientY });
     }
   }
 

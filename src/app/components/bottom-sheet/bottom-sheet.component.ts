@@ -13,6 +13,7 @@ import { BenchWorkbenchService } from '../../services/bench-workbench.service';
 
 const MOBILE_TABS: ReadonlyArray<{ id: SheetTab; label: string; icon: string }> = [
   { id: 'model', label: 'Model', icon: 'view_in_ar' },
+  { id: 'scene', label: 'Scene', icon: 'category' },
   { id: 'look', label: 'Look', icon: 'tune' },
   { id: 'animation', label: 'Animation', icon: 'play_circle' },
   { id: 'settings', label: 'Settings', icon: 'settings' },
@@ -91,7 +92,7 @@ const MOBILE_TABS: ReadonlyArray<{ id: SheetTab; label: string; icon: string }> 
       .ais-mobile-dock {
         pointer-events: auto;
         display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
+        grid-template-columns: repeat(5, minmax(0, 1fr));
         gap: 2px;
         margin: 0 calc(8px + env(safe-area-inset-right, 0px))
           max(8px, env(safe-area-inset-bottom, 0px))
